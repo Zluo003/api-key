@@ -1,0 +1,1053 @@
+package handler_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/server/routes"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+// ─── handler_test 共享内存替身 ───
+
+type stubTaskRepo struct {
+	mu    sync.Mutex
+	seq   int64
+	tasks map[string]*service.AsyncMediaTask
+}
+
+func newStubTaskRepo() *stubTaskRepo {
+	return &stubTaskRepo{tasks: make(map[string]*service.AsyncMediaTask)}
+}
+
+func (r *stubTaskRepo) copyTask(t *service.AsyncMediaTask) *service.AsyncMediaTask {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	if t.ArtifactURLs != nil {
+		cp.ArtifactURLs = append([]service.AsyncMediaArtifact(nil), t.ArtifactURLs...)
+	}
+	if t.UpstreamArtifactURLs != nil {
+		cp.UpstreamArtifactURLs = append([]service.AsyncMediaArtifact(nil), t.UpstreamArtifactURLs...)
+	}
+	if t.RequestSummary != nil {
+		cp.RequestSummary = make(map[string]any, len(t.RequestSummary))
+		for k, v := range t.RequestSummary {
+			cp.RequestSummary[k] = v
+		}
+	}
+	return &cp
+}
+
+func (r *stubTaskRepo) Create(_ context.Context, task *service.AsyncMediaTask) (*service.AsyncMediaTask, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.tasks[task.TaskID]; ok {
+		return nil, service.ErrAsyncMediaTaskExists
+	}
+	r.seq++
+	cp := r.copyTask(task)
+	cp.ID = r.seq
+	now := time.Now().UTC()
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	r.tasks[cp.TaskID] = cp
+	return r.copyTask(cp), nil
+}
+
+func (r *stubTaskRepo) GetByTaskID(_ context.Context, taskID string) (*service.AsyncMediaTask, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tasks[taskID]
+	if !ok {
+		return nil, service.ErrAsyncMediaTaskNotFound
+	}
+	return r.copyTask(t), nil
+}
+
+func (r *stubTaskRepo) GetByIdempotencyKey(_ context.Context, userID int64, key string) (*service.AsyncMediaTask, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, t := range r.tasks {
+		if t.UserID == userID && t.IdempotencyKey != nil && *t.IdempotencyKey == key {
+			return r.copyTask(t), nil
+		}
+	}
+	return nil, service.ErrAsyncMediaTaskNotFound
+}
+
+func (r *stubTaskRepo) UpdateStatusAndResult(_ context.Context, taskID string, in *service.AsyncMediaTaskUpdateStatusInput) (*service.AsyncMediaTask, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tasks[taskID]
+	if !ok {
+		return nil, service.ErrAsyncMediaTaskNotFound
+	}
+	if in.Status != "" {
+		t.Status = in.Status
+	}
+	if in.Progress != nil {
+		t.Progress = *in.Progress
+	}
+	if in.InputVideoDurationSeconds != nil {
+		t.InputVideoDurationSeconds = *in.InputVideoDurationSeconds
+	}
+	if in.ActualDurationSeconds != nil {
+		t.ActualDurationSeconds = *in.ActualDurationSeconds
+	}
+	if in.BillingSeconds != nil {
+		t.BillingSeconds = *in.BillingSeconds
+	}
+	if in.BillingRule != nil {
+		t.BillingRule = *in.BillingRule
+	}
+	if in.UnitPrice != nil {
+		t.UnitPrice = *in.UnitPrice
+	}
+	if in.DeliveryMode != nil {
+		t.DeliveryMode = *in.DeliveryMode
+	}
+	if in.ArtifactURLs != nil {
+		t.ArtifactURLs = append([]service.AsyncMediaArtifact(nil), (*in.ArtifactURLs)...)
+	}
+	if in.UpstreamArtifactURLs != nil {
+		t.UpstreamArtifactURLs = append([]service.AsyncMediaArtifact(nil), (*in.UpstreamArtifactURLs)...)
+	}
+	if in.UpstreamResponse != nil {
+		t.UpstreamResponse = in.UpstreamResponse
+	}
+	if in.ErrorCode != nil {
+		t.ErrorCode = *in.ErrorCode
+	}
+	if in.ErrorMessage != nil {
+		t.ErrorMessage = *in.ErrorMessage
+	}
+	if in.CompletedAt != nil {
+		t.CompletedAt = in.CompletedAt
+	}
+	t.UpdatedAt = time.Now().UTC()
+	return r.copyTask(t), nil
+}
+
+func (r *stubTaskRepo) UpdateBillingSettled(_ context.Context, taskID string, in *service.AsyncMediaTaskBillingSettlementInput) (*service.AsyncMediaTask, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tasks[taskID]
+	if !ok {
+		return nil, service.ErrAsyncMediaTaskNotFound
+	}
+	t.BillingStatus = in.BillingStatus
+	if in.ActualCost != nil {
+		t.ActualCost = *in.ActualCost
+	}
+	if in.BillingSeconds != nil {
+		t.BillingSeconds = *in.BillingSeconds
+	}
+	if in.InputVideoDurationSeconds != nil {
+		t.InputVideoDurationSeconds = *in.InputVideoDurationSeconds
+	}
+	if in.ActualDurationSeconds != nil {
+		t.ActualDurationSeconds = *in.ActualDurationSeconds
+	}
+	t.UpdatedAt = time.Now().UTC()
+	return r.copyTask(t), nil
+}
+
+func (r *stubTaskRepo) ListAdmin(_ context.Context, filter service.AsyncMediaTaskListFilter) (*service.AsyncMediaTaskListResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var items []*service.AsyncMediaTask
+	for _, t := range r.tasks {
+		if filter.MediaType != "" && t.MediaType != filter.MediaType {
+			continue
+		}
+		if filter.Status != "" && t.Status != filter.Status {
+			continue
+		}
+		if filter.Model != "" && t.Model != filter.Model {
+			continue
+		}
+		if filter.TaskID != "" && t.TaskID != filter.TaskID {
+			continue
+		}
+		if filter.UserID != nil && t.UserID != *filter.UserID {
+			continue
+		}
+		if filter.AccountID != nil && (t.AccountID == nil || *t.AccountID != *filter.AccountID) {
+			continue
+		}
+		if filter.GroupID != nil && (t.GroupID == nil || *t.GroupID != *filter.GroupID) {
+			continue
+		}
+		items = append(items, r.copyTask(t))
+	}
+	page := filter.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	return &service.AsyncMediaTaskListResult{
+		Items:    items,
+		Total:    int64(len(items)),
+		Page:     page,
+		PageSize: pageSize,
+		Pages:    1,
+	}, nil
+}
+
+func (r *stubTaskRepo) ListByUser(ctx context.Context, userID int64, filter service.AsyncMediaTaskListFilter) (*service.AsyncMediaTaskListResult, error) {
+	filter.UserID = &userID
+	return r.ListAdmin(ctx, filter)
+}
+
+func (r *stubTaskRepo) ListPendingForPoll(_ context.Context, _ int) ([]*service.AsyncMediaTask, error) {
+	return nil, nil
+}
+
+type stubBillingRepo struct {
+	mu      sync.Mutex
+	balance map[int64]float64
+	frozen  map[int64]float64
+}
+
+func (b *stubBillingRepo) ReserveAsyncTaskBalance(_ context.Context, userID int64, holdAmount float64, _ string) (*service.AsyncTaskBalanceResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.balance[userID] < holdAmount {
+		return nil, service.ErrInsufficientBalance
+	}
+	b.balance[userID] -= holdAmount
+	b.frozen[userID] += holdAmount
+	return &service.AsyncTaskBalanceResult{Applied: true}, nil
+}
+
+func (b *stubBillingRepo) SettleAsyncTaskBalance(_ context.Context, userID int64, holdAmount, actualAmount float64, _ string) (*service.AsyncTaskBalanceResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.frozen[userID] -= holdAmount
+	b.balance[userID] += (holdAmount - actualAmount)
+	return &service.AsyncTaskBalanceResult{Applied: true}, nil
+}
+
+func (b *stubBillingRepo) ReleaseAsyncTaskBalance(_ context.Context, userID int64, holdAmount float64, _ string) (*service.AsyncTaskBalanceResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.frozen[userID] -= holdAmount
+	b.balance[userID] += holdAmount
+	return &service.AsyncTaskBalanceResult{Applied: true}, nil
+}
+
+type stubAccountRepo struct {
+	service.AccountRepository
+	accounts map[int64]*service.Account
+}
+
+func (r *stubAccountRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	a, ok := r.accounts[id]
+	if !ok {
+		return nil, service.ErrAccountNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (r *stubAccountRepo) GetByIDs(_ context.Context, ids []int64) ([]*service.Account, error) {
+	out := make([]*service.Account, 0, len(ids))
+	for _, id := range ids {
+		if a, ok := r.accounts[id]; ok {
+			cp := *a
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubAccountRepo) ListSchedulableByGroupID(_ context.Context, _ int64) ([]service.Account, error) {
+	var out []service.Account
+	for _, a := range r.accounts {
+		if a.IsSchedulable() {
+			out = append(out, *a)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, platform string) ([]service.Account, error) {
+	return r.ListSchedulableByPlatform(context.Background(), platform)
+}
+
+func (r *stubAccountRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	var out []service.Account
+	for _, a := range r.accounts {
+		if a.Platform == platform && a.IsSchedulable() {
+			out = append(out, *a)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubAccountRepo) UpdateLastUsed(_ context.Context, _ int64) error { return nil }
+
+type stubGroupRepo struct {
+	service.GroupRepository
+	groups map[int64]*service.Group
+}
+
+func (r *stubGroupRepo) GetByIDLite(_ context.Context, id int64) (*service.Group, error) {
+	g, ok := r.groups[id]
+	if !ok {
+		return nil, service.ErrGroupNotFound
+	}
+	cp := *g
+	return &cp, nil
+}
+
+type stubUserRepo struct {
+	service.UserRepository
+	users map[int64]*service.User
+}
+
+func (r *stubUserRepo) GetByIDIncludeDeleted(_ context.Context, id int64) (*service.User, error) {
+	u, ok := r.users[id]
+	if !ok {
+		return nil, service.ErrUserNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+type stubSettingRepo struct {
+	service.SettingRepository
+	mu   sync.Mutex
+	data map[string]string
+}
+
+func (r *stubSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.data[key]
+	if !ok {
+		return "", service.ErrSettingNotFound
+	}
+	return v, nil
+}
+
+func (r *stubSettingRepo) Set(_ context.Context, key, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.data[key] = value
+	return nil
+}
+
+type stubEncryptor struct{}
+
+func (e *stubEncryptor) Encrypt(plaintext string) (string, error) { return "enc:" + plaintext, nil }
+func (e *stubEncryptor) Decrypt(ciphertext string) (string, error) {
+	return strings.TrimPrefix(ciphertext, "enc:"), nil
+}
+
+type stubHTTPUpstream struct {
+	fn func(req *http.Request) (*http.Response, error)
+}
+
+func (s *stubHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	return s.fn(req)
+}
+func (s *stubHTTPUpstream) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return s.fn(req)
+}
+
+type stubRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f stubRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func makeJSONResp(status int, body any) *http.Response {
+	raw, _ := json.Marshal(body)
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(raw)),
+	}
+}
+
+// ─── 端到端网关 HTTP Mock 测试 ───
+
+func TestAsyncMediaGatewayHandler_AllMediaEndpoints_Presign_AndRouteCoexistence(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var proxyAuthSeen string
+	proxyMediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyAuthSeen = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "video/mp4")
+		_, _ = w.Write([]byte("proxied-video-bytes"))
+	}))
+	defer proxyMediaSrv.Close()
+
+	taskRepo := newStubTaskRepo()
+	billingRepo := &stubBillingRepo{
+		balance: map[int64]float64{10: 100.0, 11: 0.01},
+		frozen:  map[int64]float64{},
+	}
+
+	settingRepo := &stubSettingRepo{data: map[string]string{}}
+	settingsCfg := &config.Config{}
+	settingsCfg.Totp.EncryptionKeyConfigured = true
+	settingsSvc := service.NewAsyncMediaSettingsService(settingRepo, &stubEncryptor{}, settingsCfg)
+	_, err := settingsSvc.Update(context.Background(), service.UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: service.AsyncArtifactDeliveryModeProxy,
+		OSSEnabled:                 true,
+		OSSRegion:                  "cn-hangzhou",
+		OSSEndpoint:                "https://oss-cn-hangzhou.aliyuncs.com",
+		OSSBucket:                  "my-secret-bucket-999",
+		OSSAccessKeyID:             "LTAI5tSUPERSECRETKEY",
+		OSSAccessKeySecret:         "SUPERSECRETOSSVAL999",
+		OSSCustomDomain:            "https://cdn.example.com",
+		OSSMaxUploadBytes:          service.AsyncMediaMaxUploadBytes,
+	})
+	require.NoError(t, err)
+	ossSvc := service.NewAliyunOSSDirectService(settingsSvc)
+
+	accRepo := &stubAccountRepo{accounts: map[int64]*service.Account{
+		1: {
+			ID: 1, Name: "vid-acc", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "vid-key"},
+			Extra: map[string]any{"async_config": map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryFollowGlobal,
+				"video_pricing":          map[string]any{"without_video_input_price_per_sec": 0.2},
+			}},
+		},
+		2: {
+			ID: 2, Name: "aud-acc", Platform: service.PlatformAsyncAudio, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "aud-key"},
+			Extra: map[string]any{"async_config": map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"audio_pricing":          map[string]any{"without_video_input_price_per_sec": 0.05},
+			}},
+		},
+		3: {
+			ID: 3, Name: "img-acc", Platform: service.PlatformAsyncImage, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "img-key"},
+			Extra: map[string]any{"async_config": map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"image_pricing":          map[string]any{"price_1k": 0.1, "price_2k": 0.2, "default_price": 0.3},
+			}},
+		},
+	}}
+
+	var upstreamVideoModels []string
+	upstream := &stubHTTPUpstream{
+		fn: func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodPost && req.URL.Path == "/v1/videos":
+				rawBody, _ := io.ReadAll(req.Body)
+				var payload map[string]any
+				_ = json.Unmarshal(rawBody, &payload)
+				if m, ok := payload["model"].(string); ok {
+					upstreamVideoModels = append(upstreamVideoModels, m)
+				}
+				return makeJSONResp(http.StatusOK, map[string]any{"task_id": "up_v_1", "status": "queued"}), nil
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/videos/up_v_1":
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"task_id":   "up_v_1",
+					"status":    "completed",
+					"progress":  100,
+					"video_url": "https://upstream-cdn.example.com/v1.mp4",
+					"usage":     map[string]any{"output_video_duration": 5.0},
+				}), nil
+			case req.Method == http.MethodPost && req.URL.Path == "/v1/audio/generations":
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"code": 200,
+					"data": []map[string]any{{"status": "submitted", "task_id": "up_a_1"}},
+				}), nil
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/audio/tasks/up_a_1":
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"code": 200,
+					"data": map[string]any{
+						"task_id":  "up_a_1",
+						"status":   "completed",
+						"progress": 100,
+						"result":   map[string]any{"audios": []map[string]any{{"url": "https://upstream-cdn.example.com/a1.mp3", "duration": 6.2}}},
+						"usage":    map[string]any{"output_audio_duration": 6.2},
+					},
+				}), nil
+			case req.Method == http.MethodPost && req.URL.Path == "/v1/images/tasks":
+				return makeJSONResp(http.StatusAccepted, map[string]any{"task_id": "up_i_1", "status": "queued"}), nil
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/images/tasks/up_i_1":
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"task_id":  "up_i_1",
+					"status":   "completed",
+					"progress": 100,
+					"images": []map[string]any{
+						{"url": "https://upstream-cdn.example.com/l0.png", "size": "1024x1024", "layer": map[string]any{"index": 0, "label": "background"}},
+						{"url": "https://upstream-cdn.example.com/l1.png", "size": "2048x2048", "layer": map[string]any{"index": 1, "label": "subject"}},
+					},
+				}), nil
+			default:
+				return makeJSONResp(http.StatusNotFound, map[string]any{"error": "not found"}), nil
+			}
+		},
+	}
+
+	gwSvc := service.NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, settingsSvc, ossSvc, accRepo,
+		&stubGroupRepo{groups: map[int64]*service.Group{
+			10: {ID: 10, Name: "async-video", Platform: service.PlatformAsyncVideo, RateMultiplier: 1.0},
+			20: {ID: 20, Name: "async-audio", Platform: service.PlatformAsyncAudio, RateMultiplier: 1.0},
+			30: {ID: 30, Name: "async-image", Platform: service.PlatformAsyncImage, RateMultiplier: 1.0},
+		}},
+		nil, nil, nil, upstream, nil,
+	)
+	gwSvc.SetDownloadHTTPClient(&http.Client{
+		Transport: stubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.URL.Scheme = "http"
+			cloned.URL.Host = strings.TrimPrefix(proxyMediaSrv.URL, "http://")
+			return http.DefaultTransport.RoundTrip(cloned)
+		}),
+	})
+
+	asyncGatewayHandler := handler.NewAsyncMediaGatewayHandler(gwSvc, ossSvc, nil)
+
+	// 准备多平台 API Key 上下文注入中间件（按 X-Test-Platform 切换分组平台，含模型白名单验证预签名不受影响）
+	groupsByPlatform := map[string]*service.Group{
+		service.PlatformAsyncVideo: {ID: 10, Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"seedance-2.6", "happywan"}}},
+		service.PlatformAsyncAudio: {ID: 20, Platform: service.PlatformAsyncAudio, Status: service.StatusActive, RateMultiplier: 1.0},
+		service.PlatformAsyncImage: {ID: 30, Platform: service.PlatformAsyncImage, Status: service.StatusActive, RateMultiplier: 1.0},
+		service.PlatformOpenAI:     {ID: 40, Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: 1.0},
+		service.PlatformGrok:       {ID: 50, Platform: service.PlatformGrok, Status: service.StatusActive, RateMultiplier: 1.0},
+	}
+
+	apiKeyAuth := middleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		platform := c.GetHeader("X-Test-Platform")
+		if platform == "" {
+			platform = service.PlatformAsyncVideo
+		}
+		grp := groupsByPlatform[platform]
+		uid := int64(10)
+		if c.GetHeader("X-Test-Low-Balance") == "1" {
+			uid = 11
+		}
+		gid := grp.ID
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{
+			ID:      99,
+			UserID:  uid,
+			GroupID: &gid,
+			Group:   grp,
+		})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: uid, Concurrency: 10})
+		c.Next()
+	})
+
+	cfg := &config.Config{}
+	cfg.Gateway.MaxBodySize = 10 * 1024 * 1024
+	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
+
+	r := gin.New()
+	handlers := &handler.Handlers{
+		Gateway:           &handler.GatewayHandler{},
+		OpenAIGateway:     &handler.OpenAIGatewayHandler{},
+		AsyncImage:        handler.NewAsyncImageHandler(nil, nil),
+		BatchImage:        &handler.BatchImageHandler{},
+		AsyncMediaGateway: asyncGatewayHandler,
+	}
+	routes.RegisterGatewayRoutes(r, handlers, apiKeyAuth, nil, nil, nil, nil, nil, cfg)
+
+	doReq := func(method, target, platform, body string, extraHeaders map[string]string) *httptest.ResponseRecorder {
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, reader)
+		req.Header.Set("Authorization", "Bearer sk-sub2api-client-secret")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-Platform", platform)
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 视频：POST /v1/videos 使用标准名 seedance-2.6 -> 上游自动发 sdj-2.6，下游统一返回 model=seedance-2.6
+	rec := doReq(http.MethodPost, "/v1/videos", service.PlatformAsyncVideo, `{"model":"seedance-2.6","prompt":"ocean sunset","resolution":"720p","duration":5}`, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var vidCreated map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &vidCreated))
+	vidTaskID, ok := vidCreated["task_id"].(string)
+	require.True(t, ok)
+	require.True(t, strings.HasPrefix(vidTaskID, "task_"))
+	require.Equal(t, "seedance-2.6", vidCreated["model"])
+	require.Equal(t, []string{"sdj-2.6"}, upstreamVideoModels)
+
+	// 查询 /v1/videos/:id -> proxy 模式改写 URL 为 /v1/videos/{task_id}/content 且返回标准名 seedance-2.6，严禁泄露内部配置
+	rec = doReq(http.MethodGet, "/v1/videos/"+vidTaskID, service.PlatformAsyncVideo, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	vidDetailRaw := rec.Body.String()
+	require.NotContains(t, vidDetailRaw, "account_id")
+	require.NotContains(t, vidDetailRaw, "upstream_model")
+	require.NotContains(t, vidDetailRaw, "delivery_mode")
+	require.NotContains(t, vidDetailRaw, "upstream_artifacts")
+	require.NotContains(t, vidDetailRaw, "sdj-")
+	require.NotContains(t, vidDetailRaw, "my-secret-bucket-999")
+	require.NotContains(t, vidDetailRaw, "SUPERSECRETOSSVAL999")
+	var vidDetail map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &vidDetail))
+	require.Equal(t, "seedance-2.6", vidDetail["model"])
+	require.Equal(t, "completed", vidDetail["status"])
+	require.Equal(t, "/v1/videos/"+vidTaskID+"/content", vidDetail["video_url"])
+
+	// 查询 Ark 兼容入口 /api/v3/contents/generations/tasks/:id
+	rec = doReq(http.MethodGet, "/api/v3/contents/generations/tasks/"+vidTaskID, service.PlatformAsyncVideo, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var arkDetail map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &arkDetail))
+	require.Equal(t, "seedance-2.6", arkDetail["model"])
+	require.Equal(t, "succeeded", arkDetail["status"])
+	arkContent, ok := arkDetail["content"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "/v1/videos/"+vidTaskID+"/content", arkContent["video_url"])
+
+	// 统一查询入口 /v1/tasks/:id
+	rec = doReq(http.MethodGet, "/v1/tasks/"+vidTaskID, service.PlatformAsyncVideo, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"model":"seedance-2.6"`)
+
+	// 内容代理下载：返回原始字节且绝不透传客户端 Authorization
+	rec = doReq(http.MethodGet, "/v1/videos/"+vidTaskID+"/content", service.PlatformAsyncVideo, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "proxied-video-bytes", rec.Body.String())
+	require.Empty(t, proxyAuthSeen, "代理模式下载绝不能把本站 Authorization 头透传给上游 CDN")
+
+	// 2. 视频兼容入口 POST/GET /v1/video/generations（兼容旧别名 sdj-2.6 同样放行并规范返回 seedance-2.6）+ 余额不足返回 402 + 参数校验返回 400
+	rec = doReq(http.MethodPost, "/v1/video/generations", service.PlatformAsyncVideo, `{"model":"sdj-2.6","prompt":"legacy alias","resolution":"720p","duration":5}`, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"model":"seedance-2.6"`)
+
+	rec = doReq(http.MethodPost, "/v1/video/generations", service.PlatformAsyncVideo, `{"model":"seedance-2.6","prompt":"bad","resolution":"480p","duration":5}`, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code, "seedance-2.6 不支持 480p 应返回 400")
+
+	rec = doReq(http.MethodPost, "/v1/videos", service.PlatformAsyncVideo, `{"model":"seedance-2.6","prompt":"no money","resolution":"720p","duration":5}`, map[string]string{"X-Test-Low-Balance": "1"})
+	require.Equal(t, http.StatusPaymentRequired, rec.Code, "余额不足应返回 HTTP 402")
+
+	// 3. 音频：POST /v1/audio/generations -> GET /v1/audio/tasks/:id -> GET /content (302 跳转)
+	rec = doReq(http.MethodPost, "/v1/audio/generations", service.PlatformAsyncAudio, `{"model":"seed-audio-1.5","scenario":"text-reading","prompt":"你好世界","voice_id":"zh_female_1"}`, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var audCreate struct {
+		Code int `json:"code"`
+		Data []struct {
+			Status string `json:"status"`
+			TaskID string `json:"task_id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &audCreate))
+	require.Equal(t, 200, audCreate.Code)
+	require.Len(t, audCreate.Data, 1)
+	audTaskID := audCreate.Data[0].TaskID
+
+	rec = doReq(http.MethodGet, "/v1/audio/tasks/"+audTaskID, service.PlatformAsyncAudio, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"code":200`)
+	require.Contains(t, rec.Body.String(), `"https://upstream-cdn.example.com/a1.mp3"`)
+
+	rec = doReq(http.MethodGet, "/v1/audio/tasks/"+audTaskID+"/content", service.PlatformAsyncAudio, "", nil)
+	require.Equal(t, http.StatusFound, rec.Code)
+	require.Equal(t, "https://upstream-cdn.example.com/a1.mp3", rec.Header().Get("Location"))
+
+	// 4. 图片（seedream-5.5）：POST /v1/images/tasks 返回 202，GET 保留 layer 元数据，content?index=1 跳转第 2 张图层
+	rec = doReq(http.MethodPost, "/v1/images/tasks", service.PlatformAsyncImage, `{"model":"seedream-5.5","prompt":"layered cat","size":"2K","image":["https://files.example.com/cat.png"],"provider_options":{"layer":true}}`, nil)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	var imgCreate map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &imgCreate))
+	imgTaskID, ok := imgCreate["task_id"].(string)
+	require.True(t, ok)
+
+	rec = doReq(http.MethodGet, "/v1/images/tasks/"+imgTaskID, service.PlatformAsyncImage, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"background"`)
+	require.Contains(t, rec.Body.String(), `"subject"`)
+
+	rec = doReq(http.MethodGet, "/v1/images/generations/"+imgTaskID, service.PlatformAsyncImage, "", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"background"`)
+
+	// 兼容入口 POST /v1/images/generations 和 POST /v1/images/edits（异步图片分组）
+	rec = doReq(http.MethodPost, "/v1/images/generations", service.PlatformAsyncImage, `{"model":"seedream-5.5","prompt":"poster","size":"2K"}`, nil)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	rec = doReq(http.MethodPost, "/v1/images/edits", service.PlatformAsyncImage, `{"model":"seedream-5.5","prompt":"edit poster","size":"2K","image":["https://files.example.com/cat.png"]}`, nil)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+
+	rec = doReq(http.MethodGet, "/v1/images/"+imgTaskID+"/content?index=1", service.PlatformAsyncImage, "", nil)
+	require.Equal(t, http.StatusFound, rec.Code)
+	require.Equal(t, "https://upstream-cdn.example.com/l1.png", rec.Header().Get("Location"))
+
+	// 5. 参考素材直传预签名：位于 groupModelAllowlist 之前（即使分组开启白名单也放行），≤50MB 成功、>50MB 400、零配置泄露
+	for _, presignPath := range []string{"/v1/media/upload-presign", "/v1/uploads/presign"} {
+		rec = doReq(http.MethodPost, presignPath, service.PlatformAsyncVideo, `{"media_type":"video","filename":"ref.mp4","content_type":"video/mp4","file_size":1048576}`, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		bodyStr := rec.Body.String()
+		require.Contains(t, bodyStr, `"upload_url"`)
+		require.Contains(t, bodyStr, `"public_url"`)
+		require.NotContains(t, bodyStr, "SUPERSECRETOSSVAL999")
+		require.NotContains(t, bodyStr, "my-secret-bucket-999")
+		require.NotContains(t, bodyStr, "oss-cn-hangzhou.aliyuncs.com")
+
+		// 超过 50MB 拦截
+		rec = doReq(http.MethodPost, presignPath, service.PlatformAsyncVideo, `{"media_type":"video","filename":"huge.mp4","content_type":"video/mp4","file_size":52428801}`, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
+	// 6. 路由共存验证：非异步平台不误入异步 Handler（例如 OpenAI 访问不存在的 AsyncImage 任务回落原有 AsyncImage.Get -> 404）
+	rec = doReq(http.MethodGet, "/v1/images/tasks/imgtask_legacy_not_in_pg", service.PlatformOpenAI, "", nil)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.Contains(t, rec.Body.String(), "async image tasks are not enabled")
+}
+
+func TestAsyncMediaGatewayHandler_ModelsEndpoint_ReturnsStandardPublicNames(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	repo := &stubGroupScopedAccountRepo{
+		byGroup: map[int64][]service.Account{
+			101: {
+				{
+					ID: 1, Name: "legacy-subset", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true,
+					Credentials: map[string]any{
+						"api_key": "k1",
+						"model_mapping": map[string]any{
+							"sdj-2.0":      "sdj-2.0",
+							"sdj-2.0-fast": "sdj-2.0-fast",
+						},
+					},
+				},
+			},
+			102: {
+				{
+					ID: 2, Name: "unmapped-full", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true,
+					Credentials: map[string]any{"api_key": "k2"},
+				},
+			},
+			103: {
+				{
+					ID: 3, Name: "audio-full", Platform: service.PlatformAsyncAudio, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true,
+					Credentials: map[string]any{"api_key": "k3"},
+				},
+			},
+			104: {
+				{
+					ID: 4, Name: "image-full", Platform: service.PlatformAsyncImage, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true,
+					Credentials: map[string]any{"api_key": "k4"},
+				},
+			},
+		},
+	}
+	cfg := &config.Config{}
+	coreGateway := service.NewGatewayService(repo, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	gwHandler := handler.NewGatewayHandler(coreGateway, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg, nil)
+
+	queryModels := func(group *service.Group) []string {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		gid := group.ID
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 1, GroupID: &gid, Group: group})
+		gwHandler.Models(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), `"sdj-`, "never expose upstream sdj-* IDs to downstream")
+
+		var resp struct {
+			Object string `json:"object"`
+			Data   []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, "list", resp.Object)
+		ids := make([]string, 0, len(resp.Data))
+		for _, item := range resp.Data {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+
+	// 1. Legacy sdj-* subset account -> returns canonical seedance-2.0 & seedance-2.0-fast only
+	idsSubset := queryModels(&service.Group{ID: 101, Platform: service.PlatformAsyncVideo, Status: service.StatusActive})
+	require.Equal(t, []string{"seedance-2.0", "seedance-2.0-fast"}, idsSubset)
+
+	// 2. Unmapped async_video account -> returns all 9 standard video models (no claude-*, no sdj-*)
+	idsFull := queryModels(&service.Group{ID: 102, Platform: service.PlatformAsyncVideo, Status: service.StatusActive})
+	require.Equal(t, service.DefaultAsyncModelIDs(service.PlatformAsyncVideo), idsFull)
+
+	// 3. Legacy allowlist entry "sdj-2.6" -> canonicalized to "seedance-2.6" without exposing sdj-*
+	idsAllowlist := queryModels(&service.Group{
+		ID:             102,
+		Platform:       service.PlatformAsyncVideo,
+		Status:         service.StatusActive,
+		ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"sdj-2.6", "happywan"}},
+	})
+	require.Equal(t, []string{"seedance-2.6", "happywan"}, idsAllowlist)
+
+	// 4. Async audio & image groups -> standard audio/image models
+	require.Equal(t, []string{"seed-audio-1.5"}, queryModels(&service.Group{ID: 103, Platform: service.PlatformAsyncAudio, Status: service.StatusActive}))
+	require.Equal(t, []string{"seedream-5.5"}, queryModels(&service.Group{ID: 104, Platform: service.PlatformAsyncImage, Status: service.StatusActive}))
+}
+
+func TestAsyncMediaGatewayHandler_AntiLossUnpricedModelReturnsHTTP400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	taskRepo := newStubTaskRepo()
+	billingRepo := &stubBillingRepo{balance: map[int64]float64{10: 100.0}, frozen: map[int64]float64{}}
+	accRepo := &stubAccountRepo{accounts: map[int64]*service.Account{
+		1: {
+			ID: 1, Name: "clean-vid-acc", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "vid-key"},
+		},
+	}}
+	group := &service.Group{
+		ID: 10, Name: "per-model-only", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0,
+		AsyncPricingConfig: &service.AsyncGroupPricingConfig{
+			VideoModelPrices: map[string]*service.AsyncVideoPricing{
+				"seedance-2.6": {
+					VideoInputDurationRule: service.VideoInputDurationRuleOutputOnly,
+					ResolutionPrices: map[string]service.VideoResolutionPricing{
+						"720p": {WithoutVideoInputPricePerSec: service.AsyncPricePtr(0.338)},
+					},
+				},
+			},
+		},
+	}
+	upstreamCalled := false
+	upstream := &stubHTTPUpstream{
+		fn: func(_ *http.Request) (*http.Response, error) {
+			upstreamCalled = true
+			return makeJSONResp(http.StatusOK, map[string]any{"task_id": "up_1", "status": "queued"}), nil
+		},
+	}
+	gwSvc := service.NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil, accRepo,
+		&stubGroupRepo{groups: map[int64]*service.Group{10: group}},
+		nil, nil, nil, upstream, nil,
+	)
+	h := handler.NewAsyncMediaGatewayHandler(gwSvc, nil, nil)
+
+	r := gin.New()
+	gid := group.ID
+	r.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 99, UserID: 10, GroupID: &gid, Group: group})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10, Concurrency: 10})
+		c.Next()
+	})
+	r.POST("/v1/videos", h.CreateVideo)
+
+	// Unpriced 4k on seedance-2.6 -> HTTP 400 pricing_not_configured, upstream never called
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"seedance-2.6","prompt":"4k","resolution":"4k","duration":5}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"pricing_not_configured"`)
+	require.Contains(t, rec.Body.String(), `seedance-2.6`)
+	require.Contains(t, rec.Body.String(), `4k`)
+	require.False(t, upstreamCalled)
+}
+
+type stubGroupScopedAccountRepo struct {
+	service.AccountRepository
+	byGroup map[int64][]service.Account
+}
+
+func (r *stubGroupScopedAccountRepo) ListSchedulableByGroupID(_ context.Context, groupID int64) ([]service.Account, error) {
+	return append([]service.Account(nil), r.byGroup[groupID]...), nil
+}
+
+func TestAsyncMediaGatewayHandler_UnifiedVideoQueryResponseUsageAndArkDelete(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	taskRepo := newStubTaskRepo()
+	billingRepo := &stubBillingRepo{
+		balance: map[int64]float64{10: 100.0},
+		frozen:  map[int64]float64{},
+	}
+	accRepo := &stubAccountRepo{accounts: map[int64]*service.Account{
+		1: {
+			ID: 1, Name: "vid-acc", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "vid-key"},
+		},
+	}}
+	vidGroup := &service.Group{
+		ID: 10, Name: "async-video", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0,
+		AsyncPricingConfig: &service.AsyncGroupPricingConfig{
+			VideoPricing: &service.AsyncVideoPricing{
+				WithoutVideoInputPricePerSec: service.AsyncPricePtr(0.2),
+				WithVideoInputPricePerSec:    service.AsyncPricePtr(0.3),
+			},
+		},
+	}
+
+	var pollStatus string
+	var capturedBody map[string]any
+	upstream := &stubHTTPUpstream{
+		fn: func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodPost && req.URL.Path == "/v1/videos":
+				raw, _ := io.ReadAll(req.Body)
+				_ = json.Unmarshal(raw, &capturedBody)
+				return makeJSONResp(http.StatusOK, map[string]any{"task_id": "up_unified_1", "status": "queued"}), nil
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/videos/up_unified_1":
+				if pollStatus == "in_progress" {
+					return makeJSONResp(http.StatusOK, map[string]any{
+						"task_id":  "up_unified_1",
+						"status":   "in_progress",
+						"progress": 45,
+					}), nil
+				}
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"task_id":      "up_unified_1",
+					"status":       "completed",
+					"progress":     100,
+					"video_url":    "https://cdn.example.com/final.mp4",
+					"jm_video_url": "https://cdn.example.com/jm-final.mp4",
+					"usage":        map[string]any{"output_video_duration": 6.0},
+				}), nil
+			default:
+				return makeJSONResp(http.StatusNotFound, map[string]any{"error": "not found"}), nil
+			}
+		},
+	}
+
+	gwSvc := service.NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil, accRepo,
+		&stubGroupRepo{groups: map[int64]*service.Group{10: vidGroup}},
+		nil, nil, nil, upstream, nil,
+	)
+	asyncHandler := handler.NewAsyncMediaGatewayHandler(gwSvc, nil, nil)
+
+	apiKeyAuth := middleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		uid := int64(10)
+		if c.GetHeader("X-Test-User") == "other" {
+			uid = 99
+		}
+		gid := vidGroup.ID
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 99, UserID: uid, GroupID: &gid, Group: vidGroup})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: uid, Concurrency: 10})
+		c.Next()
+	})
+	cfg := &config.Config{}
+	cfg.Gateway.MaxBodySize = 10 * 1024 * 1024
+	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
+
+	r := gin.New()
+	routes.RegisterGatewayRoutes(r, &handler.Handlers{
+		Gateway:           &handler.GatewayHandler{},
+		OpenAIGateway:     &handler.OpenAIGatewayHandler{},
+		AsyncImage:        handler.NewAsyncImageHandler(nil, nil),
+		BatchImage:        &handler.BatchImageHandler{},
+		AsyncMediaGateway: asyncHandler,
+	}, apiKeyAuth, nil, nil, nil, nil, nil, cfg)
+
+	// 1. 提交使用统一 task_type 与顶层别名，验证上游收到标准 content[] + omni_reference_task_type=auto
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{
+		"model": "seedance-2.5",
+		"prompt": "sunrise",
+		"task_type": "reference",
+		"resolution": "720P",
+		"aspect_ratio": "16:9",
+		"seconds": 6
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "sdj-2.5", capturedBody["model"])
+	require.Equal(t, "auto", capturedBody["omni_reference_task_type"])
+	require.Equal(t, "720p", capturedBody["resolution"])
+	require.NotContains(t, capturedBody, "task_type")
+	require.NotContains(t, capturedBody, "prompt")
+
+	var created map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	taskID, ok := created["task_id"].(string)
+	require.True(t, ok)
+
+	// 2. 进行中查询：video_count 必须为 0、billing_rule 为 output_only、artifacts 为空数组、error 为 null、completed_at 为 null
+	pollStatus = "in_progress"
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/videos/"+taskID, nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var inProg map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &inProg))
+	require.Equal(t, "video", inProg["object"])
+	require.Equal(t, "seedance-2.5", inProg["model"])
+	require.Equal(t, "in_progress", inProg["status"])
+	require.Equal(t, "720p", inProg["resolution"])
+	require.Equal(t, "16:9", inProg["ratio"])
+	require.Equal(t, float64(6), inProg["duration"])
+	require.Equal(t, float64(6), inProg["seconds"])
+	require.Empty(t, inProg["artifacts"])
+	_, hasErrorKey := inProg["error"]
+	require.True(t, hasErrorKey)
+	require.Nil(t, inProg["error"])
+	_, hasVideoURL := inProg["video_url"]
+	require.False(t, hasVideoURL, "未完成时不应返回 video_url")
+	usageInProg, ok := inProg["usage"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(0), usageInProg["video_count"], "进行中任务 video_count 必须为 0")
+	require.Equal(t, service.VideoInputDurationRuleOutputOnly, usageInProg["billing_rule"])
+
+	// 3. 完成后查询：video_count=1（jm_video 不重复计数）、artifacts 包含完整产物数组、video_url 存在
+	pollStatus = "completed"
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/videos/"+taskID, nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var doneResp map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &doneResp))
+	require.Equal(t, "completed", doneResp["status"])
+	require.Equal(t, "https://cdn.example.com/final.mp4", doneResp["video_url"])
+	require.Equal(t, "https://cdn.example.com/jm-final.mp4", doneResp["jm_video_url"])
+	require.NotNil(t, doneResp["completed_at"])
+	arts, ok := doneResp["artifacts"].([]any)
+	require.True(t, ok)
+	require.Len(t, arts, 2)
+	usageDone, ok := doneResp["usage"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(1), usageDone["video_count"], "完成后 video_count 按主视频产物计为 1")
+	require.Equal(t, service.VideoInputDurationRuleOutputOnly, usageDone["billing_rule"])
+
+	// 4. DELETE /api/v3/contents/generations/tasks/:task_id 对异步任务优雅返回 405，不误路由到 Ark；跨用户返回 403
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v3/contents/generations/tasks/"+taskID, nil))
+	require.Equal(t, http.StatusMethodNotAllowed, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"task_cancel_not_supported"`)
+
+	otherDelReq := httptest.NewRequest(http.MethodDelete, "/api/v3/contents/generations/tasks/"+taskID, nil)
+	otherDelReq.Header.Set("X-Test-User", "other")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, otherDelReq)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+}
