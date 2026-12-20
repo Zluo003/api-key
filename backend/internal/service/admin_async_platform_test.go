@@ -264,11 +264,12 @@ func TestAdminService_CreateAndUpdateAsyncGroupsAndCandidates(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, nonAsyncGroup.AsyncPricingConfig)
 
-	// 模型候选列表（全部为标准公开名 seedance-*）
+	// 模型候选列表（全部为标准公开名 seedance-* / happywan* / muse-video-2.0）
 	videoCandidates := defaultModelsListCandidateIDs(PlatformAsyncVideo)
-	require.Len(t, videoCandidates, 9)
+	require.Len(t, videoCandidates, 10)
 	require.Contains(t, videoCandidates, "seedance-2.6")
 	require.Contains(t, videoCandidates, "seedance-2.0")
+	require.Contains(t, videoCandidates, "muse-video-2.0")
 	require.NotContains(t, videoCandidates, "sdj-2.6")
 	require.Equal(t, []string{"seed-audio-1.5"}, defaultModelsListCandidateIDs(PlatformAsyncAudio))
 	require.Equal(t, []string{"seedream-5.5"}, defaultModelsListCandidateIDs(PlatformAsyncImage))
@@ -409,16 +410,24 @@ func TestAdminService_GetGroupAsyncModels_AggregationNormalizationAndOrdering(t 
 	require.Equal(t, "up-custom-a", byModel["custom-a-model"].UpstreamModel)
 	require.Equal(t, "up-custom-z", byModel["custom-z-model"].UpstreamModel)
 
-	// 2. Unmapped account expands to all 9 standard video models (no sdj-*)
+	// 2. Unmapped account expands to all 10 standard video models (no sdj-*)
 	res13, err := svc.GetGroupAsyncModels(ctx, 13)
 	require.NoError(t, err)
 	require.Equal(t, 1, res13.AccountCount)
-	require.Len(t, res13.Models, 9)
+	require.Len(t, res13.Models, 10)
 	require.Equal(t, "seedance-2.6-flash", res13.Models[0].Model)
 	require.Equal(t, "sdj-2.6-flash", res13.Models[0].UpstreamModel)
 	require.Equal(t, []string{"720p", "1080p"}, res13.Models[0].Resolutions)
 	require.Equal(t, 1, res13.Models[0].AccountCount)
 	require.Equal(t, []string{"acc-full"}, res13.Models[0].AccountNames)
+
+	museItem := res13.Models[9]
+	require.Equal(t, "muse-video-2.0", museItem.Model)
+	require.Equal(t, "muse-video-2.0", museItem.UpstreamModel)
+	require.Equal(t, []string{"720p"}, museItem.Resolutions)
+	require.Equal(t, VideoInputDurationRuleOutputOnly, museItem.DefaultDurationRule)
+	require.Equal(t, 1, museItem.AccountCount)
+	require.Equal(t, []string{"acc-full"}, museItem.AccountNames)
 
 	// 3. Audio & Image groups
 	res14, err := svc.GetGroupAsyncModels(ctx, 14)

@@ -580,6 +580,14 @@ gateway:
   # Non-streaming Images JSON keepalive interval (seconds), 0=disable; commits HTTP 200 after the first heartbeat
   # 图片非流式 JSON keepalive 间隔（秒），0=禁用；首个心跳后 HTTP 状态会固化为 200
   image_nonstream_keepalive_interval: 0
+  # Optional gateway-side fallback timeout for async video generation tasks (seconds).
+  # Default 0 disables gateway-initiated timeouts so tasks strictly follow the upstream terminal status
+  # (the gateway never times out a video task before the upstream reports failure/timeout).
+  # Set a positive value (e.g. 7200 = 2 hours) to enable an optional safety cap with 100% full refund.
+  # 异步视频生成任务的网关侧可选兜底超时（秒）。默认 0 禁用网关主动超时，完全以上游终态为准
+  # （上游未报超时/失败前，网关绝不主动判定超时）；配置为正数（如 7200 = 2 小时）可开启可选兜底超时并全额退费。
+  # Env: GATEWAY_ASYNC_VIDEO_TASK_TIMEOUT_SECONDS
+  async_video_task_timeout_seconds: 0
   # Image generation independent concurrency limiter (process-local, default disabled)
   # 图片生成独立并发限制（进程级，默认关闭；多实例总上限约为实例数×该值）
   image_concurrency:

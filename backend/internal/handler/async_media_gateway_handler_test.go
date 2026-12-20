@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -798,9 +799,10 @@ func TestAsyncMediaGatewayHandler_ModelsEndpoint_ReturnsStandardPublicNames(t *t
 	idsSubset := queryModels(&service.Group{ID: 101, Platform: service.PlatformAsyncVideo, Status: service.StatusActive})
 	require.Equal(t, []string{"seedance-2.0", "seedance-2.0-fast"}, idsSubset)
 
-	// 2. Unmapped async_video account -> returns all 9 standard video models (no claude-*, no sdj-*)
+	// 2. Unmapped async_video account -> returns all 10 standard video models (no claude-*, no sdj-*)
 	idsFull := queryModels(&service.Group{ID: 102, Platform: service.PlatformAsyncVideo, Status: service.StatusActive})
 	require.Equal(t, service.DefaultAsyncModelIDs(service.PlatformAsyncVideo), idsFull)
+	require.Contains(t, idsFull, "muse-video-2.0")
 
 	// 3. Legacy allowlist entry "sdj-2.6" -> canonicalized to "seedance-2.6" without exposing sdj-*
 	idsAllowlist := queryModels(&service.Group{
@@ -1050,4 +1052,214 @@ func TestAsyncMediaGatewayHandler_UnifiedVideoQueryResponseUsageAndArkDelete(t *
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, otherDelReq)
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+}
+
+func TestAsyncMediaGatewayHandler_MuseVideo20UnifiedEndpoints(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	taskRepo := newStubTaskRepo()
+	billingRepo := &stubBillingRepo{
+		balance: map[int64]float64{10: 50.0},
+		frozen:  map[int64]float64{},
+	}
+	accRepo := &stubAccountRepo{accounts: map[int64]*service.Account{
+		1: {
+			ID: 1, Name: "muse-acc", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "muse-key"},
+		},
+	}}
+	vidGroup := &service.Group{
+		ID: 10, Name: "async-video", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0,
+		AsyncPricingConfig: &service.AsyncGroupPricingConfig{
+			VideoModelPrices: map[string]*service.AsyncVideoPricing{
+				"muse-video-2.0": {
+					VideoInputDurationRule: service.VideoInputDurationRuleOutputOnly,
+					ResolutionPrices: map[string]service.VideoResolutionPricing{
+						"720p": {
+							WithoutVideoInputPricePerSec: service.AsyncPricePtr(0.07),
+							WithVideoInputPricePerSec:    service.AsyncPricePtr(0.07),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var submitIdx int
+	var capturedBodies []map[string]any
+	upstream := &stubHTTPUpstream{
+		fn: func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodPost && req.URL.Path == "/v1/videos":
+				submitIdx++
+				raw, _ := io.ReadAll(req.Body)
+				var body map[string]any
+				_ = json.Unmarshal(raw, &body)
+				capturedBodies = append(capturedBodies, body)
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"id":     "up_muse_" + strconv.Itoa(submitIdx),
+					"status": "queued",
+				}), nil
+			case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/videos/up_muse_"):
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"id":         strings.TrimPrefix(req.URL.Path, "/v1/videos/"),
+					"status":     "completed",
+					"progress":   100,
+					"url":        "https://cdn.mai-token.com/muse-output.mp4",
+					"duration":   5,
+					"resolution": "720p",
+				}), nil
+			default:
+				return makeJSONResp(http.StatusNotFound, map[string]any{"error": "not found"}), nil
+			}
+		},
+	}
+
+	gwSvc := service.NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil, accRepo,
+		&stubGroupRepo{groups: map[int64]*service.Group{10: vidGroup}},
+		nil, nil, nil, upstream, nil,
+	)
+	asyncHandler := handler.NewAsyncMediaGatewayHandler(gwSvc, nil, nil)
+
+	apiKeyAuth := middleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		gid := vidGroup.ID
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 99, UserID: 10, GroupID: &gid, Group: vidGroup})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10, Concurrency: 10})
+		c.Next()
+	})
+	cfg := &config.Config{}
+	cfg.Gateway.MaxBodySize = 10 * 1024 * 1024
+	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
+
+	r := gin.New()
+	routes.RegisterGatewayRoutes(r, &handler.Handlers{
+		Gateway:           &handler.GatewayHandler{},
+		OpenAIGateway:     &handler.OpenAIGatewayHandler{},
+		AsyncImage:        handler.NewAsyncImageHandler(nil, nil),
+		BatchImage:        &handler.BatchImageHandler{},
+		AsyncMediaGateway: asyncHandler,
+	}, apiKeyAuth, nil, nil, nil, nil, nil, cfg)
+
+	// 1. POST /v1/videos with content[] first/last frame + alias musevideo-2.0 -> upstream gets first_image/last_image without ratio
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{
+		"model": "musevideo-2.0",
+		"content": [
+			{"type": "text", "text": "首尾帧过渡"},
+			{"type": "image_url", "role": "first_frame", "image_url": {"url": "https://example.com/first.jpg"}},
+			{"type": "image_url", "role": "last_frame", "image_url": {"url": "https://example.com/last.jpg"}}
+		],
+		"resolution": "720p",
+		"duration": 5,
+		"ratio": "16:9"
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var created map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	require.Equal(t, "muse-video-2.0", created["model"])
+	taskID, ok := created["task_id"].(string)
+	require.True(t, ok)
+
+	require.Len(t, capturedBodies, 1)
+	require.Equal(t, "muse-video-2.0", capturedBodies[0]["model"])
+	require.Equal(t, "https://example.com/first.jpg", capturedBodies[0]["first_image"])
+	require.Equal(t, "https://example.com/last.jpg", capturedBodies[0]["last_image"])
+	require.NotContains(t, capturedBodies[0], "ratio")
+	require.NotContains(t, capturedBodies[0], "content")
+
+	// 2. Unified query endpoints all return canonical model=muse-video-2.0 & video_url extracted from upstream "url"
+	for _, queryPath := range []string{
+		"/v1/videos/" + taskID,
+		"/v1/video/generations/" + taskID,
+		"/api/v3/contents/generations/tasks/" + taskID,
+		"/v1/tasks/" + taskID,
+	} {
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, queryPath, nil))
+		require.Equal(t, http.StatusOK, rec.Code, queryPath+": "+rec.Body.String())
+		var detail map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &detail))
+		require.Equal(t, "muse-video-2.0", detail["model"], queryPath)
+		require.Equal(t, "https://cdn.mai-token.com/muse-output.mp4", detail["video_url"], queryPath)
+	}
+
+	// 3. GET /v1/videos/:task_id/content redirects to delivered artifact URL
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/videos/"+taskID+"/content", nil))
+	require.Equal(t, http.StatusFound, rec.Code)
+	require.Equal(t, "https://cdn.mai-token.com/muse-output.mp4", rec.Header().Get("Location"))
+
+	// 4. Compatible submit endpoints POST /v1/video/generations & POST /api/v3/contents/generations/tasks also work cleanly
+	reqGen := httptest.NewRequest(http.MethodPost, "/v1/video/generations", strings.NewReader(`{
+		"model": "muse_video_2.0",
+		"prompt": "multimodal ref",
+		"reference_images": ["https://example.com/ref.jpg"],
+		"reference_videos": ["https://example.com/ref.mp4"],
+		"reference_audios": ["https://example.com/ref.mp3"],
+		"duration": 10,
+		"ratio": "9:16"
+	}`))
+	reqGen.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, reqGen)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, capturedBodies, 2)
+	require.Equal(t, []any{"https://example.com/ref.jpg"}, capturedBodies[1]["referenceImages"])
+	require.Equal(t, []any{"https://example.com/ref.mp4"}, capturedBodies[1]["referenceVideos"])
+	require.Equal(t, []any{"https://example.com/ref.mp3"}, capturedBodies[1]["referenceAudios"])
+	require.Equal(t, "9:16", capturedBodies[1]["ratio"])
+
+	reqArk := httptest.NewRequest(http.MethodPost, "/api/v3/contents/generations/tasks", strings.NewReader(`{
+		"model": "muse-video-2.0",
+		"content": [{"type": "text", "text": "ark compat text-to-video"}],
+		"duration": 30,
+		"resolution": "720p"
+	}`))
+	reqArk.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, reqArk)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, capturedBodies, 3)
+	require.Equal(t, float64(30), capturedBodies[2]["duration"])
+	require.Equal(t, "ark compat text-to-video", capturedBodies[2]["prompt"])
+	require.NotContains(t, capturedBodies[2], "content")
+
+	// 5. Unsupported 21:9 ratio & >30s durations (31s / 60s) on muse-video-2.0 return HTTP 400 validation error without calling upstream
+	reqBadRatio := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{
+		"model": "muse-video-2.0",
+		"prompt": "ultrawide not supported",
+		"ratio": "21:9",
+		"duration": 5,
+		"resolution": "720p"
+	}`))
+	reqBadRatio.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, reqBadRatio)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	var errResp map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+	errObj, ok := errResp["error"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "invalid_ratio", errObj["code"])
+
+	for _, badDur := range []int{31, 60} {
+		reqBadDur := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(
+			`{"model":"muse-video-2.0","prompt":"too long","duration":`+strconv.Itoa(badDur)+`,"resolution":"720p"}`,
+		))
+		reqBadDur.Header.Set("Content-Type", "application/json")
+		rec = httptest.NewRecorder()
+		r.ServeHTTP(rec, reqBadDur)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		var durErrResp map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &durErrResp))
+		durErrObj, ok := durErrResp["error"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "invalid_duration", durErrObj["code"])
+	}
+	require.Len(t, capturedBodies, 3, "invalid ratio or duration must not trigger upstream submission")
 }

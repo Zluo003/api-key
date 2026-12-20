@@ -1203,8 +1203,64 @@ describe('PlazaModelPricingTable 异步多模态定价与文档跳转', () => {
     expect(rows[1].text()).toContain('seedance-2.6-flash')
     expect(rows[1].text()).toContain('4~15s')
     expect(rows[1].text()).toContain('¥0.08')
-    // 即使后端未传 has_doc，11 款内置异步模型仍提供文档跳转
+    // 即使后端未传 has_doc，12 款内置异步模型仍提供文档跳转
     expect(rows[1].findComponent(RouterLinkStub).props('to')).toBe('/api-docs/seedance-2.6-flash')
+    wrapper.unmount()
+  })
+
+  it('异步视频：支持 muse-video-2.0 目录排序、仅 720p、4~30s、output_only 计费、自动文档链接且不泄露账号数', () => {
+    const happywanPrime: PlazaModel = {
+      name: 'happywan-prime',
+      platform: 'async_video',
+      pricing: null,
+      official_pricing: null,
+      media_type: 'video',
+      billing_mode: 'async_video',
+      resolutions: ['480p', '720p', '1080p'],
+      duration_range: '4~45s',
+      pricing_configured: true,
+      async_pricing: {
+        video: {
+          video_input_duration_rule: 'output_plus_input',
+          resolution_prices: {
+            '720p': { without_video_input_price_per_sec: 0.1, with_video_input_price_per_sec: 0.15 }
+          }
+        }
+      }
+    }
+    const muse: PlazaModel = {
+      name: 'muse-video-2.0',
+      platform: 'async_video',
+      pricing: null,
+      official_pricing: null,
+      media_type: 'video',
+      billing_mode: 'async_video',
+      resolutions: ['720p'],
+      duration_range: '4~30s',
+      pricing_configured: true,
+      async_pricing: {
+        video: {
+          video_input_duration_rule: 'output_only',
+          resolution_prices: {
+            '720p': { without_video_input_price_per_sec: 0.07, with_video_input_price_per_sec: 0.07 }
+          }
+        }
+      }
+    }
+
+    const wrapper = mountAsyncTable([muse, happywanPrime], 1, null, { platform: 'async_video' })
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].attributes('data-async-model')).toBe('happywan-prime')
+    expect(rows[1].attributes('data-async-model')).toBe('muse-video-2.0')
+
+    const museRow = rows[1]
+    expect(museRow.findAll('[data-testid="async-resolution-badge"]').map((n) => n.text())).toEqual(['720p'])
+    expect(museRow.get('[data-testid="async-duration-range"]').text()).toContain('4~30s')
+    expect(museRow.get('[data-testid="async-duration-rule"]').text()).toBe('modelPlaza.table.durationRuleOutputOnly')
+    expect(museRow.get('[data-video-resolution="720p"]').text()).toContain('¥0.07')
+    expect(museRow.find('[data-testid="async-account-count"]').exists()).toBe(false)
+    expect(museRow.findComponent(RouterLinkStub).props('to')).toBe('/api-docs/muse-video-2.0')
     wrapper.unmount()
   })
 })

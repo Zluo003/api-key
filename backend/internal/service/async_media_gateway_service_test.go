@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 )
@@ -2341,4 +2343,775 @@ func TestAsyncMediaGatewayService_ImageLayerPriceSubmitAndSettle(t *testing.T) {
 	require.ErrorAs(t, err, &valErr)
 	require.Equal(t, "pricing_not_configured", valErr.Code)
 	require.Equal(t, 4, submitCount)
+}
+
+func TestAsyncMediaBuildVideoUpstreamPayload_MuseVideo20(t *testing.T) {
+	t.Run("text-to-video from top-level aliases translates to clean Muse JSON", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "musevideo-2.0",
+			"prompt": "清晨阳光洒在平静的海面上",
+			"seconds": 8,
+			"quality": "720P",
+			"aspect_ratio": "16:9",
+			"seed": 42,
+			"watermark": false
+		}`)
+		parsed, spec, err := ValidateAsyncVideoRequest(raw)
+		require.NoError(t, err)
+		require.Equal(t, "muse-video-2.0", parsed.Model)
+
+		outBytes, err := buildVideoUpstreamPayload(raw, parsed, spec, "muse-video-2.0")
+		require.NoError(t, err)
+
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(outBytes, &out))
+		require.Equal(t, map[string]any{
+			"model":      "muse-video-2.0",
+			"prompt":     "清晨阳光洒在平静的海面上",
+			"duration":   float64(8),
+			"resolution": "720p",
+			"ratio":      "16:9",
+		}, out)
+	})
+
+	t.Run("text-to-video from content[] strips content and sets prompt", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "muse-video-2.0",
+			"content": [{"type": "text", "text": "海浪慢动作镜头"}],
+			"duration": 30,
+			"resolution": "720p",
+			"ratio": "adaptive"
+		}`)
+		parsed, spec, err := ValidateAsyncVideoRequest(raw)
+		require.NoError(t, err)
+
+		outBytes, err := buildVideoUpstreamPayload(raw, parsed, spec, "muse-video-2.0")
+		require.NoError(t, err)
+
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(outBytes, &out))
+		require.Equal(t, map[string]any{
+			"model":      "muse-video-2.0",
+			"prompt":     "海浪慢动作镜头",
+			"duration":   float64(30),
+			"resolution": "720p",
+			"ratio":      "adaptive",
+		}, out)
+		require.NotContains(t, out, "content")
+	})
+
+	t.Run("multimodal reference from content[] maps to camelCase referenceImages/referenceVideos/referenceAudios", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "muse-video-2.0",
+			"content": [
+				{"type": "text", "text": "结合参考图主体与风格生成连续镜头"},
+				{"type": "image_url", "role": "reference_image", "image_url": {"url": "https://example.com/1.jpg"}},
+				{"type": "video_url", "role": "reference_video", "video_url": {"url": "https://example.com/1.mp4"}},
+				{"type": "audio_url", "role": "reference_audio", "audio_url": {"url": "https://example.com/1.mp3"}}
+			],
+			"duration": 10,
+			"resolution": "720p",
+			"ratio": "16:9"
+		}`)
+		parsed, spec, err := ValidateAsyncVideoRequest(raw)
+		require.NoError(t, err)
+
+		outBytes, err := buildVideoUpstreamPayload(raw, parsed, spec, "muse-video-2.0")
+		require.NoError(t, err)
+
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(outBytes, &out))
+		require.Equal(t, map[string]any{
+			"model":           "muse-video-2.0",
+			"prompt":          "结合参考图主体与风格生成连续镜头",
+			"duration":        float64(10),
+			"resolution":      "720p",
+			"ratio":           "16:9",
+			"referenceImages": []any{"https://example.com/1.jpg"},
+			"referenceVideos": []any{"https://example.com/1.mp4"},
+			"referenceAudios": []any{"https://example.com/1.mp3"},
+		}, out)
+		for _, forbidden := range []string{"content", "reference_images", "reference_videos", "reference_audios", "task_type", "omni_reference_task_type"} {
+			require.NotContains(t, out, forbidden)
+		}
+	})
+
+	t.Run("multimodal reference from snake_case top-level omits empty reference arrays", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "muse_video_2.0",
+			"prompt": "仅参考图与视频",
+			"reference_images": ["https://example.com/img1.jpg", "https://example.com/img2.jpg"],
+			"reference_videos": ["https://example.com/vid1.mp4"],
+			"seconds": 12,
+			"ratio": "9:16"
+		}`)
+		parsed, spec, err := ValidateAsyncVideoRequest(raw)
+		require.NoError(t, err)
+
+		outBytes, err := buildVideoUpstreamPayload(raw, parsed, spec, "muse-video-2.0")
+		require.NoError(t, err)
+
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(outBytes, &out))
+		require.Equal(t, map[string]any{
+			"model":           "muse-video-2.0",
+			"prompt":          "仅参考图与视频",
+			"duration":        float64(12),
+			"resolution":      "720p",
+			"ratio":           "9:16",
+			"referenceImages": []any{"https://example.com/img1.jpg", "https://example.com/img2.jpg"},
+			"referenceVideos": []any{"https://example.com/vid1.mp4"},
+		}, out)
+		require.NotContains(t, out, "referenceAudios")
+		require.NotContains(t, out, "seconds")
+		require.NotContains(t, out, "reference_images")
+		require.NotContains(t, out, "reference_videos")
+	})
+
+	t.Run("first/last frame from content[] maps to first_image/last_image and strips ratio", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "muse-video-2.0",
+			"content": [
+				{"type": "text", "text": "从首帧自然平滑过渡到尾帧"},
+				{"type": "image_url", "role": "first_frame", "image_url": {"url": "https://example.com/first.jpg"}},
+				{"type": "image_url", "role": "last_frame", "image_url": {"url": "https://example.com/last.jpg"}}
+			],
+			"duration": 5,
+			"resolution": "720p",
+			"ratio": "16:9"
+		}`)
+		parsed, spec, err := ValidateAsyncVideoRequest(raw)
+		require.NoError(t, err)
+
+		outBytes, err := buildVideoUpstreamPayload(raw, parsed, spec, "muse-video-2.0")
+		require.NoError(t, err)
+
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(outBytes, &out))
+		require.Equal(t, map[string]any{
+			"model":       "muse-video-2.0",
+			"prompt":      "从首帧自然平滑过渡到尾帧",
+			"duration":    float64(5),
+			"resolution":  "720p",
+			"first_image": "https://example.com/first.jpg",
+			"last_image":  "https://example.com/last.jpg",
+		}, out)
+		require.NotContains(t, out, "ratio", "first/last frame mode MUST omit ratio for Muse Video 2.0")
+		require.NotContains(t, out, "first_frame")
+		require.NotContains(t, out, "last_frame")
+		require.NotContains(t, out, "content")
+	})
+
+	t.Run("first frame only from top-level omits last_image and ratio", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "muse-video-2.0",
+			"prompt": "单首帧起镜",
+			"first_frame": "https://example.com/start.jpg",
+			"duration": 6,
+			"ratio": "9:16"
+		}`)
+		parsed, spec, err := ValidateAsyncVideoRequest(raw)
+		require.NoError(t, err)
+
+		outBytes, err := buildVideoUpstreamPayload(raw, parsed, spec, "muse-video-2.0")
+		require.NoError(t, err)
+
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(outBytes, &out))
+		require.Equal(t, map[string]any{
+			"model":       "muse-video-2.0",
+			"prompt":      "单首帧起镜",
+			"duration":    float64(6),
+			"resolution":  "720p",
+			"first_image": "https://example.com/start.jpg",
+		}, out)
+		require.NotContains(t, out, "last_image")
+		require.NotContains(t, out, "ratio")
+	})
+}
+
+func TestAsyncMediaGatewayService_MuseVideo20SubmitPollSettleAndRefund(t *testing.T) {
+	ctx := context.Background()
+	taskRepo := newMemAsyncMediaTaskRepo()
+	billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{10: 50.0})
+	usageRepo := &fakeAsyncUsageLogRepo{}
+
+	pricedGroupID := int64(501)
+	unpricedGroupID := int64(502)
+
+	acc := &Account{
+		ID:          950,
+		Name:        "muse-video-acc",
+		Platform:    PlatformAsyncVideo,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"api_key":  "sk-muse-key",
+			"base_url": "https://api.mai-token.com",
+		},
+		Extra: map[string]any{
+			AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+			},
+		},
+	}
+
+	groupRepo := &fakeAsyncGroupRepo{
+		groups: map[int64]*Group{
+			pricedGroupID: {
+				ID:             pricedGroupID,
+				Platform:       PlatformAsyncVideo,
+				RateMultiplier: 1.0,
+				AsyncPricingConfig: &AsyncGroupPricingConfig{
+					VideoModelPrices: map[string]*AsyncVideoPricing{
+						"muse-video-2.0": {
+							VideoInputDurationRule: VideoInputDurationRuleOutputOnly,
+							ResolutionPrices: map[string]VideoResolutionPricing{
+								"720p": {
+									WithoutVideoInputPricePerSec: AsyncPricePtr(0.07),
+									WithVideoInputPricePerSec:    AsyncPricePtr(0.07),
+								},
+							},
+						},
+					},
+				},
+			},
+			unpricedGroupID: {
+				ID:             unpricedGroupID,
+				Platform:       PlatformAsyncVideo,
+				RateMultiplier: 1.0,
+			},
+		},
+	}
+
+	var submitSeq int
+	var capturedBodies []map[string]any
+	upstream := &fakeHTTPUpstream{
+		doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodPost && req.URL.Path == "/v1/videos":
+				submitSeq++
+				raw, _ := io.ReadAll(req.Body)
+				var parsed map[string]any
+				_ = json.Unmarshal(raw, &parsed)
+				capturedBodies = append(capturedBodies, parsed)
+				// Muse Video 2.0 upstream returns "id" (not "task_id").
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"id":     fmt.Sprintf("muse_up_%d", submitSeq),
+					"status": "queued",
+				}), nil
+
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/videos/muse_up_1":
+				// Completed with top-level "url" field.
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"id":         "muse_up_1",
+					"status":     "completed",
+					"progress":   100,
+					"url":        "https://cdn.mai-token.com/muse_1.mp4",
+					"duration":   10,
+					"resolution": "720p",
+				}), nil
+
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/videos/muse_up_2":
+				// Completed with "video_url" field (no explicit duration -> uses requested duration).
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"id":        "muse_up_2",
+					"status":    "completed",
+					"video_url": "https://cdn.mai-token.com/muse_2.mp4",
+				}), nil
+
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/videos/muse_up_3":
+				// Completed with "artifacts" array.
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"id":     "muse_up_3",
+					"status": "completed",
+					"artifacts": []map[string]any{
+						{"url": "https://cdn.mai-token.com/muse_3.mp4", "kind": "video", "size": "720p", "duration": 6},
+					},
+				}), nil
+
+			case req.Method == http.MethodGet && req.URL.Path == "/v1/videos/muse_up_4":
+				// Failed -> full refund.
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"id":     "muse_up_4",
+					"status": "failed",
+					"error":  map[string]any{"message": "upstream generation failed"},
+				}), nil
+			default:
+				return jsonHTTPResponse(http.StatusNotFound, map[string]any{"error": "not found"}), nil
+			}
+		},
+	}
+
+	svc := NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil,
+		&fakeAsyncAccountRepo{accounts: map[int64]*Account{950: acc}},
+		groupRepo, nil, usageRepo, nil, upstream, nil,
+	)
+
+	// 1. Unpriced group -> anti-loss HTTP 400 pricing_not_configured, upstream never called
+	_, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &unpricedGroupID,
+		RawBody: []byte(`{"model":"muse-video-2.0","prompt":"no price","duration":5}`),
+	})
+	var valErr *AsyncMediaValidationError
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "pricing_not_configured", valErr.Code)
+	require.Empty(t, capturedBodies)
+
+	// 2. Multimodal reference (alias musevideo-2.0) -> submit returns "id", poll returns top-level "url", billed output_only (10s * 0.07 = 0.70)
+	t1, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &pricedGroupID,
+		RawBody: []byte(`{
+			"model": "musevideo-2.0",
+			"prompt": "follow video motion",
+			"duration": 10,
+			"resolution": "720p",
+			"ratio": "16:9",
+			"reference_images": ["https://files.example.com/1.jpg"],
+			"reference_videos": ["https://files.example.com/1.mp4"],
+			"reference_audios": ["https://files.example.com/1.mp3"]
+		}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "muse-video-2.0", t1.Model)
+	require.Equal(t, "muse-video-2.0", t1.UpstreamModel)
+	require.Equal(t, "muse_up_1", t1.UpstreamTaskID)
+	require.InDelta(t, 0.70, t1.HoldAmount, 1e-8)
+	require.Equal(t, []any{"https://files.example.com/1.jpg"}, capturedBodies[0]["referenceImages"])
+	require.Equal(t, []any{"https://files.example.com/1.mp4"}, capturedBodies[0]["referenceVideos"])
+	require.Equal(t, []any{"https://files.example.com/1.mp3"}, capturedBodies[0]["referenceAudios"])
+
+	s1, err := svc.SyncTask(ctx, t1.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusCompleted, s1.Status)
+	require.Equal(t, AsyncTaskBillingStatusSettled, s1.BillingStatus)
+	require.Len(t, s1.ArtifactURLs, 1)
+	require.Equal(t, "https://cdn.mai-token.com/muse_1.mp4", s1.ArtifactURLs[0].URL)
+	require.Equal(t, 10, s1.BillingSeconds)
+	require.Equal(t, VideoInputDurationRuleOutputOnly, s1.BillingRule)
+	require.InDelta(t, 0.70, s1.ActualCost, 1e-8)
+
+	// 3. First/last frame with ratio passed -> ratio stripped upstream, poll returns "video_url", billed 5s * 0.07 = 0.35
+	t2, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &pricedGroupID,
+		RawBody: []byte(`{
+			"model": "muse-video-2.0",
+			"prompt": "frame morph",
+			"first_frame": "https://files.example.com/first.jpg",
+			"last_frame": "https://files.example.com/last.jpg",
+			"ratio": "16:9",
+			"duration": 5
+		}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "https://files.example.com/first.jpg", capturedBodies[1]["first_image"])
+	require.Equal(t, "https://files.example.com/last.jpg", capturedBodies[1]["last_image"])
+	require.NotContains(t, capturedBodies[1], "ratio")
+
+	s2, err := svc.SyncTask(ctx, t2.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusCompleted, s2.Status)
+	require.Len(t, s2.ArtifactURLs, 1)
+	require.Equal(t, "https://cdn.mai-token.com/muse_2.mp4", s2.ArtifactURLs[0].URL)
+	require.InDelta(t, 0.35, s2.ActualCost, 1e-8)
+
+	// 4. Poll returns "artifacts" array -> extracted & settled (6s * 0.07 = 0.42)
+	t3, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &pricedGroupID,
+		RawBody: []byte(`{"model":"muse-video-2.0","prompt":"artifacts test","duration":6}`),
+	})
+	require.NoError(t, err)
+	s3, err := svc.SyncTask(ctx, t3.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusCompleted, s3.Status)
+	require.Len(t, s3.ArtifactURLs, 1)
+	require.Equal(t, "https://cdn.mai-token.com/muse_3.mp4", s3.ArtifactURLs[0].URL)
+	require.InDelta(t, 0.42, s3.ActualCost, 1e-8)
+
+	// 5. Failed task -> error.message extracted & 100% refunded
+	balBeforeFail := billingRepo.balance[10]
+	t4, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &pricedGroupID,
+		RawBody: []byte(`{"model":"muse-video-2.0","prompt":"will fail","duration":20}`),
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 1.40, t4.HoldAmount, 1e-8)
+	require.InDelta(t, balBeforeFail-1.40, billingRepo.balance[10], 1e-8)
+
+	s4, err := svc.SyncTask(ctx, t4.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusFailed, s4.Status)
+	require.Equal(t, "upstream generation failed", s4.ErrorMessage)
+	require.Equal(t, AsyncTaskBillingStatusRefunded, s4.BillingStatus)
+	require.InDelta(t, 0.0, s4.ActualCost, 1e-9)
+	require.InDelta(t, balBeforeFail, billingRepo.balance[10], 1e-8)
+}
+
+func TestAsyncMediaGatewayService_VideoTimeoutConfigAndDefaults(t *testing.T) {
+	// 1. 默认禁用网关主动超时（0 = 完全以上游终态为准）
+	svcNilCfg := NewAsyncMediaGatewayService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	require.Equal(t, time.Duration(0), svcNilCfg.VideoTaskTimeout())
+
+	svcZeroCfg := NewAsyncMediaGatewayService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{})
+	require.Equal(t, time.Duration(0), svcZeroCfg.VideoTaskTimeout())
+
+	// 2. 可通过 cfg.Gateway.AsyncVideoTaskTimeoutSeconds 显式开启兜底超时
+	svc2h := NewAsyncMediaGatewayService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{
+		Gateway: config.GatewayConfig{AsyncVideoTaskTimeoutSeconds: 7200},
+	})
+	require.Equal(t, 2*time.Hour, svc2h.VideoTaskTimeout())
+
+	// 3. SetVideoTaskTimeout 支持动态调整与 <=0 关闭
+	svc2h.SetVideoTaskTimeout(90 * time.Minute)
+	require.Equal(t, 90*time.Minute, svc2h.VideoTaskTimeout())
+	svc2h.SetVideoTaskTimeout(0)
+	require.Equal(t, time.Duration(0), svc2h.VideoTaskTimeout())
+	svc2h.SetVideoTaskTimeout(-5 * time.Second)
+	require.Equal(t, time.Duration(0), svc2h.VideoTaskTimeout())
+
+	// 4. 验证后台轮询与大视频 OSS 转存超时常量未被短窗口掐断
+	require.Equal(t, 120*time.Second, defaultAsyncMediaUpstreamTimeout)
+	require.Equal(t, 10*time.Minute, defaultAsyncMediaPollRoundTimeout)
+	require.Equal(t, 10*time.Minute, defaultAsyncMediaTaskSyncTimeout)
+	require.Equal(t, 300*time.Second, defaultAsyncArtifactDownloadTimeout)
+	require.Equal(t, 300*time.Second, defaultAsyncOSSUploadTimeout)
+}
+
+func TestAsyncMediaGatewayService_VideoTimeoutDisabled_NeverTimesOutBeforeUpstream(t *testing.T) {
+	ctx := context.Background()
+	taskRepo := newMemAsyncMediaTaskRepo()
+	billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{10: 100.0})
+	groupID := int64(701)
+
+	acc := &Account{
+		ID:          970,
+		Name:        "video-no-timeout-acc",
+		Platform:    PlatformAsyncVideo,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"api_key":  "sk-video-key",
+			"base_url": "https://upstream.example.com",
+		},
+		Extra: map[string]any{
+			AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+			},
+		},
+	}
+	groupRepo := &fakeAsyncGroupRepo{
+		groups: map[int64]*Group{
+			groupID: {
+				ID:             groupID,
+				Platform:       PlatformAsyncVideo,
+				RateMultiplier: 1.0,
+				AsyncPricingConfig: &AsyncGroupPricingConfig{
+					VideoModelPrices: map[string]*AsyncVideoPricing{
+						"muse-video-2.0": {
+							VideoInputDurationRule: VideoInputDurationRuleOutputOnly,
+							ResolutionPrices: map[string]VideoResolutionPricing{
+								"720p": {
+									WithoutVideoInputPricePerSec: AsyncPricePtr(0.1),
+									WithVideoInputPricePerSec:    AsyncPricePtr(0.1),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pollResponses := map[string]func() (*http.Response, error){}
+	var seq int
+	upstream := &fakeHTTPUpstream{
+		doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+			if req.Method == http.MethodPost && req.URL.Path == "/v1/videos" {
+				seq++
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"id":     fmt.Sprintf("up_long_%d", seq),
+					"status": "queued",
+				}), nil
+			}
+			if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/videos/") {
+				upID := strings.TrimPrefix(req.URL.Path, "/v1/videos/")
+				if fn, ok := pollResponses[upID]; ok {
+					return fn()
+				}
+			}
+			return jsonHTTPResponse(http.StatusNotFound, map[string]any{"error": "unexpected"}), nil
+		},
+	}
+
+	baseTime := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	now := baseTime
+	svc := NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil,
+		newFakeAsyncAccountRepo(acc), groupRepo, nil, nil, nil, upstream, &config.Config{},
+	)
+	svc.SetNowFunc(func() time.Time { return now })
+	require.Equal(t, time.Duration(0), svc.VideoTaskTimeout())
+
+	submit := func() *AsyncMediaTask {
+		task, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"muse-video-2.0","prompt":"long video","duration":10,"resolution":"720p"}`),
+		})
+		require.NoError(t, err)
+		taskRepo.mu.Lock()
+		taskRepo.tasks[task.TaskID].CreatedAt = baseTime
+		taskRepo.mu.Unlock()
+		return task
+	}
+
+	// 1. 默认禁用主动超时：即使任务已运行 10 小时，只要上游仍返回 in_progress 或单次轮询网络/5xx 报错，绝不判定超时或误退费
+	tLong := submit()
+	require.InDelta(t, 1.0, tLong.HoldAmount, 1e-8)
+	require.InDelta(t, 99.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 1.0, billingRepo.frozen[10], 1e-8)
+
+	now = baseTime.Add(10 * time.Hour)
+	pollResponses[tLong.UpstreamTaskID] = func() (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"id":       tLong.UpstreamTaskID,
+			"status":   "in_progress",
+			"progress": 65,
+		}), nil
+	}
+	synced, err := svc.SyncTask(ctx, tLong.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusInProgress, synced.Status)
+	require.Equal(t, 65, synced.Progress)
+	require.Nil(t, synced.CompletedAt)
+	require.Empty(t, synced.ErrorCode)
+	require.Equal(t, AsyncTaskBillingStatusHeld, synced.BillingStatus)
+	require.InDelta(t, 99.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 1.0, billingRepo.frozen[10], 1e-8)
+
+	// 10 小时后遇到上游网络抖动/5xx：仅返回错误，保留任务等待下轮轮询，绝不转 failed 或退费
+	pollResponses[tLong.UpstreamTaskID] = func() (*http.Response, error) {
+		return nil, errors.New("temporary dial timeout")
+	}
+	_, err = svc.SyncTask(ctx, tLong.TaskID)
+	require.Error(t, err)
+	stored, err := taskRepo.GetByTaskID(ctx, tLong.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusInProgress, stored.Status)
+	require.Nil(t, stored.CompletedAt)
+	require.Equal(t, AsyncTaskBillingStatusHeld, stored.BillingStatus)
+	require.InDelta(t, 99.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 1.0, billingRepo.frozen[10], 1e-8)
+
+	// 2. 只有上游自身明确返回 timeout / expired / failed 时，网关才同步为 failed 并 100% 全额退费
+	pollResponses[tLong.UpstreamTaskID] = func() (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"id":     tLong.UpstreamTaskID,
+			"status": "timeout",
+		}), nil
+	}
+	timedOutByUpstream, err := svc.SyncTask(ctx, tLong.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusFailed, timedOutByUpstream.Status)
+	require.Equal(t, "upstream_timeout", timedOutByUpstream.ErrorCode)
+	require.NotNil(t, timedOutByUpstream.CompletedAt)
+	require.Equal(t, AsyncTaskBillingStatusRefunded, timedOutByUpstream.BillingStatus)
+	require.InDelta(t, 100.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
+
+	// 上游返回 expired -> failed + 100% 退费
+	tExpired := submit()
+	pollResponses[tExpired.UpstreamTaskID] = func() (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"id":     tExpired.UpstreamTaskID,
+			"status": "expired",
+		}), nil
+	}
+	expiredRes, err := svc.SyncTask(ctx, tExpired.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusFailed, expiredRes.Status)
+	require.Equal(t, "upstream_expired", expiredRes.ErrorCode)
+	require.NotNil(t, expiredRes.CompletedAt)
+	require.Equal(t, AsyncTaskBillingStatusRefunded, expiredRes.BillingStatus)
+	require.InDelta(t, 100.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
+
+	// 上游返回 failed -> failed + 100% 退费
+	tFailed := submit()
+	pollResponses[tFailed.UpstreamTaskID] = func() (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"id":     tFailed.UpstreamTaskID,
+			"status": "failed",
+			"error":  map[string]any{"code": "upstream_render_failed", "message": "render failed"},
+		}), nil
+	}
+	failedRes, err := svc.SyncTask(ctx, tFailed.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusFailed, failedRes.Status)
+	require.Equal(t, "upstream_render_failed", failedRes.ErrorCode)
+	require.Equal(t, "render failed", failedRes.ErrorMessage)
+	require.Equal(t, AsyncTaskBillingStatusRefunded, failedRes.BillingStatus)
+	require.InDelta(t, 100.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
+}
+
+func TestAsyncMediaGatewayService_VideoOptionalFallbackTimeout_2Hours(t *testing.T) {
+	ctx := context.Background()
+	taskRepo := newMemAsyncMediaTaskRepo()
+	billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{10: 100.0})
+	groupID := int64(702)
+
+	acc := &Account{
+		ID:          971,
+		Name:        "video-fallback-timeout-acc",
+		Platform:    PlatformAsyncVideo,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"api_key":  "sk-video-key",
+			"base_url": "https://upstream.example.com",
+		},
+		Extra: map[string]any{
+			AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+			},
+		},
+	}
+	groupRepo := &fakeAsyncGroupRepo{
+		groups: map[int64]*Group{
+			groupID: {
+				ID:             groupID,
+				Platform:       PlatformAsyncVideo,
+				RateMultiplier: 1.0,
+				AsyncPricingConfig: &AsyncGroupPricingConfig{
+					VideoModelPrices: map[string]*AsyncVideoPricing{
+						"muse-video-2.0": {
+							VideoInputDurationRule: VideoInputDurationRuleOutputOnly,
+							ResolutionPrices: map[string]VideoResolutionPricing{
+								"720p": {
+									WithoutVideoInputPricePerSec: AsyncPricePtr(0.2),
+									WithVideoInputPricePerSec:    AsyncPricePtr(0.2),
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pollResponses := map[string]func() (*http.Response, error){}
+	var seq int
+	upstream := &fakeHTTPUpstream{
+		doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+			if req.Method == http.MethodPost && req.URL.Path == "/v1/videos" {
+				seq++
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"id":     fmt.Sprintf("up_opt_%d", seq),
+					"status": "queued",
+				}), nil
+			}
+			if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/videos/") {
+				upID := strings.TrimPrefix(req.URL.Path, "/v1/videos/")
+				if fn, ok := pollResponses[upID]; ok {
+					return fn()
+				}
+			}
+			return jsonHTTPResponse(http.StatusNotFound, map[string]any{"error": "unexpected"}), nil
+		},
+	}
+
+	baseTime := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	now := baseTime
+	svc := NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil,
+		newFakeAsyncAccountRepo(acc), groupRepo, nil, nil, nil, upstream, &config.Config{
+			Gateway: config.GatewayConfig{AsyncVideoTaskTimeoutSeconds: 7200},
+		},
+	)
+	svc.SetNowFunc(func() time.Time { return now })
+	require.Equal(t, 2*time.Hour, svc.VideoTaskTimeout())
+
+	submit := func() *AsyncMediaTask {
+		task, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"muse-video-2.0","prompt":"timeout test","duration":10,"resolution":"720p"}`),
+		})
+		require.NoError(t, err)
+		taskRepo.mu.Lock()
+		taskRepo.tasks[task.TaskID].CreatedAt = baseTime
+		taskRepo.mu.Unlock()
+		return task
+	}
+
+	// 1. 创建 1h59m 后仍为 in_progress：未达 2h，绝不超时、不退费
+	t1 := submit()
+	now = baseTime.Add(1*time.Hour + 59*time.Minute)
+	pollResponses[t1.UpstreamTaskID] = func() (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"id":       t1.UpstreamTaskID,
+			"status":   "in_progress",
+			"progress": 80,
+		}), nil
+	}
+	r1, err := svc.SyncTask(ctx, t1.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusInProgress, r1.Status)
+	require.Equal(t, 80, r1.Progress)
+	require.Nil(t, r1.CompletedAt)
+	require.Equal(t, AsyncTaskBillingStatusHeld, r1.BillingStatus)
+	require.InDelta(t, 98.0, billingRepo.balance[10], 1e-8)
+
+	// 2. 超过 2h 且最后一次上游查询仍返回 in_progress：自动转 failed(task_timeout) + 100% 全额退费
+	now = baseTime.Add(2*time.Hour + time.Minute)
+	r1TimedOut, err := svc.SyncTask(ctx, t1.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusFailed, r1TimedOut.Status)
+	require.Equal(t, "task_timeout", r1TimedOut.ErrorCode)
+	require.Equal(t, "async video generation timed out after 2h0m0s", r1TimedOut.ErrorMessage)
+	require.NotNil(t, r1TimedOut.CompletedAt)
+	require.True(t, r1TimedOut.CompletedAt.Equal(now))
+	require.Equal(t, AsyncTaskBillingStatusRefunded, r1TimedOut.BillingStatus)
+	require.InDelta(t, 100.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
+
+	// 3. 超过 2h 且最后一次上游查询报网络/5xx 错误：自动转 failed(task_timeout) + 100% 全额退费
+	t2 := submit()
+	pollResponses[t2.UpstreamTaskID] = func() (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusBadGateway, map[string]any{"error": "bad gateway"}), nil
+	}
+	r2TimedOut, err := svc.SyncTask(ctx, t2.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusFailed, r2TimedOut.Status)
+	require.Equal(t, "task_timeout", r2TimedOut.ErrorCode)
+	require.NotNil(t, r2TimedOut.CompletedAt)
+	require.Equal(t, AsyncTaskBillingStatusRefunded, r2TimedOut.BillingStatus)
+	require.InDelta(t, 100.0, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
+
+	// 4. 超过 2h 但最后一次上游查询正好返回 completed：优先按上游真实终态正常交付与结算，不误判超时
+	t3 := submit()
+	pollResponses[t3.UpstreamTaskID] = func() (*http.Response, error) {
+		return jsonHTTPResponse(http.StatusOK, map[string]any{
+			"id":        t3.UpstreamTaskID,
+			"status":    "completed",
+			"progress":  100,
+			"video_url": "https://cdn.example.com/just_in_time.mp4",
+			"duration":  8,
+		}), nil
+	}
+	r3Completed, err := svc.SyncTask(ctx, t3.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskStatusCompleted, r3Completed.Status)
+	require.Empty(t, r3Completed.ErrorCode)
+	require.Equal(t, AsyncTaskBillingStatusSettled, r3Completed.BillingStatus)
+	require.Len(t, r3Completed.ArtifactURLs, 1)
+	require.Equal(t, "https://cdn.example.com/just_in_time.mp4", r3Completed.ArtifactURLs[0].URL)
+	// 预扣 10s * 0.2 = 2.0，实际 8s * 0.2 = 1.6，多退 0.4 -> 余额 98.4
+	require.InDelta(t, 1.6, r3Completed.ActualCost, 1e-8)
+	require.InDelta(t, 98.4, billingRepo.balance[10], 1e-8)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
 }

@@ -31,7 +31,8 @@ export const ASYNC_VIDEO_MODEL_RESOLUTIONS: Record<string, readonly AsyncVideoRe
   'seedance-2.0-fast': ['480p', '720p'],
   'seedance-2.0-mini': ['480p', '720p'],
   happywan: ['480p', '720p', '1080p'],
-  'happywan-prime': ['480p', '720p', '1080p']
+  'happywan-prime': ['480p', '720p', '1080p'],
+  'muse-video-2.0': ['720p']
 }
 
 export const SEEDANCE_26_VIDEO_PRICING_PRESET: AsyncVideoPricing = {
@@ -52,6 +53,15 @@ export const SEEDANCE_26_FLASH_VIDEO_PRICING_PRESET: AsyncVideoPricing = {
   resolution_prices: {
     '720p': { without_video_input_price_per_sec: 0.078, with_video_input_price_per_sec: 0.156 },
     '1080p': { without_video_input_price_per_sec: 0.351, with_video_input_price_per_sec: 0.689 }
+  }
+}
+
+export const MUSE_VIDEO_20_VIDEO_PRICING_PRESET: AsyncVideoPricing = {
+  without_video_input_price_per_sec: 0.07,
+  with_video_input_price_per_sec: 0.07,
+  video_input_duration_rule: 'output_only',
+  resolution_prices: {
+    '720p': { without_video_input_price_per_sec: 0.07, with_video_input_price_per_sec: 0.07 }
   }
 }
 
@@ -98,7 +108,7 @@ export function getDefaultVideoDurationRule(
 
 export function getVideoModelReferencePreset(
   model: string
-): { key: 'seedance26' | 'seedance26Flash'; pricing: AsyncVideoPricing } | null {
+): { key: 'seedance26' | 'seedance26Flash' | 'museVideo20'; pricing: AsyncVideoPricing } | null {
   const canonical = canonicalizeAsyncModelName(model).toLowerCase()
   if (canonical === 'seedance-2.6') {
     return {
@@ -110,6 +120,12 @@ export function getVideoModelReferencePreset(
     return {
       key: 'seedance26Flash',
       pricing: cloneVideoPricing(SEEDANCE_26_FLASH_VIDEO_PRICING_PRESET)
+    }
+  }
+  if (canonical === 'muse-video-2.0') {
+    return {
+      key: 'museVideo20',
+      pricing: cloneVideoPricing(MUSE_VIDEO_20_VIDEO_PRICING_PRESET)
     }
   }
   return null

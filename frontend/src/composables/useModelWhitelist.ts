@@ -298,7 +298,7 @@ const perplexityModels = [
   'llama-3-sonar-small-32k-chat', 'llama-3-sonar-large-32k-chat'
 ]
 
-// 异步视频生成（9 款标准公开模型名）
+// 异步视频生成（10 款标准公开模型名）
 export const asyncVideoModels = [
   'seedance-2.6-flash',
   'seedance-2.6',
@@ -308,7 +308,8 @@ export const asyncVideoModels = [
   'seedance-2.0-fast',
   'seedance-2.0-mini',
   'happywan',
-  'happywan-prime'
+  'happywan-prime',
+  'muse-video-2.0'
 ]
 
 // 异步音频生成（1 款）
@@ -332,6 +333,7 @@ export const ASYNC_MODEL_DEFAULT_UPSTREAM_MAP: Record<string, string> = {
   'seedance-2.0-mini': 'sdj-2.0-mini',
   happywan: 'happywan',
   'happywan-prime': 'happywan-prime',
+  'muse-video-2.0': 'muse-video-2.0',
   'seed-audio-1.5': 'seed-audio-1.5',
   'seedream-5.5': 'seedream-5.5'
 }
@@ -353,6 +355,9 @@ const ASYNC_MODEL_ALIAS_TO_CANONICAL: Record<string, string> = {
   'seedance-2.0-mini': 'seedance-2.0-mini',
   happywan: 'happywan',
   'happywan-prime': 'happywan-prime',
+  'muse-video-2.0': 'muse-video-2.0',
+  'musevideo-2.0': 'muse-video-2.0',
+  'muse_video_2.0': 'muse-video-2.0',
   'seed-audio-1.5': 'seed-audio-1.5',
   'seedream-5.5': 'seedream-5.5'
 }

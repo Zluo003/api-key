@@ -747,6 +747,7 @@ const BUILTIN_ASYNC_DOC_MODELS = new Set([
   'seedance-2.0-mini',
   'happywan',
   'happywan-prime',
+  'muse-video-2.0',
   'seed-audio-1.5',
   'seedream-5.5'
 ])
@@ -761,8 +762,9 @@ const ASYNC_MODEL_ORDER: Record<string, number> = {
   'seedance-2.0-mini': 7,
   happywan: 8,
   'happywan-prime': 9,
-  'seed-audio-1.5': 10,
-  'seedream-5.5': 11
+  'muse-video-2.0': 10,
+  'seed-audio-1.5': 11,
+  'seedream-5.5': 12
 }
 
 const VIDEO_RES_ORDER: ModelPlazaAsyncVideoResolution[] = ['480p', '720p', '1080p', '4k']

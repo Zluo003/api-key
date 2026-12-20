@@ -174,16 +174,18 @@ describe('AsyncAccountModal', () => {
     expect(wrapper.find('[data-testid="async-image-pricing-section"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="async-pricing-moved-hint"]').exists()).toBe(true)
 
-    // 默认预填 Base URL 和 9 款标准公开视频模型名（带 → sdj-* 上游提示）
+    // 默认预填 Base URL 和 10 款标准公开视频模型名（带 → sdj-* 上游提示）
     const baseUrlInput = wrapper.get('[data-testid="async-account-base-url"]').element as HTMLInputElement
     expect(baseUrlInput.value).toBe('https://api.mai-token.com')
-    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(9)
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(10)
     expect((wrapper.get('[data-testid="async-model-checkbox-seedance-2.6-flash"]').element as HTMLInputElement).checked).toBe(true)
     expect((wrapper.get('[data-testid="async-model-checkbox-seedance-2.0"]').element as HTMLInputElement).checked).toBe(true)
     expect((wrapper.get('[data-testid="async-model-checkbox-seedance-2.0-fast"]').element as HTMLInputElement).checked).toBe(true)
     expect((wrapper.get('[data-testid="async-model-checkbox-happywan-prime"]').element as HTMLInputElement).checked).toBe(true)
+    expect((wrapper.get('[data-testid="async-model-checkbox-muse-video-2.0"]').element as HTMLInputElement).checked).toBe(true)
     expect(wrapper.get('[data-testid="async-model-upstream-hint-seedance-2.0"]').text()).toContain('sdj-2.0')
     expect(wrapper.find('[data-testid="async-model-upstream-hint-happywan"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-model-upstream-hint-muse-video-2.0"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="async-account-name"]').setValue('Video Main #1')
     await wrapper.get('[data-testid="async-account-api-key"]').setValue('sk-video-secret')
@@ -208,7 +210,8 @@ describe('AsyncAccountModal', () => {
       'seedance-2.0-fast': 'sdj-2.0-fast',
       'seedance-2.0-mini': 'sdj-2.0-mini',
       happywan: 'happywan',
-      'happywan-prime': 'happywan-prime'
+      'happywan-prime': 'happywan-prime',
+      'muse-video-2.0': 'muse-video-2.0'
     })
     expect(payload.extra.async_config).toEqual({
       artifact_delivery_mode: 'passthrough'

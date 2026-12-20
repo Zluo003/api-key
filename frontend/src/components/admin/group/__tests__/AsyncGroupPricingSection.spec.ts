@@ -69,9 +69,9 @@ describe('AsyncGroupPricingSection', () => {
     expect(wrapper.find('[data-testid="async-group-video-without-input-price"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="async-group-legacy-global-pricing"]').exists()).toBe(false)
 
-    // 校验标准模型下拉列表包含 9 款标准名（+ 1 个空 placeholder option）
+    // 校验标准模型下拉列表包含 10 款标准名（+ 1 个空 placeholder option）
     const options = wrapper.findAll('[data-testid="async-group-preset-model-select"] option')
-    expect(options).toHaveLength(10)
+    expect(options).toHaveLength(11)
     const optionValues = options.slice(1).map((opt) => (opt.element as HTMLOptionElement).value)
     expect(optionValues).toEqual([
       'seedance-2.6-flash',
@@ -82,7 +82,8 @@ describe('AsyncGroupPricingSection', () => {
       'seedance-2.0-fast',
       'seedance-2.0-mini',
       'happywan',
-      'happywan-prime'
+      'happywan-prime',
+      'muse-video-2.0'
     ])
 
     // 添加 seedance-2.6：仅展示 720p / 1080p / 4k（不展示 480p）
@@ -122,6 +123,20 @@ describe('AsyncGroupPricingSection', () => {
     await wrapper.get('[data-testid="async-group-model-happywan-res-720p-with"]').setValue('0.9')
     expect(wrapper.get('[data-testid="async-group-model-status-happywan"]').attributes('data-status')).toBe('partial')
 
+    // 添加 muse-video-2.0：仅展示 720p，自动预选 output_only，点击快捷预设一键填 ¥0.07/秒
+    await wrapper.get('[data-testid="async-group-preset-model-select"]').setValue('muse-video-2.0')
+    await wrapper.get('[data-testid="async-group-add-preset-model"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-group-model-muse-video-2.0-res-row-480p"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-group-model-muse-video-2.0-res-row-720p"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="async-group-model-muse-video-2.0-res-row-1080p"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-group-model-muse-video-2.0-res-row-4k"]').exists()).toBe(false)
+    expect(
+      (wrapper.get('[data-testid="async-group-model-muse-video-2.0-rule-output-only"]').element as HTMLInputElement).checked
+    ).toBe(true)
+    expect(wrapper.get('[data-testid="async-group-model-status-muse-video-2.0"]').attributes('data-status')).toBe('unconfigured')
+    await wrapper.get('[data-testid="async-group-model-muse-video-2.0-preset-muse-video-20"]').trigger('click')
+    expect(wrapper.get('[data-testid="async-group-model-status-muse-video-2.0"]').attributes('data-status')).toBe('configured')
+
     // 添加未填价的自定义模型 -> 不污染 video_model_prices
     await wrapper.get('[data-testid="async-group-custom-model-input"]').setValue('custom-video-v1')
     await wrapper.get('[data-testid="async-group-add-custom-model"]').trigger('click')
@@ -152,6 +167,14 @@ describe('AsyncGroupPricingSection', () => {
         video_input_duration_rule: 'output_plus_input',
         resolution_prices: {
           '720p': { without_video_input_price_per_sec: 0.45, with_video_input_price_per_sec: 0.9 }
+        }
+      },
+      'muse-video-2.0': {
+        without_video_input_price_per_sec: 0.07,
+        with_video_input_price_per_sec: 0.07,
+        video_input_duration_rule: 'output_only',
+        resolution_prices: {
+          '720p': { without_video_input_price_per_sec: 0.07, with_video_input_price_per_sec: 0.07 }
         }
       }
     })
@@ -443,6 +466,7 @@ describe('AsyncGroupPricingSection', () => {
     expect(getVideoModelSupportedResolutions('seedance-2.6')).toEqual(['720p', '1080p', '4k'])
     expect(getVideoModelSupportedResolutions('seedance-2.0-fast')).toEqual(['480p', '720p'])
     expect(getVideoModelSupportedResolutions('happywan')).toEqual(['480p', '720p', '1080p'])
+    expect(getVideoModelSupportedResolutions('muse-video-2.0')).toEqual(['720p'])
     expect(getVideoModelSupportedResolutions('custom-model')).toEqual(['480p', '720p', '1080p', '4k'])
 
     expect(
@@ -452,6 +476,12 @@ describe('AsyncGroupPricingSection', () => {
             video_input_duration_rule: 'output_only',
             resolution_prices: {
               '720p': { without_video_input_price_per_sec: 0.338 }
+            }
+          },
+          'musevideo-2.0': {
+            video_input_duration_rule: 'output_only',
+            resolution_prices: {
+              '720p': { without_video_input_price_per_sec: 0.07, with_video_input_price_per_sec: 0.07 }
             }
           },
           // 没有任何价格字段的条目应被清洗掉
@@ -469,6 +499,12 @@ describe('AsyncGroupPricingSection', () => {
           video_input_duration_rule: 'output_only',
           resolution_prices: {
             '720p': { without_video_input_price_per_sec: 0.338 }
+          }
+        },
+        'muse-video-2.0': {
+          video_input_duration_rule: 'output_only',
+          resolution_prices: {
+            '720p': { without_video_input_price_per_sec: 0.07, with_video_input_price_per_sec: 0.07 }
           }
         }
       }

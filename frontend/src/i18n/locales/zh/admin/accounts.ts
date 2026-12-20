@@ -1899,7 +1899,7 @@ export default {
         createTitle: '添加异步多模态账号',
         editTitle: '编辑异步多模态账号',
         mediaCategory: '异步媒体类型',
-        videoSubtitle: 'Seedance 2.6 / 2.5 / 2.0、HappyWan 等异步视频模型',
+        videoSubtitle: 'Seedance 2.6 / 2.5 / 2.0、HappyWan、Muse Video 2.0 等异步视频模型',
         audioSubtitle: 'Seed Audio 1.5 异步语音/音效生成模型',
         imageSubtitle: 'Seedream 5.5 异步图片生成与编辑模型',
         namePlaceholder: '例如：视频上游主账号 #1',
@@ -1939,7 +1939,7 @@ export default {
         stepSubmitPath: 'Step 2 · 提交异步生成任务',
         stepQueryPath: 'Step 3 · 查询任务状态与下载产物',
         uploadPresignHint: '单文件最大 50 MB：申请单次安全直传地址（upload_url）与公网地址（public_url），客户端直接上传至对象存储，不经过应用服务器。',
-        videoSubmitHint: '支持模型：seedance-2.6-flash、seedance-2.6、seedance-2.5、seedance-2.5-flash、seedance-2.0、seedance-2.0-fast、seedance-2.0-mini、happywan、happywan-prime。',
+        videoSubmitHint: '支持模型：seedance-2.6-flash、seedance-2.6、seedance-2.5、seedance-2.5-flash、seedance-2.0、seedance-2.0-fast、seedance-2.0-mini、happywan、happywan-prime、muse-video-2.0。',
         audioSubmitHint: '支持模型：seed-audio-1.5（纯文本朗读时可省略 video_url 并使用 scenario: "text-reading"）。',
         imageSubmitHint: '支持模型：seedream-5.5（无参考图时可省略 reference_images 字段）。'
       }

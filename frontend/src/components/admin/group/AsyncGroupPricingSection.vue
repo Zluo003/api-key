@@ -229,6 +229,15 @@
                 {{ t('admin.groups.asyncPricing.video.presetSeedance26Flash') }}
               </button>
               <button
+                v-else-if="getVideoModelReferencePreset(row.model)?.key === 'museVideo20'"
+                type="button"
+                class="btn btn-secondary btn-xs"
+                :data-testid="`async-group-model-${row.model}-preset-muse-video-20`"
+                @click="applyModelVideoPreset(row, 'museVideo20')"
+              >
+                {{ t('admin.groups.asyncPricing.video.presetMuseVideo20') }}
+              </button>
+              <button
                 v-if="getVideoRowStatus(row) !== 'unconfigured'"
                 type="button"
                 class="btn btn-secondary btn-xs text-gray-500"
@@ -1033,6 +1042,7 @@ import type {
 } from '@/types'
 import {
   ASYNC_VIDEO_RESOLUTIONS,
+  MUSE_VIDEO_20_VIDEO_PRICING_PRESET,
   SEEDANCE_26_FLASH_VIDEO_PRICING_PRESET,
   SEEDANCE_26_VIDEO_PRICING_PRESET,
   getAsyncPresetModels,
@@ -1822,12 +1832,14 @@ function emitCurrentConfig(): void {
 
 function applyModelVideoPreset(
   row: VideoModelRow,
-  presetKey: 'seedance26' | 'seedance26Flash'
+  presetKey: 'seedance26' | 'seedance26Flash' | 'museVideo20'
 ): void {
   const preset =
     presetKey === 'seedance26'
       ? SEEDANCE_26_VIDEO_PRICING_PRESET
-      : SEEDANCE_26_FLASH_VIDEO_PRICING_PRESET
+      : presetKey === 'seedance26Flash'
+        ? SEEDANCE_26_FLASH_VIDEO_PRICING_PRESET
+        : MUSE_VIDEO_20_VIDEO_PRICING_PRESET
   row.without = preset.without_video_input_price_per_sec ?? ''
   row.with = preset.with_video_input_price_per_sec ?? ''
   row.rule = preset.video_input_duration_rule ?? 'output_only'

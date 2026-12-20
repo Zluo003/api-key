@@ -344,11 +344,21 @@ describe('Admin AsyncTasksView', () => {
     expect(cards[3]!.text()).toContain('前景层')
   })
 
-  it('does not render web direct upload button or upload modal', async () => {
+  it('does not render web direct upload button or upload modal and exposes muse-video-2.0 in model filter', async () => {
     const wrapper = mountView()
     await flushPromises()
 
     expect(wrapper.find('[data-testid="admin-open-direct-upload-btn"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="direct-upload-file-input"]').exists()).toBe(false)
+
+    const selects = wrapper.findAllComponents({ name: 'Select' })
+    const modelSelect = selects.find((s) =>
+      ((s.props('options') as Array<{ value: string }>) || []).some((opt) => opt.value === 'seedance-2.6')
+    )
+    expect(modelSelect).toBeDefined()
+    const optionValues = ((modelSelect!.props('options') as Array<{ value: string }>) || []).map(
+      (opt) => opt.value
+    )
+    expect(optionValues).toContain('muse-video-2.0')
   })
 })

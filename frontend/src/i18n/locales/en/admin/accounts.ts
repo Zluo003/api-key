@@ -1929,7 +1929,7 @@ export default {
         createTitle: 'Add Async Multimodal Account',
         editTitle: 'Edit Async Multimodal Account',
         mediaCategory: 'Async Media Type',
-        videoSubtitle: 'Seedance 2.6 / 2.5 / 2.0, HappyWan async video models',
+        videoSubtitle: 'Seedance 2.6 / 2.5 / 2.0, HappyWan, Muse Video 2.0 async video models',
         audioSubtitle: 'Seed Audio 1.5 async audio & dubbing model',
         imageSubtitle: 'Seedream 5.5 async image generation & editing model',
         namePlaceholder: 'e.g. Video Upstream Primary #1',
@@ -1969,7 +1969,7 @@ export default {
         stepSubmitPath: 'Step 2 · Submit Async Generation Task',
         stepQueryPath: 'Step 3 · Poll Task Status & Download Artifact',
         uploadPresignHint: 'Max 50 MB per file: returns a single-use presigned upload_url and public_url so clients upload directly to object storage without passing through the application server.',
-        videoSubmitHint: 'Supported models: seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash, seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime.',
+        videoSubmitHint: 'Supported models: seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash, seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime, muse-video-2.0.',
         audioSubmitHint: 'Supported model: seed-audio-1.5 (omit video_url and set scenario to "text-reading" for text-only generation).',
         imageSubmitHint: 'Supported model: seedream-5.5 (omit reference_images for text-to-image generation).'
       }

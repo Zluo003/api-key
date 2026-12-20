@@ -1188,6 +1188,10 @@ type GatewayConfig struct {
 	ImageStreamKeepaliveInterval int `mapstructure:"image_stream_keepalive_interval"`
 	// ImageNonstreamKeepaliveInterval: 图片非流式 JSON keepalive 间隔（秒），0表示禁用
 	ImageNonstreamKeepaliveInterval int `mapstructure:"image_nonstream_keepalive_interval"`
+	// AsyncVideoTaskTimeoutSeconds: 异步视频生成任务的网关侧可选兜底超时（秒）。
+	// 默认 0 表示禁用网关主动超时，严格遵循「上游未报超时，网关绝不主动判定超时」，完全以上游返回终态为准；
+	// 显式配置正数（如 7200 = 2 小时）时，超期后仍会先做最后一次上游查询，仅当仍非终态或上游查询失败才标记为 failed(task_timeout) 并全额退费。
+	AsyncVideoTaskTimeoutSeconds int `mapstructure:"async_video_task_timeout_seconds"`
 	// MaxLineSize: 上游 SSE 单行最大字节数（0使用默认值）
 	MaxLineSize      int   `mapstructure:"max_line_size"`
 	SSEQueueMaxBytes int64 `mapstructure:"sse_queue_max_bytes"`
@@ -2703,6 +2707,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.image_stream_data_interval_timeout", 900)
 	viper.SetDefault("gateway.image_stream_keepalive_interval", 10)
 	viper.SetDefault("gateway.image_nonstream_keepalive_interval", 0)
+	viper.SetDefault("gateway.async_video_task_timeout_seconds", 0) // 默认 0=禁用网关主动超时，完全以上游终态为准
 	viper.SetDefault("gateway.max_line_size", 500*1024*1024)
 	viper.SetDefault("gateway.sse_queue_max_bytes", int64(8*1024*1024))
 	viper.SetDefault("gateway.sse_event_max_bytes", int64(0))
@@ -3645,6 +3650,9 @@ func (c *Config) Validate() error {
 	if c.Gateway.ImageNonstreamKeepaliveInterval != 0 &&
 		(c.Gateway.ImageNonstreamKeepaliveInterval < 5 || c.Gateway.ImageNonstreamKeepaliveInterval > 60) {
 		return fmt.Errorf("gateway.image_nonstream_keepalive_interval must be 0 or between 5-60 seconds")
+	}
+	if c.Gateway.AsyncVideoTaskTimeoutSeconds < 0 {
+		return fmt.Errorf("gateway.async_video_task_timeout_seconds must be non-negative")
 	}
 	// 兼容旧键 sticky_previous_response_ttl_seconds
 	if c.Gateway.OpenAIWS.StickyResponseIDTTLSeconds <= 0 && c.Gateway.OpenAIWS.StickyPreviousResponseTTLSeconds > 0 {

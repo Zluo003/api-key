@@ -106,7 +106,7 @@ export interface PlazaModel {
   resolutions?: string[]
   /** 异步视频模型支持的时长范围（如 '4~30s'）。 */
   duration_range?: string
-  /** 是否有内置接口文档（11 款内置异步模型为 true）。 */
+  /** 是否有内置接口文档（12 款内置异步模型为 true）。 */
   has_doc?: boolean
   /** 异步模型是否在分组中配置了有效定价。 */
   pricing_configured?: boolean

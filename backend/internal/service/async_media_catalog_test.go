@@ -8,27 +8,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAsyncModelCatalogAllElevenModels(t *testing.T) {
+func TestAsyncModelCatalogAllTwelveModels(t *testing.T) {
 	specs := ListAsyncModelSpecs()
-	require.Len(t, specs, 11)
+	require.Len(t, specs, 12)
 
 	expected := map[string]struct {
 		mediaType       string
 		platform        string
 		defaultUpstream string
-		alias           string
+		aliases         []string
 	}{
-		"seedance-2.6-flash": {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.6-flash", "sdj-2.6-flash"},
-		"seedance-2.6":       {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.6", "sdj-2.6"},
-		"seedance-2.5":       {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.5", "sdj-2.5"},
-		"seedance-2.5-flash": {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.5-flash", "sdj-2.5-flash"},
-		"seedance-2.0":       {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.0", "sdj-2.0"},
-		"seedance-2.0-fast":  {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.0-fast", "sdj-2.0-fast"},
-		"seedance-2.0-mini":  {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.0-mini", "sdj-2.0-mini"},
-		"happywan":           {AsyncMediaTypeVideo, PlatformAsyncVideo, "happywan", ""},
-		"happywan-prime":     {AsyncMediaTypeVideo, PlatformAsyncVideo, "happywan-prime", ""},
-		"seed-audio-1.5":     {AsyncMediaTypeAudio, PlatformAsyncAudio, "seed-audio-1.5", ""},
-		"seedream-5.5":       {AsyncMediaTypeImage, PlatformAsyncImage, "seedream-5.5", ""},
+		"seedance-2.6-flash": {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.6-flash", []string{"sdj-2.6-flash"}},
+		"seedance-2.6":       {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.6", []string{"sdj-2.6"}},
+		"seedance-2.5":       {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.5", []string{"sdj-2.5"}},
+		"seedance-2.5-flash": {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.5-flash", []string{"sdj-2.5-flash"}},
+		"seedance-2.0":       {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.0", []string{"sdj-2.0"}},
+		"seedance-2.0-fast":  {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.0-fast", []string{"sdj-2.0-fast"}},
+		"seedance-2.0-mini":  {AsyncMediaTypeVideo, PlatformAsyncVideo, "sdj-2.0-mini", []string{"sdj-2.0-mini"}},
+		"happywan":           {AsyncMediaTypeVideo, PlatformAsyncVideo, "happywan", nil},
+		"happywan-prime":     {AsyncMediaTypeVideo, PlatformAsyncVideo, "happywan-prime", nil},
+		"muse-video-2.0":     {AsyncMediaTypeVideo, PlatformAsyncVideo, "muse-video-2.0", []string{"musevideo-2.0", "muse_video_2.0"}},
+		"seed-audio-1.5":     {AsyncMediaTypeAudio, PlatformAsyncAudio, "seed-audio-1.5", nil},
+		"seedream-5.5":       {AsyncMediaTypeImage, PlatformAsyncImage, "seedream-5.5", nil},
 	}
 
 	for id, want := range expected {
@@ -41,13 +42,13 @@ func TestAsyncModelCatalogAllElevenModels(t *testing.T) {
 		require.Equal(t, want.defaultUpstream, spec.DefaultUpstreamModel, id)
 		require.Equal(t, id, CanonicalizeAsyncModelName(id))
 
-		if want.alias != "" {
-			aliasSpec, aliasOK := LookupAsyncModelSpec(want.alias)
-			require.True(t, aliasOK, "missing alias %s", want.alias)
+		for _, alias := range want.aliases {
+			aliasSpec, aliasOK := LookupAsyncModelSpec(alias)
+			require.True(t, aliasOK, "missing alias %s", alias)
 			require.Equal(t, id, aliasSpec.Name)
 			require.Equal(t, want.defaultUpstream, aliasSpec.DefaultUpstreamModel)
-			require.Equal(t, id, CanonicalizeAsyncModelName(want.alias))
-			require.Equal(t, id, CanonicalizeAsyncModelName(" "+strings.ToUpper(want.alias)+" "))
+			require.Equal(t, id, CanonicalizeAsyncModelName(alias))
+			require.Equal(t, id, CanonicalizeAsyncModelName(" "+strings.ToUpper(alias)+" "))
 		}
 	}
 
@@ -66,6 +67,7 @@ func TestAsyncModelCatalogAllElevenModels(t *testing.T) {
 		"seedance-2.0-mini",
 		"happywan",
 		"happywan-prime",
+		"muse-video-2.0",
 	}, videoDefaults)
 	require.Equal(t, []string{"seed-audio-1.5"}, DefaultAsyncModelIDs(PlatformAsyncAudio))
 	require.Equal(t, []string{"seedream-5.5"}, DefaultAsyncModelIDs(PlatformAsyncImage))
@@ -232,6 +234,181 @@ func TestValidateAsyncVideoRequest_HappyWanFamily(t *testing.T) {
 		_, _, err = ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":%q,"prompt":"hi","first_frame":"https://cdn.example.com/start.jpg","reference_images":["https://cdn.example.com/ref.jpg"]}`, model)))
 		require.Error(t, err)
 	}
+}
+
+func TestAsyncMediaCatalog_MuseVideo20Validation(t *testing.T) {
+	TestAsyncModelCatalogAllTwelveModels(t)
+	TestValidateAsyncVideoRequest_MuseVideo20(t)
+}
+
+func TestValidateAsyncVideoRequest_MuseVideo20(t *testing.T) {
+	// 1. Canonical name & aliases normalize to muse-video-2.0 with defaults (720p, 5s, 16:9, output_only)
+	for _, rawModel := range []string{"muse-video-2.0", "musevideo-2.0", "muse_video_2.0", " MUSEVIDEO-2.0 "} {
+		req, spec, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":%q,"prompt":"ocean sunrise"}`, rawModel)))
+		require.NoError(t, err, rawModel)
+		require.Equal(t, "muse-video-2.0", req.Model)
+		require.Equal(t, "muse-video-2.0", spec.ID)
+		require.Equal(t, "muse-video-2.0", spec.DefaultUpstreamModel)
+		require.Equal(t, AsyncVideoUpstreamProtocolMuse, spec.UpstreamProtocol)
+		require.Equal(t, VideoInputDurationRuleOutputOnly, spec.DefaultVideoBillingRule)
+		require.Equal(t, "720p", req.Resolution)
+		require.Equal(t, 5, req.DurationSeconds)
+		require.Equal(t, "16:9", req.Ratio)
+	}
+
+	// 2. Resolution: only 720p is allowed
+	for _, okRes := range []string{"720p", "720P", "720", "hd"} {
+		req, _, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"hi","resolution":%q}`, okRes)))
+		require.NoError(t, err, okRes)
+		require.Equal(t, "720p", req.Resolution)
+	}
+	for _, badRes := range []string{"480p", "1080p", "4k", "2k"} {
+		_, _, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"hi","resolution":%q}`, badRes)))
+		require.Error(t, err, badRes)
+	}
+
+	// 3. Duration: 4..30 integer; forbids -1, <4, >30 (including 31 and 60)
+	for _, okDur := range []int{4, 5, 10, 20, 30} {
+		req, spec, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"hi","duration":%d}`, okDur)))
+		require.NoError(t, err, okDur)
+		require.Equal(t, okDur, req.DurationSeconds)
+		require.Equal(t, 30, spec.MaxDurationSec)
+	}
+	_, _, errAutoDur := ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","duration":-1}`))
+	var autoDurErr *AsyncMediaValidationError
+	require.ErrorAs(t, errAutoDur, &autoDurErr)
+	require.Equal(t, "auto_duration_not_supported", autoDurErr.Code)
+
+	for _, badDur := range []int{0, 3, 31, 45, 60} {
+		_, _, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"hi","duration":%d}`, badDur)))
+		var durErr *AsyncMediaValidationError
+		require.ErrorAs(t, err, &durErr, badDur)
+		require.Equal(t, "invalid_duration", durErr.Code, badDur)
+	}
+
+	// 4. Ratios: 16:9, 9:16, 1:1, 4:3, 3:4, adaptive (without requiring ref video); forbids 21:9, auto & unknown
+	museSpec, ok := LookupAsyncModelSpec("muse-video-2.0")
+	require.True(t, ok)
+	require.Equal(t, 30, museSpec.MaxDurationSec)
+	require.Equal(t, []string{"16:9", "9:16", "1:1", "4:3", "3:4"}, museSpec.AllowedRatios)
+	require.NotContains(t, museSpec.AllowedRatios, "21:9")
+	require.True(t, museSpec.AllowAdaptiveRatio)
+
+	for _, okRatio := range []string{"16:9", "9:16", "1:1", "4:3", "3:4", "adaptive", "ADAPTIVE"} {
+		req, _, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"hi","ratio":%q}`, okRatio)))
+		require.NoError(t, err, okRatio)
+		require.Equal(t, strings.ToLower(okRatio), req.Ratio)
+	}
+	var ratioValErr *AsyncMediaValidationError
+	_, _, err := ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","ratio":"21:9"}`))
+	require.ErrorAs(t, err, &ratioValErr)
+	require.Equal(t, "invalid_ratio", ratioValErr.Code)
+
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"musevideo-2.0","prompt":"hi","aspect_ratio":"21:9"}`))
+	require.ErrorAs(t, err, &ratioValErr)
+	require.Equal(t, "invalid_ratio", ratioValErr.Code)
+
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","ratio":"auto"}`))
+	require.Error(t, err)
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","ratio":"2:1"}`))
+	require.Error(t, err)
+
+	// Other video models (e.g. seedance-* / happywan) still support 21:9
+	for _, otherModel := range []string{"seedance-2.6", "seedance-2.0", "happywan"} {
+		otherReq, _, otherErr := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":%q,"prompt":"wide shot","ratio":"21:9"}`, otherModel)))
+		require.NoError(t, otherErr, otherModel)
+		require.Equal(t, "21:9", otherReq.Ratio, otherModel)
+	}
+
+	// 5. Draft and omni task_type are forbidden
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","draft":true}`))
+	require.Error(t, err)
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","task_type":"edit"}`))
+	require.Error(t, err)
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","omni_reference_task_type":"extend"}`))
+	require.Error(t, err)
+
+	// 6. First/last frame constraints & mutual exclusion with reference assets; ratio cleared for first/last frame
+	req, _, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "muse-video-2.0",
+		"prompt": "smooth transition",
+		"first_frame": "https://cdn.example.com/first.jpg",
+		"last_frame": "https://cdn.example.com/last.jpg",
+		"ratio": "16:9"
+	}`))
+	require.NoError(t, err)
+	require.True(t, req.HasFirstOrLastFrame)
+	require.Equal(t, []string{"https://cdn.example.com/first.jpg"}, req.FirstFrameURLs)
+	require.Equal(t, []string{"https://cdn.example.com/last.jpg"}, req.LastFrameURLs)
+	require.Empty(t, req.Ratio, "muse-video-2.0 must clear ratio when first/last frame is provided")
+
+	// last_frame without first_frame rejected
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"muse-video-2.0","prompt":"hi","last_image":"https://cdn.example.com/last.jpg"}`))
+	require.Error(t, err)
+
+	// first/last frame mixed with reference images / videos / audios rejected with mixed_frame_and_reference
+	var valErr *AsyncMediaValidationError
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{
+		"model": "muse-video-2.0",
+		"prompt": "bad mix",
+		"first_image": "https://cdn.example.com/first.jpg",
+		"referenceImages": ["https://cdn.example.com/ref.jpg"]
+	}`))
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "mixed_frame_and_reference", valErr.Code)
+
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{
+		"model": "muse-video-2.0",
+		"prompt": "bad mix video",
+		"first_frame": "https://cdn.example.com/first.jpg",
+		"reference_videos": ["https://cdn.example.com/ref.mp4"]
+	}`))
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "mixed_frame_and_reference", valErr.Code)
+
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{
+		"model": "muse-video-2.0",
+		"prompt": "bad mix audio",
+		"first_frame": "https://cdn.example.com/first.jpg",
+		"reference_audios": ["https://cdn.example.com/ref.mp3"]
+	}`))
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "mixed_frame_and_reference", valErr.Code)
+
+	// 7. Reference asset caps: <=20 images, <=5 videos, <=5 audios, <=30 total
+	makeURLs := func(prefix, ext string, n int) string {
+		items := make([]string, n)
+		for i := range items {
+			items[i] = fmt.Sprintf(`"https://cdn.example.com/%s_%d.%s"`, prefix, i, ext)
+		}
+		return strings.Join(items, ",")
+	}
+	reqMax, specMax, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{
+		"model": "muse-video-2.0",
+		"prompt": "max assets",
+		"referenceImages": [%s],
+		"referenceVideos": [%s],
+		"referenceAudios": [%s],
+		"duration": 30
+	}`, makeURLs("img", "jpg", 20), makeURLs("vid", "mp4", 5), makeURLs("aud", "mp3", 5))))
+	require.NoError(t, err)
+	require.Equal(t, 30, specMax.MaxTotalRefs)
+	require.Len(t, reqMax.ReferenceImageURLs, 20)
+	require.Len(t, reqMax.ReferenceVideoURLs, 5)
+	require.Len(t, reqMax.ReferenceAudioURLs, 5)
+	require.True(t, reqMax.HasVideoInput)
+
+	_, _, err = ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"too many imgs","reference_images":[%s]}`, makeURLs("img", "jpg", 21))))
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "too_many_reference_images", valErr.Code)
+
+	_, _, err = ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"too many vids","reference_videos":[%s]}`, makeURLs("vid", "mp4", 6))))
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "too_many_reference_videos", valErr.Code)
+
+	_, _, err = ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{"model":"muse-video-2.0","prompt":"too many auds","reference_audios":[%s]}`, makeURLs("aud", "mp3", 6))))
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "too_many_reference_audios", valErr.Code)
 }
 
 func TestValidateAsyncAudioRequest_SeedAudio15(t *testing.T) {

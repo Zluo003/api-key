@@ -404,6 +404,38 @@ func TestResolveEffectiveAsyncVideoPricing_PerModelIsolationAndPrecedence(t *tes
 	require.InDelta(t, 0.0, freeUnit, 1e-9)
 	_, freeWithVideoOK := freePricing.LookupVideoUnitPrice("720p", true)
 	require.False(t, freeWithVideoOK)
+
+	// 10. Muse Video 2.0 alias normalization, per-model 0.07/s pricing, and unconfigured anti-loss fallback
+	museCfg, err := ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncVideo, &AsyncGroupPricingConfig{
+		VideoModelPrices: map[string]*AsyncVideoPricing{
+			"musevideo-2.0": {
+				ResolutionPrices: map[string]VideoResolutionPricing{
+					"720P": {
+						WithoutVideoInputPricePerSec: float64Ptr(0.07),
+						WithVideoInputPricePerSec:    float64Ptr(0.07),
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, museCfg.VideoModelPrices, "musevideo-2.0")
+	require.Contains(t, museCfg.VideoModelPrices, "muse-video-2.0")
+
+	museGroup := &Group{ID: 15, Platform: PlatformAsyncVideo, AsyncPricingConfig: museCfg}
+	musePricing := ResolveEffectiveAsyncVideoPricing(museGroup, cleanAcc, "muse_video_2.0")
+	require.Equal(t, VideoInputDurationRuleOutputOnly, musePricing.VideoInputDurationRule)
+	museNoVid, okNoVid := musePricing.LookupVideoUnitPrice("720p", false)
+	require.True(t, okNoVid)
+	require.InDelta(t, 0.07, museNoVid, 1e-9)
+	museWithVid, okWithVid := musePricing.LookupVideoUnitPrice("720p", true)
+	require.True(t, okWithVid)
+	require.InDelta(t, 0.07, museWithVid, 1e-9)
+
+	unpricedMuse := ResolveEffectiveAsyncVideoPricing(emptyGroup, cleanAcc, "muse-video-2.0")
+	_, okUnpricedMuse := unpricedMuse.LookupVideoUnitPrice("720p", false)
+	require.False(t, okUnpricedMuse)
+	require.Equal(t, VideoInputDurationRuleOutputOnly, unpricedMuse.VideoInputDurationRule)
 }
 
 func TestResolveEffectiveAsyncAudioAndImagePricing_Precedence(t *testing.T) {

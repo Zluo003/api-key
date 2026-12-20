@@ -35,18 +35,21 @@ const (
 	// AsyncTaskUsageRequestIDPrefix 是异步多模态任务写入 usage_logs 时的强制 request_id 前缀。
 	AsyncTaskUsageRequestIDPrefix = "async_task:"
 
-	defaultAsyncMediaPollInterval          = 5 * time.Second
-	defaultAsyncMediaPollBatchSize         = 20
-	defaultAsyncMediaPollConcurrency       = 4
-	defaultAsyncMediaUpstreamTimeout       = 60 * time.Second
-	defaultMP4ProbeTimeout                 = 12 * time.Second
-	defaultMP4ProbeChunkBytes        int64 = 64 * 1024
-	defaultMP4ProbeTailChunkBytes    int64 = 256 * 1024
-	defaultMP4ProbeFallbackBytes     int64 = 2 * 1024 * 1024
-	maxAsyncUpstreamResponseBytes    int64 = 8 * 1024 * 1024
-	maxAsyncPromptSummaryRunes             = 500
-	minAudioHoldEstimateSeconds            = 5
-	audioEstimateRunesPerSecond            = 4
+	defaultAsyncMediaPollInterval           = 5 * time.Second
+	defaultAsyncMediaPollBatchSize          = 20
+	defaultAsyncMediaPollConcurrency        = 4
+	defaultAsyncMediaUpstreamTimeout        = 120 * time.Second
+	defaultAsyncMediaPollRoundTimeout       = 10 * time.Minute
+	defaultAsyncMediaTaskSyncTimeout        = 10 * time.Minute
+	defaultAsyncVideoTaskTimeout            = time.Duration(0)
+	defaultMP4ProbeTimeout                  = 12 * time.Second
+	defaultMP4ProbeChunkBytes         int64 = 64 * 1024
+	defaultMP4ProbeTailChunkBytes     int64 = 256 * 1024
+	defaultMP4ProbeFallbackBytes      int64 = 2 * 1024 * 1024
+	maxAsyncUpstreamResponseBytes     int64 = 8 * 1024 * 1024
+	maxAsyncPromptSummaryRunes              = 500
+	minAudioHoldEstimateSeconds             = 5
+	audioEstimateRunesPerSecond             = 4
 )
 
 var (
@@ -116,7 +119,7 @@ type asyncTaskLockEntry struct {
 	refs int
 }
 
-// AsyncMediaGatewayService 负责 11 款异步多模态生成模型的统一提交、预扣、轮询同步、
+// AsyncMediaGatewayService 负责 12 款异步多模态生成模型的统一提交、预扣、轮询同步、
 // 产物交付（透传 / 阿里云 OSS 转存 / 代理下载）、多退少补/全额退款结算与后台轮询。
 type AsyncMediaGatewayService struct {
 	taskRepo        AsyncMediaTaskRepository
@@ -135,15 +138,18 @@ type AsyncMediaGatewayService struct {
 	pollInterval       time.Duration
 	pollBatchSize      int
 	pollConcurrency    int
+	videoTaskTimeout   time.Duration
+	nowFunc            func() time.Time
 
 	taskLockMu sync.Mutex
 	taskLocks  map[string]*asyncTaskLockEntry
 	rrCounter  atomic.Uint64
 
-	pollerMu   sync.Mutex
-	pollerStop chan struct{}
-	pollerDone chan struct{}
-	pollerWG   sync.WaitGroup
+	pollerMu     sync.Mutex
+	pollerStop   chan struct{}
+	pollerDone   chan struct{}
+	pollerCancel context.CancelFunc
+	pollerWG     sync.WaitGroup
 }
 
 // NewAsyncMediaGatewayService 创建异步多模态网关核心服务。
@@ -160,6 +166,10 @@ func NewAsyncMediaGatewayService(
 	httpUpstream HTTPUpstream,
 	cfg *config.Config,
 ) *AsyncMediaGatewayService {
+	videoTaskTimeout := defaultAsyncVideoTaskTimeout
+	if cfg != nil && cfg.Gateway.AsyncVideoTaskTimeoutSeconds > 0 {
+		videoTaskTimeout = time.Duration(cfg.Gateway.AsyncVideoTaskTimeoutSeconds) * time.Second
+	}
 	return &AsyncMediaGatewayService{
 		taskRepo:           taskRepo,
 		billingRepo:        billingRepo,
@@ -176,6 +186,8 @@ func NewAsyncMediaGatewayService(
 		pollInterval:       defaultAsyncMediaPollInterval,
 		pollBatchSize:      defaultAsyncMediaPollBatchSize,
 		pollConcurrency:    defaultAsyncMediaPollConcurrency,
+		videoTaskTimeout:   videoTaskTimeout,
+		nowFunc:            time.Now,
 		taskLocks:          make(map[string]*asyncTaskLockEntry),
 	}
 }
@@ -185,6 +197,40 @@ func (s *AsyncMediaGatewayService) SetDownloadHTTPClient(client *http.Client) {
 	if s != nil {
 		s.downloadHTTPClient = client
 	}
+}
+
+// SetVideoTaskTimeout 设置异步视频任务的网关侧可选兜底超时；<=0 表示禁用网关主动超时（完全以上游终态为准）。
+func (s *AsyncMediaGatewayService) SetVideoTaskTimeout(d time.Duration) {
+	if s == nil {
+		return
+	}
+	if d <= 0 {
+		s.videoTaskTimeout = 0
+		return
+	}
+	s.videoTaskTimeout = d
+}
+
+// VideoTaskTimeout 返回当前生效的异步视频任务网关侧兜底超时；0 表示禁用网关主动超时。
+func (s *AsyncMediaGatewayService) VideoTaskTimeout() time.Duration {
+	if s == nil || s.videoTaskTimeout <= 0 {
+		return 0
+	}
+	return s.videoTaskTimeout
+}
+
+// SetNowFunc 注入时钟函数（主要用于单元测试）。
+func (s *AsyncMediaGatewayService) SetNowFunc(fn func() time.Time) {
+	if s != nil && fn != nil {
+		s.nowFunc = fn
+	}
+}
+
+func (s *AsyncMediaGatewayService) nowUTC() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // SetPollConfig 自定义后台轮询间隔、批次大小与并发上限（主要用于测试和调优）。
@@ -244,8 +290,10 @@ func (s *AsyncMediaGatewayService) Start(ctx context.Context) {
 	}
 	stopCh := make(chan struct{})
 	doneCh := make(chan struct{})
+	runCtx, runCancel := context.WithCancel(ctx)
 	s.pollerStop = stopCh
 	s.pollerDone = doneCh
+	s.pollerCancel = runCancel
 	interval := s.pollInterval
 	if interval <= 0 {
 		interval = defaultAsyncMediaPollInterval
@@ -256,6 +304,7 @@ func (s *AsyncMediaGatewayService) Start(ctx context.Context) {
 	go func() {
 		defer s.pollerWG.Done()
 		defer close(doneCh)
+		defer runCancel()
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -264,10 +313,10 @@ func (s *AsyncMediaGatewayService) Start(ctx context.Context) {
 			select {
 			case <-stopCh:
 				return
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				pollCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				pollCtx, cancel := context.WithTimeout(runCtx, defaultAsyncMediaPollRoundTimeout)
 				s.PollOnce(pollCtx)
 				cancel()
 			}
@@ -282,14 +331,19 @@ func (s *AsyncMediaGatewayService) Stop() {
 	}
 	s.pollerMu.Lock()
 	stopCh := s.pollerStop
+	cancel := s.pollerCancel
 	if stopCh == nil {
 		s.pollerMu.Unlock()
 		return
 	}
 	s.pollerStop = nil
+	s.pollerCancel = nil
 	close(stopCh)
 	s.pollerMu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	s.pollerWG.Wait()
 }
 
@@ -334,7 +388,7 @@ func (s *AsyncMediaGatewayService) PollOnce(ctx context.Context) int {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			syncCtx, cancel := context.WithTimeout(ctx, defaultAsyncMediaUpstreamTimeout)
+			syncCtx, cancel := context.WithTimeout(ctx, defaultAsyncMediaTaskSyncTimeout)
 			defer cancel()
 			if _, syncErr := s.SyncTask(syncCtx, taskID); syncErr != nil {
 				logger.LegacyPrintf("service.async_media_gateway", "[AsyncMediaPoller] sync task %s failed: %v", taskID, syncErr)
@@ -366,7 +420,7 @@ func (s *AsyncMediaGatewayService) HasTask(ctx context.Context, taskID string) (
 
 // ─── 提交任务（Video / Audio / Image） ───
 
-// SubmitVideo 校验、预扣并向上游提交异步视频生成任务（支持 9 款 SDJ / HappyWan 模型）。
+// SubmitVideo 校验、预扣并向上游提交异步视频生成任务（支持 10 款 Seedance / HappyWan / Muse Video 模型）。
 func (s *AsyncMediaGatewayService) SubmitVideo(ctx context.Context, input AsyncMediaSubmitInput) (*AsyncMediaTask, error) {
 	if err := s.ensureSubmitDeps(); err != nil {
 		return nil, err
@@ -908,6 +962,15 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 		return nil, err
 	}
 
+	// 若配置了正数的网关侧异步视频可选兜底超时且任务已超期，仍先向原账号做最后一次尽力而为的上游查询；
+	// 默认 videoTaskTimeout == 0 时绝不触发网关主动超时，完全以上游返回的终态为准。
+	timeout := s.VideoTaskTimeout()
+	videoTimedOut := task.MediaType == AsyncMediaTypeVideo &&
+		!isTerminalAsyncTaskStatus(task.Status) &&
+		timeout > 0 &&
+		!task.CreatedAt.IsZero() &&
+		s.nowUTC().Sub(task.CreatedAt) >= timeout
+
 	// 若任务尚未进入终态，向原提交账号对应的上游轮询状态。
 	var polled parsedUpstreamPollResult
 	if !isTerminalAsyncTaskStatus(task.Status) {
@@ -917,6 +980,9 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 		}
 		respBody, reqErr := s.doUpstreamJSON(ctx, account, http.MethodGet, queryPath, nil)
 		if reqErr != nil {
+			if videoTimedOut {
+				return s.failTimedOutVideoTask(ctx, task, timeout, nil)
+			}
 			return nil, reqErr
 		}
 		polled = parseUpstreamPollResponse(task.MediaType, respBody)
@@ -940,6 +1006,9 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 
 	switch polled.Status {
 	case AsyncTaskStatusQueued, AsyncTaskStatusInProgress:
+		if videoTimedOut {
+			return s.failTimedOutVideoTask(ctx, task, timeout, &polled)
+		}
 		prog := polled.Progress
 		updated, updErr := s.taskRepo.UpdateStatusAndResult(ctx, task.TaskID, &AsyncMediaTaskUpdateStatusInput{
 			Status:           polled.Status,
@@ -952,7 +1021,7 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 		return updated, nil
 
 	case AsyncTaskStatusFailed:
-		now := time.Now().UTC()
+		now := s.nowUTC()
 		errCode := polled.ErrorCode
 		errMsg := polled.ErrorMessage
 		prog := polled.Progress
@@ -992,7 +1061,7 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 			return nil, grpErr
 		}
 		calc := s.calculateCompletedBilling(task, group, account, polled, upstreamArts)
-		now := time.Now().UTC()
+		now := s.nowUTC()
 		prog := 100
 		actualDur := calc.actualDurationSec
 		billingSec := calc.billingSeconds
@@ -1026,6 +1095,33 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 	default:
 		return task, nil
 	}
+}
+
+func (s *AsyncMediaGatewayService) failTimedOutVideoTask(
+	ctx context.Context,
+	task *AsyncMediaTask,
+	timeout time.Duration,
+	polled *parsedUpstreamPollResult,
+) (*AsyncMediaTask, error) {
+	now := s.nowUTC()
+	errCode := "task_timeout"
+	errMsg := fmt.Sprintf("async video generation timed out after %s", timeout)
+	updIn := &AsyncMediaTaskUpdateStatusInput{
+		Status:       AsyncTaskStatusFailed,
+		ErrorCode:    &errCode,
+		ErrorMessage: &errMsg,
+		CompletedAt:  &now,
+	}
+	if polled != nil {
+		prog := polled.Progress
+		updIn.Progress = &prog
+		updIn.UpstreamResponse = polled.RawResponse
+	}
+	updated, updErr := s.taskRepo.UpdateStatusAndResult(ctx, task.TaskID, updIn)
+	if updErr != nil {
+		return nil, updErr
+	}
+	return s.settleFailedTask(ctx, updated)
 }
 
 // ─── 内容下载解析与防 SSRF 代理流 ───
@@ -1892,8 +1988,9 @@ func rewritePayloadModel(rawBody []byte, model string) ([]byte, error) {
 }
 
 // buildVideoUpstreamPayload 将校验并规范化后的统一下游视频请求干净重写为上游标准格式：
-//   - 统一归一为无重复的 content[]（若原请求已为干净 content[] 则保留原顺序，同时移除所有冗余顶层别名）；
-//   - 写回规范化后的 model / resolution / ratio / duration / omni_reference_task_type / generate_audio / draft / draft_task_id / seed / watermark / callback_url；
+//   - 对 Muse Video 2.0（AsyncVideoUpstreamProtocolMuse）转译为平铺 JSON（model/prompt/duration/resolution，
+//     首尾帧映射 first_image/last_image 并严格剥离 ratio，多参考映射驼峰 referenceImages/referenceVideos/referenceAudios）；
+//   - 对 Seedance / HappyWan 统一归一为无重复的 content[]（若原请求已为干净 content[] 则保留原顺序，同时移除所有冗余顶层别名）；
 //   - 绝不同时保留 content[] 与顶层媒体别名，杜绝上游重复计费或重复算参考视频时长。
 func buildVideoUpstreamPayload(
 	rawBody []byte,
@@ -1903,6 +2000,9 @@ func buildVideoUpstreamPayload(
 ) ([]byte, error) {
 	if parsed == nil {
 		return rewritePayloadModel(rawBody, upstreamModel)
+	}
+	if spec.UpstreamProtocol == AsyncVideoUpstreamProtocolMuse {
+		return buildMuseVideoUpstreamPayload(parsed, upstreamModel)
 	}
 	root := gjson.ParseBytes(rawBody)
 	payload := make(map[string]any, 14)
@@ -1967,6 +2067,48 @@ func buildVideoUpstreamPayload(
 		"prompt_extend",
 		"priority",
 	)
+	return json.Marshal(payload)
+}
+
+// buildMuseVideoUpstreamPayload 将统一下游视频请求精准转译为 Muse Video 2.0 上游期望的干净 JSON。
+//   - 仅透传上游认可的字段，绝不发送 content / task_type / seconds / first_frame / last_frame / reference_images 等多余字段；
+//   - 首尾帧模式映射为 first_image / last_image，并严格省略 ratio（即使下游传了 ratio 也剥离）；
+//   - 多参考素材模式映射为驼峰 referenceImages / referenceVideos / referenceAudios（非空才传），并透传合法 ratio。
+func buildMuseVideoUpstreamPayload(parsed *ParsedAsyncVideoRequest, upstreamModel string) ([]byte, error) {
+	payload := make(map[string]any, 8)
+	payload["model"] = upstreamModel
+	if parsed.Prompt != "" {
+		payload["prompt"] = parsed.Prompt
+	}
+	if parsed.DurationProvided || parsed.DurationSeconds > 0 {
+		payload["duration"] = parsed.DurationSeconds
+	}
+	if parsed.Resolution != "" {
+		payload["resolution"] = parsed.Resolution
+	}
+
+	if parsed.HasFirstOrLastFrame {
+		if len(parsed.FirstFrameURLs) > 0 {
+			payload["first_image"] = parsed.FirstFrameURLs[0]
+		}
+		if len(parsed.LastFrameURLs) > 0 {
+			payload["last_image"] = parsed.LastFrameURLs[0]
+		}
+	} else {
+		if parsed.Ratio != "" {
+			payload["ratio"] = parsed.Ratio
+		}
+		if len(parsed.ReferenceImageURLs) > 0 {
+			payload["referenceImages"] = parsed.ReferenceImageURLs
+		}
+		if len(parsed.ReferenceVideoURLs) > 0 {
+			payload["referenceVideos"] = parsed.ReferenceVideoURLs
+		}
+		if len(parsed.ReferenceAudioURLs) > 0 {
+			payload["referenceAudios"] = parsed.ReferenceAudioURLs
+		}
+	}
+
 	return json.Marshal(payload)
 }
 
@@ -2534,15 +2676,19 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 
 	switch mediaType {
 	case AsyncMediaTypeVideo:
-		res.Status = normalizeUpstreamStatus(firstNonEmptyGJSON(root, "status", "data.status"))
+		rawStatus := firstNonEmptyGJSON(root, "status", "data.status")
+		res.Status = normalizeUpstreamStatus(rawStatus)
 		res.Progress = clampProgress(int(firstIntGJSON(root, "progress", "data.progress")), res.Status)
 		res.OutputDurationSec = firstPositiveFloatGJSON(root,
 			"usage.output_video_duration",
 			"data.usage.output_video_duration",
+			"usage.duration",
+			"data.usage.duration",
 			"duration",
 			"seconds",
 			"usage.seconds",
 			"data.duration",
+			"data.seconds",
 		)
 		res.InputVideoSec = firstPositiveFloatGJSON(root,
 			"usage.input_video_duration",
@@ -2551,14 +2697,20 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 		)
 		videoURL := firstNonEmptyGJSON(root,
 			"video_url",
+			"url",
+			"result_url",
 			"data.result_url",
 			"data.video_url",
+			"data.url",
 			"content.video_url",
+			"content.url",
 			"metadata.url",
 		)
 		jmURL := firstNonEmptyGJSON(root, "jm_video_url", "metadata.jm_video_url", "data.jm_video_url")
 		resolution := firstNonEmptyGJSON(root, "resolution", "data.resolution")
+		seenURLs := make(map[string]struct{}, 4)
 		if videoURL != "" {
+			seenURLs[videoURL] = struct{}{}
 			res.Artifacts = append(res.Artifacts, AsyncMediaArtifact{
 				URL:      videoURL,
 				Kind:     AsyncMediaTypeVideo,
@@ -2567,6 +2719,7 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 			})
 		}
 		if jmURL != "" && jmURL != videoURL {
+			seenURLs[jmURL] = struct{}{}
 			res.Artifacts = append(res.Artifacts, AsyncMediaArtifact{
 				URL:      jmURL,
 				Kind:     "jm_video",
@@ -2575,14 +2728,28 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 				Duration: res.OutputDurationSec,
 			})
 		}
+		for _, art := range extractVideoArtifacts(root, resolution, res.OutputDurationSec) {
+			if _, dup := seenURLs[art.URL]; dup {
+				continue
+			}
+			seenURLs[art.URL] = struct{}{}
+			res.Artifacts = append(res.Artifacts, art)
+		}
 		res.ErrorCode, res.ErrorMessage = extractPollError(root)
+		if res.Status == AsyncTaskStatusFailed && res.ErrorCode == "" && res.ErrorMessage == "" {
+			if code, msg := fallbackTerminalStatusError(rawStatus); code != "" {
+				res.ErrorCode = code
+				res.ErrorMessage = msg
+			}
+		}
 
 	case AsyncMediaTypeAudio:
 		dataNode := root.Get("data")
 		if !dataNode.Exists() || !dataNode.IsObject() {
 			dataNode = root
 		}
-		res.Status = normalizeUpstreamStatus(firstNonEmptyGJSON(dataNode, "status"))
+		rawStatus := firstNonEmptyGJSON(dataNode, "status")
+		res.Status = normalizeUpstreamStatus(rawStatus)
 		res.Progress = clampProgress(int(firstIntGJSON(dataNode, "progress")), res.Status)
 		res.OutputDurationSec = firstPositiveFloatGJSON(dataNode,
 			"usage.output_audio_duration",
@@ -2616,15 +2783,81 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 			res.OutputDurationSec = sumDur
 		}
 		res.ErrorCode, res.ErrorMessage = extractPollError(dataNode)
+		if res.Status == AsyncTaskStatusFailed && res.ErrorCode == "" && res.ErrorMessage == "" {
+			if code, msg := fallbackTerminalStatusError(rawStatus); code != "" {
+				res.ErrorCode = code
+				res.ErrorMessage = msg
+			}
+		}
 
 	case AsyncMediaTypeImage:
-		res.Status = normalizeUpstreamStatus(firstNonEmptyGJSON(root, "status", "data.status"))
+		rawStatus := firstNonEmptyGJSON(root, "status", "data.status")
+		res.Status = normalizeUpstreamStatus(rawStatus)
 		res.Progress = clampProgress(int(firstIntGJSON(root, "progress", "data.progress")), res.Status)
 		res.Artifacts = extractImageArtifacts(root)
 		res.ErrorCode, res.ErrorMessage = extractPollError(root)
+		if res.Status == AsyncTaskStatusFailed && res.ErrorCode == "" && res.ErrorMessage == "" {
+			if code, msg := fallbackTerminalStatusError(rawStatus); code != "" {
+				res.ErrorCode = code
+				res.ErrorMessage = msg
+			}
+		}
 	}
 
 	return res
+}
+
+func extractVideoArtifacts(root gjson.Result, fallbackResolution string, fallbackDuration float64) []AsyncMediaArtifact {
+	candidates := []string{"artifacts", "data.artifacts"}
+	for _, field := range candidates {
+		arr := root.Get(field)
+		if !arr.IsArray() {
+			continue
+		}
+		var arts []AsyncMediaArtifact
+		arr.ForEach(func(_, item gjson.Result) bool {
+			var u string
+			switch {
+			case item.Type == gjson.String:
+				u = strings.TrimSpace(item.String())
+			case item.IsObject():
+				u = firstNonEmptyGJSON(item, "url", "video_url")
+			}
+			if u == "" {
+				return true
+			}
+			kind := AsyncMediaTypeVideo
+			label := ""
+			size := fallbackResolution
+			dur := fallbackDuration
+			if item.IsObject() {
+				if k := strings.TrimSpace(item.Get("kind").String()); k != "" {
+					kind = k
+				}
+				label = strings.TrimSpace(item.Get("label").String())
+				if sz := strings.TrimSpace(item.Get("size").String()); sz != "" {
+					size = sz
+				} else if sz := strings.TrimSpace(item.Get("resolution").String()); sz != "" {
+					size = sz
+				}
+				if d := item.Get("duration").Float(); d > 0 && !math.IsNaN(d) && !math.IsInf(d, 0) {
+					dur = d
+				}
+			}
+			arts = append(arts, AsyncMediaArtifact{
+				URL:      u,
+				Kind:     kind,
+				Label:    label,
+				Size:     size,
+				Duration: dur,
+			})
+			return true
+		})
+		if len(arts) > 0 {
+			return arts
+		}
+	}
+	return nil
 }
 
 func extractImageArtifacts(root gjson.Result) []AsyncMediaArtifact {
@@ -2739,8 +2972,24 @@ func clampProgress(progress int, status string) int {
 	return progress
 }
 
+func fallbackTerminalStatusError(rawStatus string) (string, string) {
+	switch strings.ToLower(strings.TrimSpace(rawStatus)) {
+	case "timeout":
+		return "upstream_timeout", "upstream task timed out"
+	case "expired":
+		return "upstream_expired", "upstream task expired"
+	case "cancelled", "canceled":
+		return "upstream_cancelled", "upstream task was cancelled"
+	default:
+		return "", ""
+	}
+}
+
 func extractPollError(node gjson.Result) (code, message string) {
 	errNode := node.Get("error")
+	if !errNode.Exists() || errNode.Type == gjson.Null {
+		errNode = node.Get("data.error")
+	}
 	if !errNode.Exists() || errNode.Type == gjson.Null {
 		return "", ""
 	}

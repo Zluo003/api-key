@@ -1348,7 +1348,7 @@ export default {
           withoutVideoInputPrice: '无视频输入单价（¥/秒）',
           withVideoInputPrice: '有视频输入单价（¥/秒）',
           durationRuleTitle: '有视频输入时的计费时长规则',
-          ruleOutputOnly: '按输出时长计费（如 Seedance 系列）',
+          ruleOutputOnly: '按输出时长计费（如 Seedance / Muse Video 系列）',
           ruleOutputOnlyHint: '仅按生成视频的输出秒数乘以有视频输入单价结算。',
           ruleOutputPlusInput: '按输出时长 + 输入时长计费（如 HappyWan 系列）',
           ruleOutputPlusInputHint: '按输出视频时长与参考输入视频时长之和结算。',
@@ -1363,6 +1363,7 @@ export default {
           fallbackWithLabel: '本模型有视频输入兜底（¥/秒）',
           presetSeedance26: 'Seedance 2.6 预设',
           presetSeedance26Flash: 'Seedance 2.6 Flash 预设',
+          presetMuseVideo20: 'Muse Video 2.0 预设',
           clearModelPricing: '清空'
         },
         audio: {

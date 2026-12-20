@@ -366,7 +366,7 @@ describe('useModelWhitelist', () => {
     })
   })
 
-  it('异步多模态平台分别返回对应的 11 款标准公开模型目录、默认上游映射与别名标准化工具', () => {
+  it('异步多模态平台分别返回对应的 12 款标准公开模型目录、默认上游映射与别名标准化工具', () => {
     expect(getModelsByPlatform('async_video')).toEqual([
       'seedance-2.6-flash',
       'seedance-2.6',
@@ -376,7 +376,8 @@ describe('useModelWhitelist', () => {
       'seedance-2.0-fast',
       'seedance-2.0-mini',
       'happywan',
-      'happywan-prime'
+      'happywan-prime',
+      'muse-video-2.0'
     ])
     expect(getModelsByPlatform('async_audio')).toEqual(['seed-audio-1.5'])
     expect(getModelsByPlatform('async_image')).toEqual(['seedream-5.5'])
@@ -391,6 +392,7 @@ describe('useModelWhitelist', () => {
       'seedance-2.0-mini': 'sdj-2.0-mini',
       happywan: 'happywan',
       'happywan-prime': 'happywan-prime',
+      'muse-video-2.0': 'muse-video-2.0',
       'seed-audio-1.5': 'seed-audio-1.5',
       'seedream-5.5': 'seedream-5.5'
     })
@@ -399,19 +401,25 @@ describe('useModelWhitelist', () => {
     expect(canonicalizeAsyncModelName(' SDJ-2.6-FLASH ')).toBe('seedance-2.6-flash')
     expect(canonicalizeAsyncModelName('seedance-2.0-fast')).toBe('seedance-2.0-fast')
     expect(canonicalizeAsyncModelName('happywan')).toBe('happywan')
+    expect(canonicalizeAsyncModelName('muse-video-2.0')).toBe('muse-video-2.0')
+    expect(canonicalizeAsyncModelName('musevideo-2.0')).toBe('muse-video-2.0')
+    expect(canonicalizeAsyncModelName(' MUSE_VIDEO_2.0 ')).toBe('muse-video-2.0')
     expect(canonicalizeAsyncModelName('custom-video-v1')).toBe('custom-video-v1')
 
     expect(getDefaultAsyncUpstreamModel('seedance-2.0')).toBe('sdj-2.0')
     expect(getDefaultAsyncUpstreamModel('sdj-2.0-fast')).toBe('sdj-2.0-fast')
     expect(getDefaultAsyncUpstreamModel('happywan')).toBe('happywan')
+    expect(getDefaultAsyncUpstreamModel('muse-video-2.0')).toBe('muse-video-2.0')
+    expect(getDefaultAsyncUpstreamModel('musevideo-2.0')).toBe('muse-video-2.0')
 
     const videoPresets = getPresetMappingsByPlatform('async_video')
-    expect(videoPresets).toHaveLength(9)
+    expect(videoPresets).toHaveLength(10)
     expect(videoPresets).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ from: 'seedance-2.6', to: 'sdj-2.6' }),
         expect.objectContaining({ from: 'seedance-2.0-fast', to: 'sdj-2.0-fast' }),
-        expect.objectContaining({ from: 'happywan', to: 'happywan' })
+        expect.objectContaining({ from: 'happywan', to: 'happywan' }),
+        expect.objectContaining({ from: 'muse-video-2.0', to: 'muse-video-2.0' })
       ])
     )
     expect(getPresetMappingsByPlatform('async_audio')).toEqual([

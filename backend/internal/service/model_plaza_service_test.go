@@ -1072,3 +1072,100 @@ func TestListPlazaGroups_AutoDiscoversLLMAndSyncImageModelsWithoutChannels(t *te
 	require.InDelta(t, 0.201, *geminiModels["gemini-3-pro-image-preview"].Pricing.Intervals[1].PerRequestPrice, 1e-9)
 	require.InDelta(t, 0.268, *geminiModels["gemini-3-pro-image-preview"].Pricing.Intervals[2].PerRequestPrice, 1e-9)
 }
+
+func TestModelPlaza_AsyncVideoIncludesMuseVideo20(t *testing.T) {
+	accRepo := &stubPlazaAccountRepo{
+		byGroup: map[int64][]Account{
+			200: {
+				{
+					ID: 1, Name: "vid-unmapped", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{"api_key": "k1"},
+				},
+			},
+			201: {
+				{
+					ID: 2, Name: "vid-muse-alias", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{
+						"api_key": "k2",
+						"model_mapping": map[string]any{
+							"musevideo-2.0": "muse-video-2.0",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	groups := []Group{
+		{
+			ID: 200, Name: "video-full", Platform: PlatformAsyncVideo, RateMultiplier: 1.0,
+			AsyncPricingConfig: &AsyncGroupPricingConfig{
+				VideoModelPrices: map[string]*AsyncVideoPricing{
+					"muse-video-2.0": {
+						VideoInputDurationRule: VideoInputDurationRuleOutputOnly,
+						ResolutionPrices: map[string]VideoResolutionPricing{
+							"720p": {
+								WithoutVideoInputPricePerSec: AsyncPricePtr(0.07),
+								WithVideoInputPricePerSec:    AsyncPricePtr(0.07),
+							},
+							// Unsupported 1080p must be stripped in plaza output for muse-video-2.0
+							"1080p": {
+								WithoutVideoInputPricePerSec: AsyncPricePtr(0.20),
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			ID: 201, Name: "video-muse-unpriced", Platform: PlatformAsyncVideo, RateMultiplier: 1.2,
+		},
+	}
+
+	svc := NewModelPlazaService(
+		&mockChannelRepository{listAllFn: func(context.Context) ([]Channel, error) { return nil, nil }},
+		&stubGroupRepoForAvailable{activeGroups: groups},
+		accRepo,
+		nil, nil, nil,
+	)
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+
+	byGroup := map[string]PlazaGroup{}
+	for _, g := range out {
+		byGroup[g.Name] = g
+	}
+
+	// 1. Unmapped async_video group exposes all 10 built-in video models including muse-video-2.0
+	fullGroup := byGroup["video-full"]
+	require.Len(t, fullGroup.Models, 10)
+	museFull := fullGroup.Models[9]
+	require.Equal(t, "muse-video-2.0", museFull.Name)
+	require.Equal(t, PlatformAsyncVideo, museFull.Platform)
+	require.Equal(t, AsyncMediaTypeVideo, museFull.MediaType)
+	require.Equal(t, PlatformAsyncVideo, museFull.BillingMode)
+	require.Equal(t, []string{"720p"}, museFull.Resolutions)
+	require.Equal(t, "4~30s", museFull.DurationRange)
+	require.True(t, museFull.HasDoc)
+	require.NotNil(t, museFull.PricingConfigured)
+	require.True(t, *museFull.PricingConfigured)
+	require.NotNil(t, museFull.AsyncPricing)
+	require.NotNil(t, museFull.AsyncPricing.Video)
+	require.Equal(t, VideoInputDurationRuleOutputOnly, museFull.AsyncPricing.Video.VideoInputDurationRule)
+	require.NotContains(t, museFull.AsyncPricing.Video.ResolutionPrices, "1080p")
+	require.InDelta(t, 0.07, *museFull.AsyncPricing.Video.ResolutionPrices["720p"].WithoutVideoInputPricePerSec, 1e-9)
+	require.InDelta(t, 0.07, *museFull.AsyncPricing.Video.ResolutionPrices["720p"].WithVideoInputPricePerSec, 1e-9)
+
+	// 2. Alias-mapped unpriced group normalizes musevideo-2.0 -> muse-video-2.0 and marks pricing_configured=false
+	unpricedGroup := byGroup["video-muse-unpriced"]
+	require.Len(t, unpricedGroup.Models, 1)
+	museUnpriced := unpricedGroup.Models[0]
+	require.Equal(t, "muse-video-2.0", museUnpriced.Name)
+	require.Equal(t, []string{"720p"}, museUnpriced.Resolutions)
+	require.Equal(t, "4~30s", museUnpriced.DurationRange)
+	require.NotNil(t, museUnpriced.PricingConfigured)
+	require.False(t, *museUnpriced.PricingConfigured)
+	require.Equal(t, VideoInputDurationRuleOutputOnly, museUnpriced.AsyncPricing.Video.VideoInputDurationRule)
+}

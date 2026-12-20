@@ -17,7 +17,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// AsyncMediaGatewayHandler 处理 11 款异步多模态生成模型的网关 HTTP 入口与参考素材直传预签名。
+// AsyncMediaGatewayHandler 处理 12 款异步多模态生成模型的网关 HTTP 入口与参考素材直传预签名。
 type AsyncMediaGatewayHandler struct {
 	gatewayService *service.AsyncMediaGatewayService
 	ossService     *service.AliyunOSSDirectService

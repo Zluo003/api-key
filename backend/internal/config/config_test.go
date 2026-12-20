@@ -859,6 +859,23 @@ func TestLoadImageNonstreamKeepaliveFromEnv(t *testing.T) {
 	require.Equal(t, 15, cfg.Gateway.ImageNonstreamKeepaliveInterval)
 }
 
+func TestLoadDefaultAsyncVideoTaskTimeoutDisabled(t *testing.T) {
+	resetViperWithJWTSecret(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 0, cfg.Gateway.AsyncVideoTaskTimeoutSeconds)
+}
+
+func TestLoadAsyncVideoTaskTimeoutFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_ASYNC_VIDEO_TASK_TIMEOUT_SECONDS", "7200")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 7200, cfg.Gateway.AsyncVideoTaskTimeoutSeconds)
+}
+
 func TestLoadOpenAIWSStickyTTLCompatibility(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("GATEWAY_OPENAI_WS_STICKY_RESPONSE_ID_TTL_SECONDS", "0")
@@ -2064,6 +2081,11 @@ func TestValidateConfigErrors(t *testing.T) {
 			name:    "gateway openai response header timeout",
 			mutate:  func(c *Config) { c.Gateway.OpenAIResponseHeaderTimeout = -1 },
 			wantErr: "gateway.openai_response_header_timeout",
+		},
+		{
+			name:    "gateway async video task timeout negative",
+			mutate:  func(c *Config) { c.Gateway.AsyncVideoTaskTimeoutSeconds = -1 },
+			wantErr: "gateway.async_video_task_timeout_seconds",
 		},
 		{
 			name:    "gateway gemini same account retries negative",

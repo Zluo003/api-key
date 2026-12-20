@@ -48,7 +48,8 @@ const (
 	aliyunSTSAPIVersion         = "2015-04-01"
 
 	defaultAsyncArtifactMirrorMaxBytes  int64 = 512 * 1024 * 1024 // 512 MiB 上游产物下载上限
-	defaultAsyncArtifactDownloadTimeout       = 180 * time.Second
+	defaultAsyncArtifactDownloadTimeout       = 300 * time.Second
+	defaultAsyncOSSUploadTimeout              = 300 * time.Second
 	ossErrorBodyReadLimit                     = 4096
 )
 
@@ -169,7 +170,7 @@ func NewAliyunOSSDirectService(settings *AsyncMediaSettingsService) *AliyunOSSDi
 	return &AliyunOSSDirectService{
 		settings:           settings,
 		stsHTTPClient:      &http.Client{Timeout: 15 * time.Second},
-		ossHTTPClient:      &http.Client{Timeout: 120 * time.Second},
+		ossHTTPClient:      &http.Client{Timeout: defaultAsyncOSSUploadTimeout},
 		downloadHTTPClient: newAsyncMediaDownloadHTTPClient(http.ProxyFromEnvironment),
 		nowFunc:            time.Now,
 		artifactMaxBytes:   defaultAsyncArtifactMirrorMaxBytes,
@@ -1311,7 +1312,7 @@ func (s *AliyunOSSDirectService) putObjectToOSS(
 
 	client := s.ossHTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 120 * time.Second}
+		client = &http.Client{Timeout: defaultAsyncOSSUploadTimeout}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

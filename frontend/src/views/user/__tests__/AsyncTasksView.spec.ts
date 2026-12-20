@@ -230,7 +230,7 @@ describe('User AsyncTasksView', () => {
     )
   })
 
-  it('renders API docs link without web reference upload button or modal', async () => {
+  it('renders API docs link without web reference upload button or modal and exposes muse-video-2.0 in model filter', async () => {
     const wrapper = mountView()
     await flushPromises()
 
@@ -240,5 +240,15 @@ describe('User AsyncTasksView', () => {
 
     expect(wrapper.find('[data-testid="user-open-direct-upload-btn"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="direct-upload-file-input"]').exists()).toBe(false)
+
+    const selects = wrapper.findAllComponents({ name: 'Select' })
+    const modelSelect = selects.find((s) =>
+      ((s.props('options') as Array<{ value: string }>) || []).some((opt) => opt.value === 'seedance-2.6')
+    )
+    expect(modelSelect).toBeDefined()
+    const optionValues = ((modelSelect!.props('options') as Array<{ value: string }>) || []).map(
+      (opt) => opt.value
+    )
+    expect(optionValues).toContain('muse-video-2.0')
   })
 })

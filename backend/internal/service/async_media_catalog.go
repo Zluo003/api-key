@@ -33,42 +33,52 @@ func newAsyncMediaValidationError(code, format string, args ...any) error {
 	}
 }
 
+const (
+	// AsyncVideoUpstreamProtocolUnified uses the standard content[] multimodal video payload (Seedance / HappyWan).
+	AsyncVideoUpstreamProtocolUnified = "unified_content"
+	// AsyncVideoUpstreamProtocolMuse uses the flat Muse Video 2.0 payload
+	// (prompt + first_image/last_image + camelCase referenceImages/referenceVideos/referenceAudios).
+	AsyncVideoUpstreamProtocolMuse = "muse"
+)
+
 // AsyncModelSpec describes the static capabilities and parameter boundaries for a supported async model.
 type AsyncModelSpec struct {
-	ID                         string   `json:"id"`
-	Name                       string   `json:"name"`
-	DefaultUpstreamModel       string   `json:"default_upstream_model"`
-	Aliases                    []string `json:"aliases,omitempty"`
-	DisplayName                string   `json:"display_name"`
-	MediaType                  string   `json:"media_type"` // video / audio / image
-	Platform                   string   `json:"platform"`   // async_video / async_audio / async_image
-	Resolutions                []string `json:"resolutions,omitempty"`
-	DefaultResolution          string   `json:"default_resolution,omitempty"`
-	MinDurationSec             int      `json:"min_duration_sec,omitempty"`
-	MinDurationWithVideoRefSec int      `json:"min_duration_with_video_ref_sec,omitempty"`
-	MaxDurationSec             int      `json:"max_duration_sec,omitempty"`
-	DefaultDurationSec         int      `json:"default_duration_sec,omitempty"`
-	AllowAutoDuration          bool     `json:"allow_auto_duration,omitempty"` // duration == -1
-	AllowedRatios              []string `json:"allowed_ratios,omitempty"`
-	DefaultRatio               string   `json:"default_ratio,omitempty"`
-	AllowAdaptiveRatio         bool     `json:"allow_adaptive_ratio,omitempty"`
-	AdaptiveRatioRequiresVideo bool     `json:"adaptive_ratio_requires_video,omitempty"`
-	AllowAutoRatio             bool     `json:"allow_auto_ratio,omitempty"`
-	ForbidOmniTaskType         bool     `json:"forbid_omni_task_type,omitempty"`
-	AllowedOmniTaskTypes       []string `json:"allowed_omni_task_types,omitempty"`
-	MapReferenceToAutoTaskType bool     `json:"map_reference_to_auto_task_type,omitempty"`
-	AllowDraft                 bool     `json:"allow_draft,omitempty"`
-	MaxImages                  int      `json:"max_images,omitempty"`
-	MaxVideos                  int      `json:"max_videos,omitempty"`
-	MaxAudios                  int      `json:"max_audios,omitempty"`
-	MaxTotalRefs               int      `json:"max_total_refs,omitempty"`
-	MaxImagesWithVideo         int      `json:"max_images_with_video,omitempty"`
-	MaxVideosWithVideo         int      `json:"max_videos_with_video,omitempty"`
-	MaxAudiosWithVideo         int      `json:"max_audios_with_video,omitempty"`
-	AudioCannotBeAlone         bool     `json:"audio_cannot_be_alone,omitempty"`
-	PromptRequired             bool     `json:"prompt_required,omitempty"`
-	MaxPromptRunes             int      `json:"max_prompt_runes,omitempty"`
-	DefaultVideoBillingRule    string   `json:"default_video_billing_rule,omitempty"` // output_only / output_plus_input
+	ID                          string   `json:"id"`
+	Name                        string   `json:"name"`
+	DefaultUpstreamModel        string   `json:"default_upstream_model"`
+	Aliases                     []string `json:"aliases,omitempty"`
+	DisplayName                 string   `json:"display_name"`
+	MediaType                   string   `json:"media_type"` // video / audio / image
+	Platform                    string   `json:"platform"`   // async_video / async_audio / async_image
+	UpstreamProtocol            string   `json:"upstream_protocol,omitempty"`
+	Resolutions                 []string `json:"resolutions,omitempty"`
+	DefaultResolution           string   `json:"default_resolution,omitempty"`
+	MinDurationSec              int      `json:"min_duration_sec,omitempty"`
+	MinDurationWithVideoRefSec  int      `json:"min_duration_with_video_ref_sec,omitempty"`
+	MaxDurationSec              int      `json:"max_duration_sec,omitempty"`
+	DefaultDurationSec          int      `json:"default_duration_sec,omitempty"`
+	AllowAutoDuration           bool     `json:"allow_auto_duration,omitempty"` // duration == -1
+	AllowedRatios               []string `json:"allowed_ratios,omitempty"`
+	DefaultRatio                string   `json:"default_ratio,omitempty"`
+	AllowAdaptiveRatio          bool     `json:"allow_adaptive_ratio,omitempty"`
+	AdaptiveRatioRequiresVideo  bool     `json:"adaptive_ratio_requires_video,omitempty"`
+	AllowAutoRatio              bool     `json:"allow_auto_ratio,omitempty"`
+	OmitRatioWithFirstLastFrame bool     `json:"omit_ratio_with_first_last_frame,omitempty"`
+	ForbidOmniTaskType          bool     `json:"forbid_omni_task_type,omitempty"`
+	AllowedOmniTaskTypes        []string `json:"allowed_omni_task_types,omitempty"`
+	MapReferenceToAutoTaskType  bool     `json:"map_reference_to_auto_task_type,omitempty"`
+	AllowDraft                  bool     `json:"allow_draft,omitempty"`
+	MaxImages                   int      `json:"max_images,omitempty"`
+	MaxVideos                   int      `json:"max_videos,omitempty"`
+	MaxAudios                   int      `json:"max_audios,omitempty"`
+	MaxTotalRefs                int      `json:"max_total_refs,omitempty"`
+	MaxImagesWithVideo          int      `json:"max_images_with_video,omitempty"`
+	MaxVideosWithVideo          int      `json:"max_videos_with_video,omitempty"`
+	MaxAudiosWithVideo          int      `json:"max_audios_with_video,omitempty"`
+	AudioCannotBeAlone          bool     `json:"audio_cannot_be_alone,omitempty"`
+	PromptRequired              bool     `json:"prompt_required,omitempty"`
+	MaxPromptRunes              int      `json:"max_prompt_runes,omitempty"`
+	DefaultVideoBillingRule     string   `json:"default_video_billing_rule,omitempty"` // output_only / output_plus_input
 }
 
 // ParsedAsyncVideoRequest holds normalized fields extracted from an async video generation payload.
@@ -131,6 +141,7 @@ type ParsedAsyncImageRequest struct {
 }
 
 var standardVideoRatios = []string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
+var museVideoRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4"}
 
 var asyncModelCatalogList = []AsyncModelSpec{
 	{
@@ -381,6 +392,36 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		DefaultVideoBillingRule:    VideoInputDurationRuleOutputPlusInput,
 	},
 	{
+		ID:                          "muse-video-2.0",
+		Name:                        "muse-video-2.0",
+		DefaultUpstreamModel:        "muse-video-2.0",
+		Aliases:                     []string{"musevideo-2.0", "muse_video_2.0"},
+		DisplayName:                 "Muse Video 2.0",
+		MediaType:                   AsyncMediaTypeVideo,
+		Platform:                    PlatformAsyncVideo,
+		UpstreamProtocol:            AsyncVideoUpstreamProtocolMuse,
+		Resolutions:                 []string{"720p"},
+		DefaultResolution:           "720p",
+		MinDurationSec:              4,
+		MinDurationWithVideoRefSec:  4,
+		MaxDurationSec:              30,
+		DefaultDurationSec:          5,
+		AllowAutoDuration:           false,
+		AllowedRatios:               museVideoRatios,
+		DefaultRatio:                "16:9",
+		AllowAdaptiveRatio:          true,
+		AdaptiveRatioRequiresVideo:  false,
+		AllowAutoRatio:              false,
+		OmitRatioWithFirstLastFrame: true,
+		ForbidOmniTaskType:          true,
+		AllowDraft:                  false,
+		MaxImages:                   20,
+		MaxVideos:                   5,
+		MaxAudios:                   5,
+		MaxTotalRefs:                30,
+		DefaultVideoBillingRule:     VideoInputDurationRuleOutputOnly,
+	},
+	{
 		ID:                   "seed-audio-1.5",
 		Name:                 "seed-audio-1.5",
 		DefaultUpstreamModel: "seed-audio-1.5",
@@ -429,7 +470,7 @@ var asyncModelCatalogOrderIndex = func() map[string]int {
 	return m
 }()
 
-// ListAsyncModelSpecs returns a copy of all 11 built-in async model specs.
+// ListAsyncModelSpecs returns a copy of all 12 built-in async model specs.
 func ListAsyncModelSpecs() []AsyncModelSpec {
 	out := make([]AsyncModelSpec, len(asyncModelCatalogList))
 	copy(out, asyncModelCatalogList)
@@ -589,9 +630,9 @@ func ParseAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, error) {
 					continue
 				}
 				switch role {
-				case "first_frame", "firstframe":
+				case "first_frame", "firstframe", "first_image", "firstimage":
 					req.FirstFrameURLs = append(req.FirstFrameURLs, u)
-				case "last_frame", "lastframe":
+				case "last_frame", "lastframe", "last_image", "lastimage":
 					req.LastFrameURLs = append(req.LastFrameURLs, u)
 				default:
 					req.ReferenceImageURLs = append(req.ReferenceImageURLs, u)
@@ -613,13 +654,13 @@ func ParseAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, error) {
 			}
 		}
 	}
-	req.Prompt = strings.TrimSpace(strings.Join(prompts, "\n"))
+	req.Prompt = strings.TrimSpace(strings.Join(dedupeNonEmptyStrings(prompts), "\n"))
 
 	// Top-level first_frame / last_frame aliases.
-	for _, key := range []string{"first_frame", "firstFrame", "first_frame_image", "firstFrameImage", "first_frame_url", "firstFrameUrl", "first_image", "start_frame"} {
+	for _, key := range []string{"first_frame", "firstFrame", "first_frame_image", "firstFrameImage", "first_frame_url", "firstFrameUrl", "first_image", "firstImage", "start_frame"} {
 		req.FirstFrameURLs = append(req.FirstFrameURLs, extractURLList(root.Get(key))...)
 	}
-	for _, key := range []string{"last_frame", "lastFrame", "last_frame_image", "lastFrameImage", "last_frame_url", "lastFrameUrl", "last_image", "end_frame"} {
+	for _, key := range []string{"last_frame", "lastFrame", "last_frame_image", "lastFrameImage", "last_frame_url", "lastFrameUrl", "last_image", "lastImage", "end_frame"} {
 		req.LastFrameURLs = append(req.LastFrameURLs, extractURLList(root.Get(key))...)
 	}
 
@@ -711,7 +752,7 @@ func ParseAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, error) {
 	return req, nil
 }
 
-// ValidateAsyncVideoRequest parses, normalizes, and validates a video request against the built-in 9 video models.
+// ValidateAsyncVideoRequest parses, normalizes, and validates a video request against the built-in 10 video models.
 func ValidateAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, AsyncModelSpec, error) {
 	req, err := ParseAsyncVideoRequest(body)
 	if err != nil {
@@ -842,7 +883,9 @@ func ValidateAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, AsyncMode
 
 	// Ratio validation.
 	if req.Ratio == "" {
-		req.Ratio = spec.DefaultRatio
+		if !spec.OmitRatioWithFirstLastFrame || !req.HasFirstOrLastFrame {
+			req.Ratio = spec.DefaultRatio
+		}
 	} else {
 		lowerRatio := strings.ToLower(req.Ratio)
 		switch lowerRatio {
@@ -864,6 +907,9 @@ func ValidateAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, AsyncMode
 				return nil, spec, newAsyncMediaValidationError("invalid_ratio", "model %s does not support ratio %q", spec.ID, req.Ratio)
 			}
 			req.Ratio = lowerRatio
+		}
+		if spec.OmitRatioWithFirstLastFrame && req.HasFirstOrLastFrame {
+			req.Ratio = ""
 		}
 	}
 

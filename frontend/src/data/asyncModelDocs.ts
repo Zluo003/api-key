@@ -1,20 +1,27 @@
 /**
- * 用户侧 11 款异步多模态模型独立接口文档数据源与 Markdown 生成 / 下载引擎。
+ * 用户侧 13 份多模态模型独立接口文档数据源与 Markdown 生成 / 下载引擎。
  *
  * 覆盖模型（统一标准公开名）：
- * - 异步视频（9）：seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash,
- *                  seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime
+ * - 异步视频（10）：seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash,
+ *                   seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime,
+ *                   muse-video-2.0
  * - 异步音频（1）：seed-audio-1.5（关联全部 143 个官方音色）
  * - 异步图片（1）：seedream-5.5（含像素分档与原生图层拆解）
+ * - 同步图片（1）：gpt-image（OpenAI gpt-image-* 同步文生图 / 图生图编辑系列）
  */
 
 import { SEED_AUDIO_VOICES, SEED_AUDIO_VOICE_COUNT } from './seedAudioVoices'
 import { formatScaled } from '@/utils/pricing'
 
 export type AsyncDocLocale = 'zh' | 'en'
-export type AsyncMediaType = 'video' | 'audio' | 'image'
-export type AsyncPlatform = 'async_video' | 'async_audio' | 'async_image'
-export type AsyncBillingRule = 'output_only' | 'output_plus_input' | 'audio_ceil_sec' | 'image_tier'
+export type AsyncMediaType = 'video' | 'audio' | 'image' | 'sync_image'
+export type AsyncPlatform = 'async_video' | 'async_audio' | 'async_image' | 'openai'
+export type AsyncBillingRule =
+  | 'output_only'
+  | 'output_plus_input'
+  | 'audio_ceil_sec'
+  | 'image_tier'
+  | 'sync_openai_image'
 
 export interface LocalizedText {
   zh: string
@@ -50,6 +57,7 @@ export interface CodeScenarioSpec {
   notes?: LocalizedText[]
   buildCurl: (baseUrl: string) => string
   buildPython: (baseUrl: string) => string
+  buildTypeScript?: (baseUrl: string) => string
 }
 
 export interface StatusMachineRow {
@@ -68,12 +76,37 @@ export interface ExtraResponseExample {
   title: LocalizedText
   description?: LocalizedText
   json: string
+  lang?: 'json' | 'text'
 }
 
 export interface LayerFieldDocRow {
   field: string
   type: string
   description: LocalizedText
+}
+
+export interface GatewayNoticeItem {
+  title: LocalizedText
+  detail: LocalizedText
+}
+
+export interface OssMimeWhitelistRow {
+  mediaType: 'image' | 'video' | 'audio'
+  mimes: string
+  extensions: LocalizedText
+}
+
+export interface OssCorsRuleRow {
+  item: string
+  value: LocalizedText
+}
+
+export interface UnifiedTaskEnvelopeRow {
+  mediaType: LocalizedText
+  nativeEndpoint: string
+  envelope: LocalizedText
+  statusValues: string
+  usageNote: LocalizedText
 }
 
 export interface AsyncModelAssetLimits {
@@ -95,6 +128,9 @@ export interface AsyncModelDocSpec {
   displayName: string
   mediaType: AsyncMediaType
   platform: AsyncPlatform
+  isSync?: boolean
+  supportsIdempotency?: boolean
+  modelFamily?: string[]
   aliases?: string[]
   badge: LocalizedText
   summary: LocalizedText
@@ -107,6 +143,7 @@ export interface AsyncModelDocSpec {
   supportsAdaptiveRatio?: boolean
   adaptiveRatioRequiresVideo?: boolean
   supportsAutoRatio?: boolean
+  omitRatioWithFirstLastFrame?: boolean
   supportedModes: string[]
   allowedTaskTypes?: string[]
   forbidTaskType?: boolean
@@ -123,11 +160,15 @@ export interface AsyncModelDocSpec {
   requestParams: RequestParamSpec[]
   aliasNotes?: LocalizedText[]
   scenarios: CodeScenarioSpec[]
+  submitResponseTitle?: LocalizedText
+  queryResponseTitle?: LocalizedText
   submitResponseExample: string
   queryResponseExample: string
+  responseNotes?: LocalizedText[]
   extraResponseExamples?: ExtraResponseExample[]
   layerMetadataFields?: LayerFieldDocRow[]
   statusMachine: StatusMachineRow[]
+  gatewayNotices?: GatewayNoticeItem[]
   troubleshooting: TroubleshootingRow[]
   hasVoicesTable?: boolean
 }
@@ -165,6 +206,25 @@ export interface LiveAsyncPricing {
   image?: LiveAsyncImagePricing
 }
 
+export interface LiveSyncImageTierPrice {
+  label: string
+  price: number
+}
+
+export interface LiveSyncImageModelPrice {
+  modelName: string
+  billingMode: 'image' | 'per_request' | 'token' | string
+  effectiveRate: number
+  usesIndependentImageRate: boolean
+  perRequestPrice?: number
+  tiers?: LiveSyncImageTierPrice[]
+  inputPrice?: number
+  outputPrice?: number
+  imageInputPrice?: number
+  imageOutputPrice?: number
+  cacheReadPrice?: number
+}
+
 export interface LiveModelGroupPrice {
   groupId: number
   groupName: string
@@ -174,9 +234,12 @@ export interface LiveModelGroupPrice {
   rateMultiplier: number
   userRateMultiplier?: number
   effectiveRate: number
+  imageRateIndependent?: boolean
+  imageRateMultiplier?: number
   pricingConfigured: boolean
   mediaType: AsyncMediaType
   asyncPricing?: LiveAsyncPricing
+  syncImageModels?: LiveSyncImageModelPrice[]
   resolutions?: string[]
   durationRange?: string
 }
@@ -189,7 +252,9 @@ export interface GenerateModelDocMarkdownOptions {
 
 export const DEFAULT_DOC_BASE_URL = 'https://your-gateway-domain.example.com'
 export const VIDEO_RESOLUTION_ORDER = ['480p', '720p', '1080p', '4k'] as const
+export const OSS_MAX_FILE_SIZE_BYTES = 52428800
 const STANDARD_VIDEO_RATIOS = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
+const MUSE_VIDEO_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 
 export function pickText(text: LocalizedText, locale: AsyncDocLocale = 'zh'): string {
   return locale === 'en' ? text.en : text.zh
@@ -209,27 +274,278 @@ export function formatAsyncPrice(
   return formatScaled(basePrice * rate, 1, 2)
 }
 
+export function formatTokenMillionPrice(
+  basePricePerToken: number | null | undefined,
+  multiplier = 1
+): string {
+  if (typeof basePricePerToken !== 'number' || !Number.isFinite(basePricePerToken)) return '-'
+  const rate = typeof multiplier === 'number' && Number.isFinite(multiplier) && multiplier >= 0 ? multiplier : 1
+  return formatScaled(basePricePerToken * rate, 1_000_000, 2)
+}
+
 function escapeMdCell(value: string): string {
   return value.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>')
 }
 
-// ── Shared Reference Media Direct Upload Snippets (≤ 50 MB) ──
+// ── Shared OSS Reference Media Direct Upload Contract (≤ 50 MB / 52,428,800 bytes) ──
+
+export const OSS_PRESIGN_REQUEST_PARAMS: readonly RequestParamSpec[] = [
+  {
+    name: 'media_type',
+    type: 'string',
+    required: { zh: '必填', en: 'Required' },
+    description: {
+      zh: '素材类型，仅允许 "image" | "video" | "audio"（忽略大小写与首尾空白）',
+      en: 'Asset media type: "image" | "video" | "audio" (case-insensitive, trimmed).',
+    },
+  },
+  {
+    name: 'content_type',
+    type: 'string',
+    required: { zh: '必填', en: 'Required' },
+    description: {
+      zh: '文件 MIME 类型，经标准 MIME 解析并转小写后必须命中对应 media_type 的白名单（详见下表）',
+      en: 'Standard MIME type (lowercased); must match the allowlist for the specified media_type (see table below).',
+    },
+  },
+  {
+    name: 'file_size',
+    type: 'int64',
+    required: { zh: '必填', en: 'Required' },
+    description: {
+      zh: '文件精确字节数，须满足 1 <= file_size <= min(站点配置上限, 52428800)（50 MB 硬上限为 52428800 字节；仅支持 file_size，不兼容 size_bytes；超限返回 HTTP 400 ASYNC_MEDIA_UPLOAD_TOO_LARGE）',
+      en: 'Exact file size in bytes: 1 <= file_size <= min(configured_limit, 52428800) (50 MB hard cap = 52,428,800 bytes). Only file_size is accepted (size_bytes is NOT supported); oversized requests return HTTP 400 ASYNC_MEDIA_UPLOAD_TOO_LARGE.',
+    },
+  },
+  {
+    name: 'filename',
+    type: 'string',
+    required: { zh: '可选', en: 'Optional' },
+    defaultValue: '按 MIME 自动补后缀',
+    description: {
+      zh: '原始文件名；留空或无后缀时自动使用该 MIME 默认扩展名；若传入则禁止包含 ..、/、\\、\\x00（防路径穿越），且小写后缀必须匹配 content_type 允许集，否则返回 400',
+      en: 'Original filename (optional; defaults to MIME extension). Must not contain .., /, \\, or \\x00, and its extension must match the content_type allowlist (400 otherwise).',
+    },
+  },
+  {
+    name: 'upload_mode',
+    type: 'string',
+    required: { zh: '可选', en: 'Optional' },
+    defaultValue: 'put',
+    description: {
+      zh: '直传模式："put"（默认，返回签名 PUT 地址与 headers）或 "post"（表单直传，返回 form_fields，推荐用于规避浏览器 PUT header 限制）',
+      en: 'Direct upload mode: "put" (default, returns signed PUT upload_url + headers) or "post" (multipart form upload returning form_fields, ideal for browsers).',
+    },
+  },
+] as const
+
+export const OSS_MIME_WHITELIST: readonly OssMimeWhitelistRow[] = [
+  {
+    mediaType: 'image',
+    mimes: 'image/jpeg · image/png · image/webp · image/gif',
+    extensions: {
+      zh: '.jpg / .jpeg（默认 .jpg）、.png、.webp、.gif',
+      en: '.jpg / .jpeg (default .jpg), .png, .webp, .gif',
+    },
+  },
+  {
+    mediaType: 'video',
+    mimes: 'video/mp4 · video/quicktime · video/webm',
+    extensions: {
+      zh: '.mp4、.mov、.webm',
+      en: '.mp4, .mov, .webm',
+    },
+  },
+  {
+    mediaType: 'audio',
+    mimes: 'audio/mpeg · audio/mp3 · audio/wav · audio/x-wav · audio/ogg · audio/mp4 · audio/aac · audio/flac',
+    extensions: {
+      zh: '.mp3、.wav、.ogg、.m4a、.aac、.flac',
+      en: '.mp3, .wav, .ogg, .m4a, .aac, .flac',
+    },
+  },
+] as const
+
+export const OSS_BROWSER_NOTES: readonly LocalizedText[] = [
+  {
+    zh: '顶层 JSON 直出：POST /v1/media/upload-presign（兼容 POST /v1/uploads/presign，无不带 /v1 前缀路径）返回 HTTP 200 顶层对象，不包 {code, data}；不返回 expires_in，仅返回 RFC3339 UTC 时间字符串 expires_at（默认有效 600 秒，范围 60~1800 秒）。',
+    en: 'Top-level JSON response: POST /v1/media/upload-presign (alias POST /v1/uploads/presign; no root path without /v1) returns HTTP 200 directly without {code, data}. No expires_in field is returned—only RFC3339 UTC expires_at (default 600s, configurable 60-1800s).',
+  },
+  {
+    zh: '严禁携带平台 Authorization 头：向 upload_url 执行 PUT 或 POST 直传 OSS 时，绝不可附带网关的 Authorization: Bearer <api_key> 请求头，否则会与对象存储签名鉴权冲突并被拒签。',
+    en: 'NEVER send platform Authorization header to OSS: do not include Authorization: Bearer <api_key> when uploading via PUT or POST to upload_url, or object storage will reject the signature.',
+  },
+  {
+    zh: '浏览器 PUT 模式注意：Content-Length 属于浏览器 Forbidden Header，JS 无法手动设置，浏览器会按 file.size 自动发送；因此预签名请求中的 file_size 必须严格等于 file.size（精确到字节），且 fetch 仅设置 Content-Type: presign.headers["Content-Type"]，切勿附加未签名的额外自定义头。',
+    en: 'Browser PUT caveat: Content-Length is a browser-forbidden header sent automatically from file.size. Always pass exact file_size = file.size when presigning, and only set Content-Type from presign.headers["Content-Type"] in fetch (never add unsigned custom headers).',
+  },
+  {
+    zh: 'POST 表单直传（upload_mode: "post"）：响应字段名为 form_fields（不是 fields）；构造 multipart/form-data 时必须先原样写入全部 form_fields 键值对，最后再追加文件字段 file（file 必须是最后一个字段）。若需彻底避开浏览器 PUT header 差异，推荐浏览器端优先选用 post 模式。',
+    en: 'POST form upload (upload_mode: "post"): response key is form_fields (NOT fields). Append every key-value pair from form_fields to FormData first, and append the file field ("file") LAST. Recommended for browsers to avoid PUT header quirks.',
+  },
+  {
+    zh: '服务端脚本（cURL / Python / Go / Node）使用 PUT 模式时，请直接原样透传响应返回的 headers（包含 Content-Type 与 Content-Length）至 upload_url。',
+    en: 'Server-side scripts (cURL / Python / Go / Node) using PUT should forward presign.headers (Content-Type and Content-Length) verbatim to upload_url.',
+  },
+] as const
+
+export const OSS_CORS_RULES: readonly OssCorsRuleRow[] = [
+  {
+    item: 'Allowed Origins',
+    value: {
+      zh: '前端站点源域名（如 https://app.example.com，开发环境可按需放行 http://localhost:3000）',
+      en: 'Your frontend origin (e.g. https://app.example.com; add local dev origin if needed)',
+    },
+  },
+  {
+    item: 'Allowed Methods',
+    value: {
+      zh: 'PUT（PUT 模式必选）、POST（POST 模式必选）；按需勾选 GET / HEAD',
+      en: 'PUT (required for PUT mode), POST (required for POST mode); optionally GET / HEAD',
+    },
+  },
+  {
+    item: 'Allowed Headers',
+    value: {
+      zh: '建议 *（至少放行 Content-Type）',
+      en: 'Recommended * (at minimum allow Content-Type)',
+    },
+  },
+  {
+    item: 'Expose Headers',
+    value: {
+      zh: '建议 ETag、x-oss-request-id',
+      en: 'Recommended ETag, x-oss-request-id',
+    },
+  },
+] as const
 
 export const OSS_PRESIGN_RESPONSE_EXAMPLE = `{
-  "upload_id": "upl_01j9example0001",
+  "upload_id": "up_0123456789abcdef0123456789abcdef",
   "method": "PUT",
-  "upload_url": "https://upload.example.com/uploads/20261220/upl_01j9example0001.mp4?signature=...",
+  "upload_url": "https://upload.example.com/async-inputs/video/2026/12/20/u10/up_0123456789abcdef.mp4?signature=<signed-query>",
   "headers": {
-    "Content-Type": "video/mp4"
+    "Content-Type": "video/mp4",
+    "Content-Length": "1048576"
   },
-  "public_url": "https://cdn.example.com/uploads/20261220/upl_01j9example0001.mp4",
+  "public_url": "https://cdn.example.com/async-inputs/video/2026/12/20/u10/up_0123456789abcdef.mp4",
   "media_type": "video",
   "max_size_bytes": 52428800,
-  "expires_at": "2026-12-20T06:00:00Z"
+  "expires_at": "2026-12-20T11:18:27Z"
 }`
 
+export const OSS_PRESIGN_POST_RESPONSE_EXAMPLE = `{
+  "upload_id": "up_0123456789abcdef0123456789abcdef",
+  "method": "POST",
+  "upload_url": "https://upload.example.com",
+  "form_fields": {
+    "key": "async-inputs/audio/2026/12/20/u10/up_0123456789abcdef.wav",
+    "Content-Type": "audio/wav",
+    "policy": "<base64-policy-json>",
+    "x-oss-signature-version": "OSS4-HMAC-SHA256",
+    "x-oss-credential": "<credential-scope>",
+    "x-oss-date": "20261220T110827Z",
+    "x-oss-signature": "<64-hex-signature>",
+    "success_action_status": "200"
+  },
+  "public_url": "https://cdn.example.com/async-inputs/audio/2026/12/20/u10/up_0123456789abcdef.wav",
+  "media_type": "audio",
+  "max_size_bytes": 52428800,
+  "expires_at": "2026-12-20T11:18:27Z"
+}`
+
+export const UNIFIED_TASK_ENVELOPE_ROWS: readonly UnifiedTaskEnvelopeRow[] = [
+  {
+    mediaType: { zh: '异步视频（10 款模型）', en: 'Async Video (10 models)' },
+    nativeEndpoint: 'GET /v1/videos/{task_id}',
+    envelope: { zh: '顶层 JSON 对象直出（无 {code, data}）', en: 'Top-level JSON object (no {code, data})' },
+    statusValues: 'queued | in_progress | completed | failed',
+    usageNote: {
+      zh: '返回 usage（output_video_duration / billing_seconds / seconds / video_count / billing_rule / input_video_duration?）',
+      en: 'Includes usage (output_video_duration, billing_seconds, seconds, video_count, billing_rule, input_video_duration?)',
+    },
+  },
+  {
+    mediaType: { zh: '异步图片（seedream-5.5）', en: 'Async Image (seedream-5.5)' },
+    nativeEndpoint: 'GET /v1/images/tasks/{task_id}',
+    envelope: { zh: '顶层 JSON 对象直出（无 {code, data}）', en: 'Top-level JSON object (no {code, data})' },
+    statusValues: 'queued | in_progress | completed | failed',
+    usageNote: {
+      zh: '不返回 usage 对象；按像素档位 / 参考图 / 图层数在账单使用记录中结算',
+      en: 'Does NOT return a usage object; billing is settled by pixel tier / ref images / layers in usage logs',
+    },
+  },
+  {
+    mediaType: { zh: '异步音频（seed-audio-1.5）', en: 'Async Audio (seed-audio-1.5)' },
+    nativeEndpoint: 'GET /v1/audio/tasks/{task_id}',
+    envelope: {
+      zh: '保留 {"code": 200, "data": {...}} 包络（创建时间字段为 data.created）',
+      en: 'Keeps {"code": 200, "data": {...}} envelope (timestamp field is data.created)',
+    },
+    statusValues: 'pending | processing | completed | failed',
+    usageNote: {
+      zh: '返回 data.usage（output_audio_duration / billing_seconds / seconds / audio_count）',
+      en: 'Includes data.usage (output_audio_duration, billing_seconds, seconds, audio_count)',
+    },
+  },
+] as const
+
+export const VIDEO_TIMEOUT_POLLING_NOTICE: GatewayNoticeItem = {
+  title: {
+    zh: '异步视频任务不提前超时与长视频轮询建议',
+    en: 'No Premature Gateway Timeout & Long-Video Polling Guidance',
+  },
+  detail: {
+    zh: '网关不主动中断正在生成的视频任务（上游未报超时或失败前，网关将持续轮询同步，不会提前判定超时）；仅当上游明确返回失败或超时终态时，网关才同步标记为 failed 并 100% 全额退还预扣额度。高峰排队或生成 30~45 秒长视频时耗时可能拉长，建议下游客户端放宽业务侧轮询等待时间（例如 2 小时或持续轮询直至终态），并保持每 5~10 秒间隔轮询。',
+    en: 'The gateway never proactively aborts or prematurely times out in-flight video tasks while upstream has not reported failure or timeout—it keeps polling until a terminal status, and marks failed with a 100% automatic refund only when upstream returns a failed or timed-out terminal state. During peak queues or 30-45s long-video generation, extend client-side polling waits (e.g. 2 hours or poll continuously until terminal status) at 5-10s intervals.',
+  },
+}
+
+export const ASYNC_COMMON_BOUNDARIES: readonly GatewayNoticeItem[] = [
+  {
+    title: {
+      zh: '统一任务查询 GET /v1/tasks/{task_id} 响应包络差异',
+      en: 'GET /v1/tasks/{task_id} Reuses Per-Media Native Envelopes',
+    },
+    detail: {
+      zh: 'GET /v1/tasks/{task_id} 并非统一顶层结构，而是按任务实际类型复用各自原生响应：视频与异步图片返回顶层对象（queued/in_progress/completed/failed），异步音频仍保留 {"code":200,"data":{...}} 包络（pending/processing/completed/failed，时间戳为 data.created）。',
+      en: 'GET /v1/tasks/{task_id} returns each media type’s native format: top-level JSON for video/image (queued/in_progress/completed/failed) and {"code":200,"data":{...}} envelope for audio (pending/processing/completed/failed, timestamp data.created).',
+    },
+  },
+  {
+    title: {
+      zh: '幂等（Idempotency-Key）、回调（callback_url）与取消边界',
+      en: 'Idempotency-Key, callback_url & Non-Cancellable Policy',
+    },
+    detail: {
+      zh: '三类异步模型均支持 Idempotency-Key 请求头（按用户 + Key 幂等返回已有 task_id，绝不重复预扣或建单）；callback_url 仅校验/转发至上游，网关自身不主动发送 Webhook 回调，请保留轮询兜底；三类任务均不支持取消（无取消端点，Ark 兼容 DELETE /api/v3/contents/generations/tasks/{task_id} 固定返回 405 task_cancel_not_supported）。',
+      en: 'All 3 async families support Idempotency-Key (idempotent per user + key without double hold/submission). callback_url is forwarded to upstream only (the gateway never sends webhooks directly—keep polling). Tasks cannot be cancelled (no cancel route; Ark DELETE returns 405 task_cancel_not_supported).',
+    },
+  },
+  {
+    title: {
+      zh: '公共状态码与轮询/下载免余额校验',
+      en: 'Common Status Codes & Zero-Balance Polling/Download',
+    },
+    detail: {
+      zh: '常见错误码：402 余额不足（insufficient_balance）、400 未配置定价（pricing_not_configured）、403 非本人任务或无权限、404 任务不存在或 ?index 越界、409 产物未就绪查 /content（ASYNC_MEDIA_ARTIFACT_NOT_READY）。所有 GET 状态查询与 /content 下载均免余额校验，提交后余额归零仍可正常轮询与下载。',
+      en: 'Key errors: 402 insufficient_balance, 400 pricing_not_configured, 403 forbidden/not owner, 404 not found or invalid ?index, 409 ASYNC_MEDIA_ARTIFACT_NOT_READY when downloading before completion. All GET polling & /content endpoints bypass balance checks even if balance hits zero after submission.',
+    },
+  },
+  {
+    title: {
+      zh: '/content 下载路径与 302 跨源跳转注意',
+      en: '/content Download (?index=N) & 302 Redirect Rule',
+    },
+    detail: {
+      zh: '/content 端点均支持 ?index=N（默认 0，越界 404）。当站点配置为直链跳转或对象存储镜像交付时返回 302 Found（客户端跟随跨源 Location 跳转时严禁携带本站 Authorization 请求头）；代理交付时返回 200 OK 直接输出二进制流。',
+      en: '/content supports ?index=N (default 0, 404 if out of bounds). Returns 302 Found for direct/mirrored delivery (NEVER forward platform Authorization header across redirects) or 200 OK binary stream when proxied.',
+    },
+  },
+] as const
+
 function sampleFileForMediaType(mediaType: AsyncMediaType): {
-  presignMediaType: string
+  presignMediaType: 'image' | 'video' | 'audio'
   filename: string
   contentType: string
   sizeBytes: number
@@ -243,6 +559,7 @@ function sampleFileForMediaType(mediaType: AsyncMediaType): {
         sizeBytes: 8388608,
       }
     case 'image':
+    case 'sync_image':
       return {
         presignMediaType: 'image',
         filename: 'reference.png',
@@ -251,10 +568,10 @@ function sampleFileForMediaType(mediaType: AsyncMediaType): {
       }
     default:
       return {
-        presignMediaType: 'video',
-        filename: 'reference.mp4',
-        contentType: 'video/mp4',
-        sizeBytes: 12582912,
+        presignMediaType: 'image',
+        filename: 'character.png',
+        contentType: 'image/png',
+        sizeBytes: 2097152,
       }
   }
 }
@@ -262,27 +579,30 @@ function sampleFileForMediaType(mediaType: AsyncMediaType): {
 export function buildOssPresignCurl(baseUrl: string, mediaType: AsyncMediaType): string {
   const base = normalizeBaseUrl(baseUrl)
   const sample = sampleFileForMediaType(mediaType)
-  return `# Step 1: 申请单次安全直传地址（单文件硬上限 ≤ 50 MB，不经过应用服务器）
+  return `# Step 1: 申请单次 OSS 安全直传预签名（仅支持 file_size，硬上限 52428800 字节 / 50 MB）
+FILE_PATH="./${sample.filename}"
+FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
 PRESIGN_JSON=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{
-    "media_type": "${sample.presignMediaType}",
-    "filename": "${sample.filename}",
-    "content_type": "${sample.contentType}",
-    "file_size": ${sample.sizeBytes},
-    "upload_mode": "put"
-  }')
+  -d "{
+    \\"media_type\\": \\"${sample.presignMediaType}\\",
+    \\"filename\\": \\"${sample.filename}\\",
+    \\"content_type\\": \\"${sample.contentType}\\",
+    \\"file_size\\": \${FILE_SIZE},
+    \\"upload_mode\\": \\"put\\"
+  }")
 
 UPLOAD_URL=$(echo "$PRESIGN_JSON" | jq -r '.upload_url')
 PUBLIC_URL=$(echo "$PRESIGN_JSON" | jq -r '.public_url')
 
-# Step 2: 客户端直接将文件 PUT 至预签名直传地址（不要附加平台 Authorization 头）
+# Step 2: 直传至 OSS（仅传签名要求头，严禁附加平台 Authorization 头）
 curl --fail-with-body -X PUT "$UPLOAD_URL" \\
   -H "Content-Type: ${sample.contentType}" \\
-  --upload-file "./${sample.filename}"
+  -H "Content-Length: $FILE_SIZE" \\
+  --data-binary "@$FILE_PATH"
 
-# Step 3: 将返回的 PUBLIC_URL 传入异步任务请求参数
+# Step 3: 将返回的 PUBLIC_URL 自动填入异步生成任务参数
 echo "Public asset URL: $PUBLIC_URL"`
 }
 
@@ -296,9 +616,9 @@ BASE_URL = "${base}"
 API_KEY = os.environ["API_KEY"]
 FILE_PATH = "./${sample.filename}"
 FILE_SIZE = os.path.getsize(FILE_PATH)
-assert FILE_SIZE <= 50 * 1024 * 1024, "Single file must be <= 50 MB"
+assert 1 <= FILE_SIZE <= 52_428_800, "Single file must be <= 50 MB (52,428,800 bytes)"
 
-# 1) 申请单次安全直传地址（单文件 ≤ 50 MB，不经过应用服务器）
+# 1) 申请单次 OSS 安全直传地址（顶层 JSON 直出，无 {code, data}，无 expires_in）
 presign = requests.post(
     f"{BASE_URL}/v1/media/upload-presign",
     headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
@@ -314,11 +634,11 @@ presign = requests.post(
 presign.raise_for_status()
 info = presign.json()
 
-# 2) 客户端直接上传至对象存储（仅携带响应返回的 headers，严禁附加平台 API Key）
+# 2) 客户端直传 OSS（原样透传 info["headers"]，严禁附带平台 Authorization 头）
 with open(FILE_PATH, "rb") as fp:
     put_resp = requests.put(
         info["upload_url"],
-        headers=info.get("headers") or {"Content-Type": "${sample.contentType}"},
+        headers=info["headers"],
         data=fp,
         timeout=120,
     )
@@ -328,12 +648,552 @@ public_url = info["public_url"]
 print("Uploaded asset URL:", public_url)`
 }
 
+/**
+ * 一体化推荐接入流程代码生成器：自动直传本地参考素材至 OSS 拿 public_url → 提交生成任务 → 轮询状态 → 获取产物。
+ */
+export function buildIntegratedUploadCurl(doc: AsyncModelDocSpec, baseUrl: string): string {
+  const base = normalizeBaseUrl(baseUrl)
+  if (doc.mediaType === 'audio') {
+    return `# 一体化流程：1) 本地参考视频自动直传 OSS -> 2) 自动提交 omni-dubbing 音频任务 -> 3) 轮询获取成品音频
+FILE_PATH="./scene.mp4"
+FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
+[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
+
+# Step 1: 申请 OSS 直传预签名（仅支持 file_size，顶层 JSON 直出）
+PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d "{\\"media_type\\":\\"video\\",\\"filename\\":\\"scene.mp4\\",\\"content_type\\":\\"video/mp4\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
+
+UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
+PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
+
+# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
+curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
+  -H "Content-Type: video/mp4" \\
+  -H "Content-Length: $FILE_SIZE" \\
+  --data-binary "@$FILE_PATH"
+
+# Step 3: 自动将 PUBLIC_URL 带入任务参数提交生成（附带 Idempotency-Key）
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/audio/generations" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-audio-upload-001" \\
+  -d "{
+    \\"model\\": \\"seed-audio-1.5\\",
+    \\"scenario\\": \\"omni-dubbing\\",
+    \\"prompt\\": \\"请根据画面节奏配一段充满张力的悬疑旁白，并在转场处加入低沉的环境音效。\\",
+    \\"video_urls\\": [\\"\${PUBLIC_URL}\\"]
+  }")
+TASK_ID=$(echo "$SUBMIT" | jq -r '.data[0].task_id')
+echo "Submitted audio task: $TASK_ID"
+
+# Step 4: 轮询状态（音频使用 {code, data} 包络，状态为 pending/processing/completed/failed）
+while true; do
+  POLL=$(curl --fail-with-body -sS "${base}/v1/audio/tasks/$TASK_ID" \\
+    -H "Authorization: Bearer $API_KEY")
+  STATUS=$(echo "$POLL" | jq -r '.data.status')
+  echo "status=$STATUS"
+  if [ "$STATUS" = "completed" ]; then
+    echo "Audio URL: $(echo "$POLL" | jq -r '.data.result.audios[0].url')"
+    break
+  fi
+  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
+  sleep 4
+done`
+  }
+
+  if (doc.mediaType === 'image') {
+    return `# 一体化流程：1) 本地参考图自动直传 OSS -> 2) 自动提交 seedream-5.5 生图任务(HTTP 202) -> 3) 轮询并下载
+FILE_PATH="./reference.png"
+FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
+[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
+
+# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
+PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"reference.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
+
+UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
+PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
+
+# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
+curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
+  -H "Content-Type: image/png" \\
+  -H "Content-Length: $FILE_SIZE" \\
+  --data-binary "@$FILE_PATH"
+
+# Step 3: 自动带入 PUBLIC_URL 提交异步生图任务（返回 HTTP 202 Accepted，附带 Idempotency-Key）
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/images/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-seedream-upload-001" \\
+  -d "{
+    \\"model\\": \\"seedream-5.5\\",
+    \\"prompt\\": \\"保持参考图主体造型，将背景替换为清晨柔光大理石台面，商业产品摄影质感\\",
+    \\"resolution\\": \\"2K\\",
+    \\"reference_images\\": [\\"\${PUBLIC_URL}\\"]
+  }")
+TASK_ID=$(echo "$SUBMIT" | jq -r '.task_id')
+echo "Submitted image task: $TASK_ID"
+
+# Step 4: 轮询状态，完成后通过 GET /v1/images/{task_id}/content?index=0 获取成图
+while true; do
+  POLL=$(curl --fail-with-body -sS "${base}/v1/images/tasks/$TASK_ID" \\
+    -H "Authorization: Bearer $API_KEY")
+  STATUS=$(echo "$POLL" | jq -r '.status')
+  echo "status=$STATUS"
+  if [ "$STATUS" = "completed" ]; then
+    echo "Image URL: $(echo "$POLL" | jq -r '.images[0].url')"
+    # 注意：下载路径是 /v1/images/{task_id}/content（跨源 302 跳转切勿附带平台 Authorization 头）
+    curl --fail-with-body -sS -L "${base}/v1/images/$TASK_ID/content?index=0" \\
+      -H "Authorization: Bearer $API_KEY" -o "./output.png"
+    break
+  fi
+  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
+  sleep 2
+done`
+  }
+
+  // Video model integrated workflow
+  const res = doc.defaultResolution ?? '720p'
+  const taskTypeLine = doc.forbidTaskType ? '' : `\n    \\"task_type\\": \\"reference\\",`
+  return `# 一体化流程：1) 本地参考图自动直传 OSS -> 2) 自动提交 ${doc.id} 视频任务 -> 3) 轮询获取成片
+FILE_PATH="./character.png"
+FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
+[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
+
+# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
+PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"character.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
+
+UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
+PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
+
+# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
+curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
+  -H "Content-Type: image/png" \\
+  -H "Content-Length: $FILE_SIZE" \\
+  --data-binary "@$FILE_PATH"
+
+# Step 3: 自动将 PUBLIC_URL 带入任务参数提交生成（附带 Idempotency-Key）
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/videos" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-${doc.id}-upload-001" \\
+  -d "{
+    \\"model\\": \\"${doc.id}\\",${taskTypeLine}
+    \\"prompt\\": \\"保持@图1中的人物造型与服装，在夕阳海风中微笑转身，镜头缓慢推进\\",
+    \\"reference_images\\": [\\"\${PUBLIC_URL}\\"],
+    \\"resolution\\": \\"${res}\\",
+    \\"ratio\\": \\"16:9\\",
+    \\"duration\\": 5,
+    \\"generate_audio\\": true
+  }")
+TASK_ID=$(echo "$SUBMIT" | jq -r '.task_id')
+echo "Submitted video task: $TASK_ID"
+
+# Step 4: 轮询状态（queued / in_progress / completed / failed）直至终态；网关不提前判定超时，高峰或长视频场景建议客户端放宽等待窗口（如 2 小时或持续轮询直至终态）
+while true; do
+  POLL=$(curl --fail-with-body -sS "${base}/v1/videos/$TASK_ID" \\
+    -H "Authorization: Bearer $API_KEY")
+  STATUS=$(echo "$POLL" | jq -r '.status')
+  echo "status=$STATUS progress=$(echo "$POLL" | jq -r '.progress')%"
+  if [ "$STATUS" = "completed" ]; then
+    echo "Video URL: $(echo "$POLL" | jq -r '.video_url')"
+    break
+  fi
+  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
+  sleep 5
+done`
+}
+
+export function buildIntegratedUploadPython(doc: AsyncModelDocSpec, baseUrl: string): string {
+  const base = normalizeBaseUrl(baseUrl)
+  const uploadHelper = `import os
+import time
+import uuid
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+MAX_UPLOAD_BYTES = 52_428_800  # 50 MB 硬上限
+
+def upload_reference_to_oss(file_path: str, media_type: str, content_type: str, mode: str = "put") -> str:
+    """自动申请预签名并直传本地参考素材至 OSS，返回可直接传入任务的 public_url。"""
+    file_size = os.path.getsize(file_path)
+    if not (1 <= file_size <= MAX_UPLOAD_BYTES):
+        raise ValueError(f"file_size must be 1..{MAX_UPLOAD_BYTES} bytes, got {file_size}")
+
+    presign_resp = requests.post(
+        f"{BASE_URL}/v1/media/upload-presign",
+        headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+        json={
+            "media_type": media_type,
+            "filename": os.path.basename(file_path),
+            "content_type": content_type,
+            "file_size": file_size,  # 仅支持 file_size，不兼容 size_bytes
+            "upload_mode": mode,
+        },
+        timeout=30,
+    )
+    presign_resp.raise_for_status()
+    info = presign_resp.json()  # 顶层直出，无 {code, data}
+
+    # 直传 OSS 严禁附带平台 Authorization 头
+    with open(file_path, "rb") as fp:
+        if info["method"] == "POST":
+            # POST 模式：先写全部 form_fields，最后放 file 字段
+            up = requests.post(
+                info["upload_url"],
+                data=info["form_fields"],
+                files={"file": (os.path.basename(file_path), fp, content_type)},
+                timeout=120,
+            )
+        else:
+            # PUT 模式：原样透传响应返回的 headers（Content-Type + Content-Length）
+            up = requests.put(info["upload_url"], headers=info["headers"], data=fp, timeout=120)
+        up.raise_for_status()
+
+    return info["public_url"]`
+
+  if (doc.mediaType === 'audio') {
+    return `${uploadHelper}
+
+# 1) 客户端自动直传本地参考视频至 OSS，拿到 public_url
+video_public_url = upload_reference_to_oss("./scene.mp4", "video", "video/mp4")
+
+# 2) 自动将 public_url 带入任务参数提交生成（支持 Idempotency-Key）
+submit = requests.post(
+    f"{BASE_URL}/v1/audio/generations",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "seed-audio-1.5",
+        "scenario": "omni-dubbing",
+        "prompt": "请根据画面节奏配一段充满张力的悬疑旁白，并在转场处加入低沉的环境音效。",
+        "video_urls": [video_public_url],
+    },
+    timeout=60,
+)
+submit.raise_for_status()
+task_id = submit.json()["data"][0]["task_id"]
+
+# 3) 轮询音频任务状态（返回 {code, data} 包络；时间戳字段为 data.created）
+while True:
+    poll = requests.get(
+        f"{BASE_URL}/v1/audio/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    data = poll.json()["data"]
+    if data["status"] == "completed":
+        print("Audio URL:", data["result"]["audios"][0]["url"])
+        print("Usage:", data["usage"])
+        break
+    if data["status"] == "failed":
+        raise RuntimeError(data.get("error"))
+    time.sleep(4)`
+  }
+
+  if (doc.mediaType === 'image') {
+    return `${uploadHelper}
+
+# 1) 客户端自动直传本地参考图至 OSS，拿到 public_url
+ref_public_url = upload_reference_to_oss("./reference.png", "image", "image/png")
+
+# 2) 自动带入 reference_images 提交任务（HTTP 202 Accepted，支持 Idempotency-Key）
+submit = requests.post(
+    f"{BASE_URL}/v1/images/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "seedream-5.5",
+        "prompt": "保持参考图主体造型，将背景替换为清晨柔光大理石台面，商业产品摄影质感",
+        "resolution": "2K",
+        "reference_images": [ref_public_url],
+    },
+    timeout=60,
+)
+submit.raise_for_status()
+task_id = submit.json()["task_id"]
+
+# 3) 轮询任务状态（顶层对象，当前不返回 usage 字段）
+while True:
+    poll = requests.get(
+        f"{BASE_URL}/v1/images/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    result = poll.json()
+    if result["status"] == "completed":
+        print("Image URL:", result["images"][0]["url"], result["images"][0].get("size"))
+        # 或通过 GET /v1/images/{task_id}/content?index=0 下载（非 /v1/images/tasks/{task_id}/content）
+        break
+    if result["status"] == "failed":
+        raise RuntimeError(result.get("error"))
+    time.sleep(2)`
+  }
+
+  const res = doc.defaultResolution ?? '720p'
+  const taskTypeLine = doc.forbidTaskType ? '' : `\n        "task_type": "reference",`
+  return `${uploadHelper}
+
+# 1) 客户端自动直传本地参考图至 OSS，拿到 public_url
+ref_image_url = upload_reference_to_oss("./character.png", "image", "image/png")
+
+# 2) 自动将 public_url 带入任务参数提交生成（支持 Idempotency-Key）
+submit = requests.post(
+    f"{BASE_URL}/v1/videos",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "${doc.id}",${taskTypeLine}
+        "prompt": "保持@图1中的人物造型与服装，在夕阳海风中微笑转身，镜头缓慢推进",
+        "reference_images": [ref_image_url],
+        "resolution": "${res}",
+        "ratio": "16:9",
+        "duration": 5,
+        "generate_audio": True,
+    },
+    timeout=60,
+)
+submit.raise_for_status()
+task_id = submit.json()["task_id"]
+
+# 3) 轮询视频任务状态直至终态（网关不提前判定超时，高峰或长视频建议放宽客户端等待窗口如 2 小时或持续轮询直至终态）
+while True:
+    poll = requests.get(
+        f"{BASE_URL}/v1/videos/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    result = poll.json()
+    if result["status"] == "completed":
+        print("Video URL:", result["video_url"])
+        print("Usage:", result.get("usage"))
+        break
+    if result["status"] == "failed":
+        raise RuntimeError(result.get("error"))
+    time.sleep(5)`
+}
+
+export function buildIntegratedUploadTypeScript(doc: AsyncModelDocSpec, baseUrl: string): string {
+  const base = normalizeBaseUrl(baseUrl)
+  const helper = `const BASE_URL = '${base}'
+const MAX_UPLOAD_BYTES = 52_428_800 // 50 MB 硬上限
+
+interface PresignResponse {
+  upload_id: string
+  method: 'PUT' | 'POST'
+  upload_url: string
+  headers?: Record<string, string>
+  form_fields?: Record<string, string>
+  public_url: string
+  media_type: 'image' | 'video' | 'audio'
+  max_size_bytes: number
+  expires_at: string
+}
+
+/**
+ * 浏览器端安全直传参考素材至 OSS，自动返回可用于异步任务的 public_url。
+ * - PUT 模式：file_size 必须严格等于 file.size；浏览器禁止手设 Content-Length，仅传 Content-Type。
+ * - POST 模式：先写入全部 form_fields，最后 append('file', file)，推荐用于彻底规避浏览器 PUT header 差异。
+ * - 严禁向 upload_url 附带平台 Authorization 请求头。
+ */
+async function uploadReferenceFile(
+  apiKey: string,
+  file: File,
+  mediaType: 'image' | 'video' | 'audio',
+  uploadMode: 'put' | 'post' = 'post'
+): Promise<string> {
+  if (file.size < 1 || file.size > MAX_UPLOAD_BYTES) {
+    throw new Error(\`File size must be 1..\${MAX_UPLOAD_BYTES} bytes (<= 50 MB)\`)
+  }
+
+  const presignRes = await fetch(\`\${BASE_URL}/v1/media/upload-presign\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      media_type: mediaType,
+      filename: file.name,
+      content_type: file.type,
+      file_size: file.size, // 仅支持 file_size，不兼容 size_bytes
+      upload_mode: uploadMode,
+    }),
+  })
+  if (!presignRes.ok) throw new Error(await presignRes.text())
+  const presign: PresignResponse = await presignRes.json()
+
+  if (presign.method === 'POST' && presign.form_fields) {
+    const form = new FormData()
+    for (const [k, v] of Object.entries(presign.form_fields)) {
+      form.append(k, v)
+    }
+    form.append('file', file) // file 必须是最后一个字段
+    const up = await fetch(presign.upload_url, { method: 'POST', body: form })
+    if (!up.ok) throw new Error(\`OSS POST upload failed: \${up.status}\`)
+  } else {
+    // 浏览器不可手动设置 Content-Length（Forbidden Header），仅传 Content-Type
+    const contentType = presign.headers?.['Content-Type'] ?? file.type
+    const up = await fetch(presign.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body: file,
+    })
+    if (!up.ok) throw new Error(\`OSS PUT upload failed: \${up.status}\`)
+  }
+
+  return presign.public_url
+}`
+
+  if (doc.mediaType === 'audio') {
+    return `${helper}
+
+export async function generateAudioWithLocalVideo(apiKey: string, videoFile: File) {
+  // 1) 自动直传本地参考视频获取 public_url
+  const videoUrl = await uploadReferenceFile(apiKey, videoFile, 'video', 'post')
+
+  // 2) 自动提交异步音频配音任务（支持 Idempotency-Key）
+  const submitRes = await fetch(\`\${BASE_URL}/v1/audio/generations\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'seed-audio-1.5',
+      scenario: 'omni-dubbing',
+      prompt: '请根据画面节奏配一段充满张力的悬疑旁白，并在转场处加入低沉的环境音效。',
+      video_urls: [videoUrl],
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const submitJson = await submitRes.json()
+  const taskId: string = submitJson.data[0].task_id
+
+  // 3) 轮询音频任务状态（返回 {code, data} 包络）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/audio/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${apiKey}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const { data } = await pollRes.json()
+    if (data.status === 'completed') return data.result.audios[0].url as string
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Audio task failed')
+    await new Promise((r) => setTimeout(r, 4000))
+  }
+}`
+  }
+
+  if (doc.mediaType === 'image') {
+    return `${helper}
+
+export async function editSeedreamWithLocalImage(apiKey: string, imageFile: File) {
+  // 1) 自动直传本地参考图获取 public_url
+  const refUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
+
+  // 2) 自动提交异步图片任务（HTTP 202 Accepted，支持 Idempotency-Key）
+  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'seedream-5.5',
+      prompt: '保持参考图主体造型，将背景替换为清晨柔光大理石台面，商业产品摄影质感',
+      resolution: '2K',
+      reference_images: [refUrl],
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+
+  // 3) 轮询状态（顶层 JSON，不返回 usage；产物直链位于 images[0].url）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${apiKey}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const result = await pollRes.json()
+    if (result.status === 'completed') return result.images[0].url as string
+    if (result.status === 'failed') throw new Error(result.error?.message || 'Image task failed')
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}`
+  }
+
+  const res = doc.defaultResolution ?? '720p'
+  const taskTypeProp = doc.forbidTaskType ? '' : `\n      task_type: 'reference',`
+  return `${helper}
+
+export async function generateVideoWithLocalReference(apiKey: string, imageFile: File) {
+  // 1) 自动直传本地参考图获取 public_url
+  const refImageUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
+
+  // 2) 自动提交异步视频任务（支持 Idempotency-Key）
+  const submitRes = await fetch(\`\${BASE_URL}/v1/videos\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: '${doc.id}',${taskTypeProp}
+      prompt: '保持@图1中的人物造型与服装，在夕阳海风中微笑转身，镜头缓慢推进',
+      reference_images: [refImageUrl],
+      resolution: '${res}',
+      ratio: '16:9',
+      duration: 5,
+      generate_audio: true,
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+
+  // 3) 轮询视频任务状态直至终态（网关不提前判定超时，高峰或长视频建议放宽等待窗口如 2 小时或持续轮询直至终态）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/videos/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${apiKey}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const result = await pollRes.json()
+    if (result.status === 'completed') return result.video_url as string
+    if (result.status === 'failed') throw new Error(result.error?.message || 'Video task failed')
+    await new Promise((r) => setTimeout(r, 5000))
+  }
+}`
+}
+
 // ── Video Model Factory (Unified Downstream Video Protocol) ──
 
 interface VideoModelConfig {
   id: string
   displayName: string
   upstreamAlias: string
+  extraAliases?: string[]
   badge: LocalizedText
   summary: LocalizedText
   resolutions: string[]
@@ -342,10 +1202,14 @@ interface VideoModelConfig {
   minDurationWithVideo: number
   maxDuration: number
   defaultDuration: number
+  durationExtraZh?: string
+  durationExtraEn?: string
   allowAutoDuration: boolean
+  ratios?: string[]
   allowAdaptiveRatio: boolean
   adaptiveRatioRequiresVideo?: boolean
   allowAutoRatio: boolean
+  omitRatioWithFirstLastFrame?: boolean
   allowedTaskTypes?: string[]
   forbidTaskType?: boolean
   mapReferenceToAuto?: boolean
@@ -390,7 +1254,7 @@ submit_resp.raise_for_status()
 task_id = submit_resp.json()["task_id"]
 print("Submitted task:", task_id)
 
-# 2) 轮询任务状态（建议每 5~10 秒）
+# 2) 轮询任务状态（建议每 5~10 秒；网关不提前判定超时，高峰排队或长视频建议放宽等待时间如 2 小时或持续轮询直至终态）
 while True:
     poll_resp = requests.get(
         f"{BASE_URL}/v1/videos/{task_id}",
@@ -410,37 +1274,106 @@ while True:
     time.sleep(5)`
 }
 
+function buildVideoTypeScriptHelper(baseUrl: string, payloadExpr: string, idempotencyKey: string): string {
+  const base = normalizeBaseUrl(baseUrl)
+  return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runVideoTask() {
+  // 1) 提交视频生成任务（附带 Idempotency-Key 防重复建单）
+  const submitRes = await fetch(\`\${BASE_URL}/v1/videos\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': '${idempotencyKey}',
+    },
+    body: JSON.stringify(${payloadExpr}),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+  console.log('Submitted task:', taskId)
+
+  // 2) 轮询任务状态（每 5~10 秒；查询免余额校验；网关不提前判定超时，高峰或长视频建议放宽等待窗口如 2 小时或持续轮询直至终态）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/videos/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const result = await pollRes.json()
+    console.log(\`status=\${result.status} progress=\${result.progress ?? 0}%\`)
+    if (result.status === 'completed') {
+      console.log('Video URL:', result.video_url)
+      console.log('Usage:', result.usage)
+      return result
+    }
+    if (result.status === 'failed') {
+      throw new Error(result.error?.message || 'Video generation failed')
+    }
+    await new Promise((r) => setTimeout(r, 5000))
+  }
+}
+
+void runVideoTask()`
+}
+
 function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
   const supportedModes: string[] = ['t2v', 'first_frame', 'first_last_frame', 'reference']
   if (cfg.allowedTaskTypes?.includes('edit')) supportedModes.push('edit')
   if (cfg.allowedTaskTypes?.includes('extend')) supportedModes.push('extend')
   if (cfg.allowDraft) supportedModes.push('draft')
 
-  const ratioList = [...STANDARD_VIDEO_RATIOS]
+  const baseRatios = cfg.ratios ?? STANDARD_VIDEO_RATIOS
+  const ratioList = [...baseRatios]
   if (cfg.allowAdaptiveRatio) ratioList.push('adaptive')
   if (cfg.allowAutoRatio) ratioList.push('auto')
 
+  const durationExtraSuffixZh = cfg.durationExtraZh ? `（${cfg.durationExtraZh}）` : ''
+  const durationExtraSuffixEn = cfg.durationExtraEn ? ` (${cfg.durationExtraEn})` : ''
+
   const durationTextZh =
     cfg.minDurationWithVideo > cfg.minDuration
-      ? `${cfg.minDuration}～${cfg.maxDuration} 秒整数（携带参考视频时需 ${cfg.minDurationWithVideo}～${cfg.maxDuration} 秒），默认 ${cfg.defaultDuration} 秒${cfg.allowAutoDuration ? '；携带参考视频时支持 -1 自动匹配时长' : '；不支持 -1'}`
-      : `${cfg.minDuration}～${cfg.maxDuration} 秒整数，步长 1 秒，默认 ${cfg.defaultDuration} 秒${cfg.allowAutoDuration ? '；携带参考视频时支持 -1 自动匹配时长' : '；不支持 -1'}`
+      ? `${cfg.minDuration}～${cfg.maxDuration} 秒整数（携带参考视频时需 ${cfg.minDurationWithVideo}～${cfg.maxDuration} 秒），默认 ${cfg.defaultDuration} 秒${durationExtraSuffixZh}${cfg.allowAutoDuration ? '；携带参考视频时支持 -1 自动匹配时长' : '；不支持 -1'}`
+      : `${cfg.minDuration}～${cfg.maxDuration} 秒整数，步长 1 秒，默认 ${cfg.defaultDuration} 秒${durationExtraSuffixZh}${cfg.allowAutoDuration ? '；携带参考视频时支持 -1 自动匹配时长' : '；不支持 -1'}`
 
   const durationTextEn =
     cfg.minDurationWithVideo > cfg.minDuration
-      ? `${cfg.minDuration}-${cfg.maxDuration}s integer (${cfg.minDurationWithVideo}-${cfg.maxDuration}s with reference video), default ${cfg.defaultDuration}s${cfg.allowAutoDuration ? '; supports -1 to auto-match first reference video duration' : '; does not support -1'}`
-      : `${cfg.minDuration}-${cfg.maxDuration}s integer (1s step), default ${cfg.defaultDuration}s${cfg.allowAutoDuration ? '; supports -1 to auto-match first reference video duration' : '; does not support -1'}`
+      ? `${cfg.minDuration}-${cfg.maxDuration}s integer (${cfg.minDurationWithVideo}-${cfg.maxDuration}s with reference video), default ${cfg.defaultDuration}s${durationExtraSuffixEn}${cfg.allowAutoDuration ? '; supports -1 to auto-match first reference video duration' : '; does not support -1'}`
+      : `${cfg.minDuration}-${cfg.maxDuration}s integer (1s step), default ${cfg.defaultDuration}s${durationExtraSuffixEn}${cfg.allowAutoDuration ? '; supports -1 to auto-match first reference video duration' : '; does not support -1'}`
 
-  const ratioTextZh = cfg.allowAdaptiveRatio
-    ? cfg.adaptiveRatioRequiresVideo
-      ? `${STANDARD_VIDEO_RATIOS.join('、')}，以及 adaptive（仅携带参考视频时可用，不支持 auto）`
-      : `${STANDARD_VIDEO_RATIOS.join('、')}，以及 adaptive / auto（自动匹配参考素材画幅）`
-    : `${STANDARD_VIDEO_RATIOS.join('、')}（默认 ${cfg.defaultResolution ? '16:9' : '16:9'}；不支持 adaptive / auto）`
+  const ratioTextZh = (() => {
+    let base: string
+    if (cfg.allowAdaptiveRatio && cfg.allowAutoRatio) {
+      base = `${baseRatios.join('、')}，以及 adaptive / auto（自动匹配参考素材画幅）`
+    } else if (cfg.allowAdaptiveRatio) {
+      base = cfg.adaptiveRatioRequiresVideo
+        ? `${baseRatios.join('、')}，以及 adaptive（仅携带参考视频时可用，不支持 auto）`
+        : `${baseRatios.join('、')}，以及 adaptive（自适应参考素材画幅，不支持 auto）`
+    } else {
+      base = `${baseRatios.join('、')}（默认 16:9；不支持 adaptive / auto）`
+    }
+    if (cfg.omitRatioWithFirstLastFrame) {
+      base += '；传入首尾帧时不传 ratio（由首帧画面自动决定画幅）'
+    }
+    return base
+  })()
 
-  const ratioTextEn = cfg.allowAdaptiveRatio
-    ? cfg.adaptiveRatioRequiresVideo
-      ? `${STANDARD_VIDEO_RATIOS.join(', ')}, plus adaptive (only when reference_video is provided; auto not supported)`
-      : `${STANDARD_VIDEO_RATIOS.join(', ')}, plus adaptive / auto (auto-match input media aspect ratio)`
-    : `${STANDARD_VIDEO_RATIOS.join(', ')} (default 16:9; adaptive / auto not supported)`
+  const ratioTextEn = (() => {
+    let base: string
+    if (cfg.allowAdaptiveRatio && cfg.allowAutoRatio) {
+      base = `${baseRatios.join(', ')}, plus adaptive / auto (auto-match input media aspect ratio)`
+    } else if (cfg.allowAdaptiveRatio) {
+      base = cfg.adaptiveRatioRequiresVideo
+        ? `${baseRatios.join(', ')}, plus adaptive (only when reference_video is provided; auto not supported)`
+        : `${baseRatios.join(', ')}, plus adaptive (adaptive aspect ratio; auto not supported)`
+    } else {
+      base = `${baseRatios.join(', ')} (default 16:9; adaptive / auto not supported)`
+    }
+    if (cfg.omitRatioWithFirstLastFrame) {
+      base += '; omit ratio when passing first/last frames (aspect ratio follows the input frame)'
+    }
+    return base
+  })()
 
   const modeSummaryZhParts = ['文生视频', '首帧生视频', '首尾帧过渡', '多素材参考']
   if (cfg.allowedTaskTypes?.includes('edit')) modeSummaryZhParts.push('视频编辑（edit）')
@@ -511,8 +1444,8 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
             en: 'Reference video durations are probed before submission for pre-hold calculation; settled strictly on actual output upon completion.',
           },
           {
-            zh: '任务失败或审核拦截自动 100% 全额退还预扣额度；轮询查询与下载成片不产生额外费用。',
-            en: 'Failed tasks are 100% automatically refunded. Polling status and downloading outputs incur no extra charges.',
+            zh: '网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时）；仅当上游返回失败、超时终态或审核拦截时同步为 failed 并自动 100% 全额退还预扣额度；轮询查询与下载成片不产生额外费用。',
+            en: 'The gateway never proactively aborts or prematurely times out in-flight video tasks; only when upstream returns a failed, timed-out, or moderated terminal status does it mark failed and automatically 100% refund pre-held balance. Polling status and downloading outputs incur no extra charges.',
           },
         ]
       : [
@@ -533,8 +1466,8 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
               ]
             : []),
           {
-            zh: '任务失败或超时自动 100% 全额退还预扣额度；轮询与下载不扣费。',
-            en: 'Failed or timed-out tasks are 100% automatically refunded. Polling and downloads are free.',
+            zh: '网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时）；仅当上游返回失败、超时终态或审核拦截时同步为 failed 并自动 100% 全额退还预扣额度；轮询与下载不扣费。',
+            en: 'The gateway never proactively aborts or prematurely times out in-flight video tasks; only when upstream returns a failed, timed-out, or moderated terminal status does it mark failed and automatically 100% refund pre-held balance. Polling and downloads are free.',
           },
         ]
 
@@ -543,39 +1476,39 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
       method: 'POST',
       path: '/v1/media/upload-presign',
       compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: '参考素材安全直传（可选，≤50MB）', en: 'Reference Media Direct Upload Presign (Optional, <=50MB)' },
+      purpose: { zh: 'OSS 参考素材直传预签名（≤50MB）', en: 'OSS Reference Media Upload Presign (<=50MB)' },
       description: {
-        zh: '申请单次安全直传地址，将参考素材直接上传至对象存储获取公网 public_url，不经过应用服务器，单文件 ≤ 50 MB',
-        en: 'Requests a single-use presigned direct upload URL to upload reference media directly to object storage and obtain public_url (no app-server relay, <= 50 MB per file).',
+        zh: '申请单次 OSS 安全直传地址（PUT/POST），客户端直传本地参考素材获取公网 public_url 后自动填入任务参数；仅支持 file_size（上限 52,428,800 字节），顶层 JSON 直出',
+        en: 'Requests a single-use OSS presigned URL (PUT/POST) so clients upload local reference media directly and pass public_url into task submission. Accepts file_size only (<= 52,428,800 bytes), top-level JSON.',
       },
     },
     {
       method: 'POST',
       path: '/v1/videos',
-      compatPaths: ['/v1/video/generations', '/api/v3/contents/generations/tasks'],
-      purpose: { zh: '创建异步视频任务', en: 'Create Async Video Task' },
+      compatPaths: ['/v1/videos/generations', '/v1/video/generations', '/api/v3/contents/generations/tasks'],
+      purpose: { zh: '创建异步视频任务（HTTP 200）', en: 'Create Async Video Task (HTTP 200)' },
       description: {
-        zh: '统一视频提交入口，支持标准 content[] 与顶层便捷字段，返回统一 task_id；推荐附带 Idempotency-Key 防重复建单',
-        en: 'Unified video task creation endpoint accepting standard content[] or top-level convenience fields. Supports Idempotency-Key.',
+        zh: '统一视频提交入口，返回 HTTP 200 顶层对象与 task_id；支持标准 content[] 与顶层便捷字段；支持 Idempotency-Key 幂等防重复建单；不支持取消任务',
+        en: 'Unified video creation endpoint returning HTTP 200 top-level JSON with task_id. Accepts content[] or top-level fields, supports Idempotency-Key, and does not support task cancellation.',
       },
     },
     {
       method: 'GET',
       path: '/v1/videos/{task_id}',
       compatPaths: ['/v1/tasks/{task_id}', '/v1/video/generations/{task_id}', '/api/v3/contents/generations/tasks/{task_id}'],
-      purpose: { zh: '查询任务状态与产物', en: 'Query Task Status & Output' },
+      purpose: { zh: '查询任务状态与产物（免余额校验）', en: 'Query Task Status & Output (Zero-Balance OK)' },
       description: {
-        zh: '轮询统一状态机（queued / in_progress / completed / failed）、进度、video_url、artifacts 与 usage 计费明细',
-        en: 'Polls unified status machine (queued / in_progress / completed / failed), progress, video_url, artifacts, and usage breakdown.',
+        zh: '轮询状态机（queued / in_progress / completed / failed；Ark 兼容口映射为 queued / running / succeeded / failed）、进度、video_url、artifacts、metadata 与 usage 明细',
+        en: 'Polls status (queued / in_progress / completed / failed; Ark compat maps to queued / running / succeeded / failed), progress, video_url, artifacts, metadata, and usage.',
       },
     },
     {
       method: 'GET',
       path: '/v1/videos/{task_id}/content',
-      purpose: { zh: '下载成片视频', en: 'Download Video Content' },
+      purpose: { zh: '下载成片视频（支持 ?index=N）', en: 'Download Video Content (?index=N)' },
       description: {
-        zh: '鉴权后直接流式返回或 302 跳转至 MP4 成片（跳转至外部 CDN 时请勿附带平台 Authorization 头）',
-        en: 'Streams or 302-redirects to the final MP4 output (do not forward Authorization header to third-party CDN redirects).',
+        zh: '免余额校验；支持 ?index=N（默认 0，未就绪返 409）。直链/镜像交付返 302 Found（跨源跳转严禁带本站 Authorization 头），代理交付返 200 二进制流',
+        en: 'Zero-balance OK; supports ?index=N (default 0, 409 if not ready). Returns 302 Found (never forward Authorization across redirect) or 200 OK binary stream.',
       },
     },
   ]
@@ -630,8 +1563,8 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
       required: { zh: '可选', en: 'Optional' },
       aliases: ['firstFrame', 'lastFrame', 'first_frame_url', 'last_frame_url'],
       description: {
-        zh: '顶层首帧 / 尾帧公网图片 URL（各最多 1 张；传 last_frame 时必传 first_frame；不可与参考素材混传）',
-        en: 'Top-level first/last frame public image URLs (max 1 each; last_frame requires first_frame; cannot mix with reference assets).',
+        zh: `顶层首帧 / 尾帧公网图片 URL（各最多 1 张；传 last_frame 时必传 first_frame；不可与参考素材混传${cfg.omitRatioWithFirstLastFrame ? '；传入首尾帧时不传 ratio' : ''}）`,
+        en: `Top-level first/last frame public image URLs (max 1 each; last_frame requires first_frame; cannot mix with reference assets${cfg.omitRatioWithFirstLastFrame ? '; omit ratio when passing first/last frames' : ''}).`,
       },
     },
     {
@@ -740,8 +1673,8 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
     type: 'string',
     required: { zh: '可选', en: 'Optional' },
     description: {
-      zh: '任务到达终态（completed / failed）后接收推送通知的公网 HTTP/HTTPS Webhook 地址',
-      en: 'Public HTTP/HTTPS webhook URL notified upon terminal status (completed / failed).',
+      zh: '公网 HTTP/HTTPS 回调地址；网关校验协议合法后原样转发至上游（网关自身不主动发送 Webhook 回调，仍建议保留轮询兜底）',
+      en: 'Public HTTP/HTTPS webhook URL validated and forwarded to upstream only (the gateway does not emit webhooks itself; keep polling as fallback).',
     },
   })
 
@@ -787,6 +1720,19 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
 }`,
           `demo-${cfg.id}-t2v-001`
         ),
+      buildTypeScript: (baseUrl) =>
+        buildVideoTypeScriptHelper(
+          baseUrl,
+          `{
+      model: '${cfg.id}',
+      prompt: '清晨的雪山日出，金色阳光洒在云海上，镜头缓慢向前推进，电影级光影质感',
+      resolution: '${t2vRes}',
+      ratio: '16:9',
+      duration: ${t2vDur},
+      generate_audio: true,
+    }`,
+          `demo-${cfg.id}-t2v-001`
+        ),
     },
     {
       id: 'first-last-frame',
@@ -802,9 +1748,17 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
               en: 'First/last frame mode has no reference video, so ratio: "adaptive" is not allowed; specify a standard ratio.',
             },
           ]
-        : undefined,
+        : cfg.omitRatioWithFirstLastFrame
+          ? [
+              {
+                zh: '本模型传入首帧 / 首尾帧时不传 ratio（由首帧画面自动决定画幅，若传入网关会自动忽略）；首尾帧不可与参考图片/视频/音频混传。',
+                en: 'Omit ratio when passing first/last frames on this model (output ratio follows the input frame; auto-stripped by gateway if sent). First/last frames cannot be mixed with reference assets.',
+              },
+            ]
+          : undefined,
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
+        const ratioLine = cfg.omitRatioWithFirstLastFrame ? '' : `\n    "ratio": "16:9",`
         return `curl --fail-with-body -X POST "${base}/v1/videos" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
@@ -827,27 +1781,43 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
         "image_url": { "url": "https://your-cdn.example.com/last-frame.png" }
       }
     ],
-    "resolution": "${cfg.defaultResolution}",
-    "ratio": "16:9",
+    "resolution": "${cfg.defaultResolution}",${ratioLine}
     "duration": ${cfg.defaultDuration},
     "generate_audio": true
   }'`
       },
-      buildPython: (baseUrl) =>
-        buildVideoPythonHelper(
+      buildPython: (baseUrl) => {
+        const ratioLine = cfg.omitRatioWithFirstLastFrame ? '' : `\n    "ratio": "16:9",`
+        return buildVideoPythonHelper(
           baseUrl,
           `{
     "model": "${cfg.id}",
     "prompt": "人物从暖光客厅缓缓推门步入阳光明媚的花园，镜头平稳跟随，光影自然过渡",
     "first_frame": "https://your-cdn.example.com/first-frame.png",
     "last_frame": "https://your-cdn.example.com/last-frame.png",
-    "resolution": "${cfg.defaultResolution}",
-    "ratio": "16:9",
+    "resolution": "${cfg.defaultResolution}",${ratioLine}
     "duration": ${cfg.defaultDuration},
     "generate_audio": True,
 }`,
           `demo-${cfg.id}-flf-001`
-        ),
+        )
+      },
+      buildTypeScript: (baseUrl) => {
+        const ratioLine = cfg.omitRatioWithFirstLastFrame ? '' : `\n      ratio: '16:9',`
+        return buildVideoTypeScriptHelper(
+          baseUrl,
+          `{
+      model: '${cfg.id}',
+      prompt: '人物从暖光客厅缓缓推门步入阳光明媚的花园，镜头平稳跟随，光影自然过渡',
+      first_frame: 'https://your-cdn.example.com/first-frame.png',
+      last_frame: 'https://your-cdn.example.com/last-frame.png',
+      resolution: '${cfg.defaultResolution}',${ratioLine}
+      duration: ${cfg.defaultDuration},
+      generate_audio: true,
+    }`,
+          `demo-${cfg.id}-flf-001`
+        )
+      },
     },
     {
       id: 'reference',
@@ -935,6 +1905,24 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
           `demo-${cfg.id}-ref-001`
         )
       },
+      buildTypeScript: (baseUrl) => {
+        const taskTypeTs = cfg.forbidTaskType ? '' : `\n      task_type: 'reference',`
+        return buildVideoTypeScriptHelper(
+          baseUrl,
+          `{
+      model: '${cfg.id}',${taskTypeTs}
+      prompt: '保持@图1中的角色造型与服装，参考@视频1的运镜节奏，配合@音频1的音乐氛围在霓虹街头微笑转身',
+      reference_images: ['https://your-cdn.example.com/character.png'],
+      reference_videos: ['https://your-cdn.example.com/camera-motion.mp4'],
+      reference_audios: ['https://your-cdn.example.com/bgm.mp3'],
+      resolution: '${cfg.defaultResolution}',
+      ratio: '${refRatio}',
+      duration: ${refDur},
+      generate_audio: true,
+    }`,
+          `demo-${cfg.id}-ref-001`
+        )
+      },
     },
   ]
 
@@ -993,6 +1981,22 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
 }`,
           `demo-${cfg.id}-edit-001`
         ),
+      buildTypeScript: (baseUrl) =>
+        buildVideoTypeScriptHelper(
+          baseUrl,
+          `{
+      model: '${cfg.id}',
+      task_type: 'edit',
+      prompt: '保持@视频1的主体动作与镜头运动，将人物外套替换为@图1中的酒红色风衣，背景改为雨夜赛博霓虹街头',
+      reference_videos: ['https://your-cdn.example.com/source-clip.mp4'],
+      reference_images: ['https://your-cdn.example.com/red-coat.png'],
+      resolution: '${cfg.defaultResolution}',
+      ratio: '${refRatio}',
+      duration: ${cfg.defaultDuration},
+      generate_audio: true,
+    }`,
+          `demo-${cfg.id}-edit-001`
+        ),
     })
   }
 
@@ -1043,6 +2047,21 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
     "duration": 5,
     "generate_audio": True,
 }`,
+          `demo-${cfg.id}-extend-001`
+        ),
+      buildTypeScript: (baseUrl) =>
+        buildVideoTypeScriptHelper(
+          baseUrl,
+          `{
+      model: '${cfg.id}',
+      task_type: 'extend',
+      prompt: '自然延续@视频1的结尾动作与光线氛围，人物推开玻璃门步入露台，镜头缓缓拉远俯瞰城市夜景',
+      reference_videos: ['https://your-cdn.example.com/source-clip.mp4'],
+      resolution: '${cfg.defaultResolution}',
+      ratio: '16:9',
+      duration: 5,
+      generate_audio: true,
+    }`,
           `demo-${cfg.id}-extend-001`
         ),
     })
@@ -1139,8 +2158,8 @@ print("Final 1080p video:", final_result["video_url"])`
   }
 
   const submitResponseExample = `{
-  "id": "task_vid_01j9example001",
-  "task_id": "task_vid_01j9example001",
+  "id": "task_0123456789abcdef01234567",
+  "task_id": "task_0123456789abcdef01234567",
   "object": "video",
   "model": "${cfg.id}",
   "status": "queued",
@@ -1151,8 +2170,8 @@ print("Final 1080p video:", final_result["video_url"])`
   const queryResponseExample =
     cfg.billingRule === 'output_plus_input'
       ? `{
-  "id": "task_vid_01j9example001",
-  "task_id": "task_vid_01j9example001",
+  "id": "task_0123456789abcdef01234567",
+  "task_id": "task_0123456789abcdef01234567",
   "object": "video",
   "model": "${cfg.id}",
   "status": "completed",
@@ -1163,11 +2182,14 @@ print("Final 1080p video:", final_result["video_url"])`
   "seconds": 5,
   "created_at": 1796671800,
   "completed_at": 1796671995,
-  "video_url": "https://cdn.example.com/video-jobs/task_vid_01j9example001/video.mp4",
+  "video_url": "https://cdn.example.com/video-jobs/task_0123456789abcdef01234567/video.mp4",
+  "metadata": {
+    "url": "https://cdn.example.com/video-jobs/task_0123456789abcdef01234567/video.mp4"
+  },
   "artifacts": [
     {
       "kind": "video",
-      "url": "https://cdn.example.com/video-jobs/task_vid_01j9example001/video.mp4",
+      "url": "https://cdn.example.com/video-jobs/task_0123456789abcdef01234567/video.mp4",
       "duration": 5
     }
   ],
@@ -1175,15 +2197,15 @@ print("Final 1080p video:", final_result["video_url"])`
     "output_video_duration": 5,
     "input_video_duration": 5,
     "billing_seconds": 10,
-    "billing_rule": "output_plus_input",
     "seconds": 10,
-    "video_count": 1
+    "video_count": 1,
+    "billing_rule": "output_plus_input"
   },
   "error": null
 }`
       : `{
-  "id": "task_vid_01j9example001",
-  "task_id": "task_vid_01j9example001",
+  "id": "task_0123456789abcdef01234567",
+  "task_id": "task_0123456789abcdef01234567",
   "object": "video",
   "model": "${cfg.id}",
   "status": "completed",
@@ -1194,20 +2216,23 @@ print("Final 1080p video:", final_result["video_url"])`
   "seconds": 5,
   "created_at": 1796671800,
   "completed_at": 1796671940,
-  "video_url": "https://cdn.example.com/video-jobs/task_vid_01j9example001/video.mp4",
+  "video_url": "https://cdn.example.com/video-jobs/task_0123456789abcdef01234567/video.mp4",
+  "metadata": {
+    "url": "https://cdn.example.com/video-jobs/task_0123456789abcdef01234567/video.mp4"
+  },
   "artifacts": [
     {
       "kind": "video",
-      "url": "https://cdn.example.com/video-jobs/task_vid_01j9example001/video.mp4",
+      "url": "https://cdn.example.com/video-jobs/task_0123456789abcdef01234567/video.mp4",
       "duration": 5
     }
   ],
   "usage": {
     "output_video_duration": 5,
     "billing_seconds": 5,
-    "billing_rule": "output_only",
     "seconds": 5,
-    "video_count": 1
+    "video_count": 1,
+    "billing_rule": "output_only"
   },
   "error": null
 }`
@@ -1216,12 +2241,21 @@ print("Final 1080p video:", final_result["video_url"])`
     {
       status: 'queued',
       meaning: { zh: '任务已入队等待调度', en: 'Queued and waiting for scheduling' },
-      action: { zh: '继续轮询（建议每 5~10 秒）', en: 'Keep polling every 5-10 seconds' },
+      action: {
+        zh: '继续轮询（建议每 5~10 秒；高峰排队或长视频场景建议将客户端轮询等待放宽至 2 小时或持续轮询直至终态）',
+        en: 'Keep polling every 5-10 seconds (for peak queues or long videos, allow a 2-hour client polling window or poll continuously until terminal status)',
+      },
     },
     {
       status: 'in_progress',
-      meaning: { zh: '视频生成中或正在完成结果处理与结算（95% 表示待终态结算）', en: 'Generating or finalizing output & settlement (95% means settling)' },
-      action: { zh: '继续轮询直至终态', en: 'Continue polling until terminal status' },
+      meaning: {
+        zh: '视频生成中或正在完成结果处理与结算（95% 表示待终态结算；上游未报超时/失败前网关将持续轮询同步，不会提前判定超时）',
+        en: 'Generating or finalizing output & settlement (95% means settling; gateway keeps polling without premature timeout while upstream has not reported failure or timeout)',
+      },
+      action: {
+        zh: '继续轮询直至终态（切勿在业务侧设置过短超时提前放弃；轮询查询免余额校验）',
+        en: 'Continue polling until terminal status (avoid short client timeouts; GET polling bypasses balance checks)',
+      },
     },
     {
       status: 'completed',
@@ -1230,7 +2264,10 @@ print("Final 1080p video:", final_result["video_url"])`
     },
     {
       status: 'failed',
-      meaning: { zh: '任务失败，预扣额度已自动 100% 全额退还', en: 'Task failed; pre-held balance automatically 100% refunded' },
+      meaning: {
+        zh: '上游返回失败或超时终态，网关同步为 failed 且预扣额度已自动 100% 全额退还',
+        en: 'Upstream returned a failed or timed-out terminal status; gateway syncs failed and automatically 100% refunds pre-held balance',
+      },
       action: { zh: '查看 error.code 与 error.message 修正后重试', en: 'Inspect error.code / error.message and retry' },
     },
   ]
@@ -1259,14 +2296,25 @@ print("Final 1080p video:", final_result["video_url"])`
       },
     },
     {
-      condition: { zh: 'HTTP 402 余额不足', en: 'HTTP 402 Insufficient Balance' },
+      condition: { zh: 'HTTP 400 pricing_not_configured / HTTP 402 余额不足', en: 'HTTP 400 pricing_not_configured / HTTP 402 Insufficient Balance' },
       cause: {
-        zh: '账户可用余额低于本次预扣金额（请求时长 × 对应档位单价 × 分组倍率）',
-        en: 'Account balance is lower than the required pre-hold amount.',
+        zh: '所属分组未配置该模型/分辨率单价（400 pricing_not_configured），或账户可用余额低于预扣金额（402 insufficient_balance）',
+        en: 'Group pricing not configured for this model/tier (400 pricing_not_configured), or balance below pre-hold amount (402 insufficient_balance).',
       },
       solution: {
-        zh: '充值余额，或降低 resolution / 缩短 duration 后重新提交',
-        en: 'Top up balance, or reduce resolution / duration and retry.',
+        zh: '400 未配置定价请联系管理员；402 请充值余额或降低 resolution / 缩短 duration 后重试（已提交任务的 GET 查询与 /content 下载免余额校验）',
+        en: 'Contact admin for 400 pricing_not_configured; top up or reduce resolution/duration for 402 (GET polling & /content stay accessible even at zero balance).',
+      },
+    },
+    {
+      condition: { zh: 'HTTP 405 task_cancel_not_supported / HTTP 409 产物未就绪', en: 'HTTP 405 task_cancel_not_supported / HTTP 409 Artifact Not Ready' },
+      cause: {
+        zh: '异步视频不支持取消任务（/v1/videos/* 无取消路由，Ark 兼容 DELETE 返回 405 task_cancel_not_supported）；任务未到 completed 即调用 /content 返回 409 ASYNC_MEDIA_ARTIFACT_NOT_READY',
+        en: 'Async video tasks cannot be cancelled (no /v1/videos cancel route; Ark DELETE returns 405 task_cancel_not_supported). Calling /content before completed returns 409 ASYNC_MEDIA_ARTIFACT_NOT_READY.',
+      },
+      solution: {
+        zh: '请等待任务到达 completed 后再调用 /v1/videos/{task_id}/content，跨源 302 跳转切勿携带平台 Authorization 头',
+        en: 'Wait for status=completed before requesting /v1/videos/{task_id}/content; never forward Authorization across 302 redirects.',
       },
     },
     {
@@ -1276,10 +2324,29 @@ print("Final 1080p video:", final_result["video_url"])`
         en: 'Reference URL is unreachable publicly, unsupported format, or blocked by safety moderation.',
       },
       solution: {
-        zh: '推荐先调用 POST /v1/media/upload-presign（≤50MB）直传至对象存储获取稳定公网 public_url 后重试；失败订单已自动全额退款',
-        en: 'Use POST /v1/media/upload-presign (<=50MB) to get a reliable public_url and retry; failed tasks are auto-refunded.',
+        zh: '推荐在提交流程中自动集成 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取稳定 public_url 后提交；失败订单已自动全额退款',
+        en: 'Integrate POST /v1/media/upload-presign (<=50MB) into task submission to upload to OSS and obtain a reliable public_url; failed tasks are auto-refunded.',
       },
     },
+    {
+      condition: {
+        zh: '长视频 / 高峰排队耗时较长，或收到上游超时终态 failed',
+        en: 'Long-running queue / long video or upstream timeout failed',
+      },
+      cause: {
+        zh: '高峰排队或生成长视频（如 30~45 秒、多参考素材）本身生成耗时较长；网关不主动中断正在生成的视频任务，不会提前判定超时，仅当上游返回失败/超时终态时才同步为 failed',
+        en: 'Peak-hour queues or long videos (e.g. 30-45s or heavy multi-modal references) naturally take longer; the gateway never proactively aborts or prematurely times out in-flight video tasks and transitions to failed only when upstream returns a failed or timed-out terminal status.',
+      },
+      solution: {
+        zh: '建议下游客户端放宽业务侧轮询等待时间（例如 2 小时或持续轮询直至终态），按 5~10 秒间隔持续查询 GET /v1/videos/{task_id}；若最终收到上游返回的失败/超时终态，预扣额度已自动 100% 全额退还，可直接重新提交',
+        en: 'Extend client-side polling waits (e.g. 2 hours or poll continuously until terminal status) at 5-10s intervals via GET /v1/videos/{task_id}. If upstream eventually returns a failed/timed-out terminal status, pre-held balance is 100% automatically refunded and you may safely resubmit.',
+      },
+    },
+  ]
+
+  const docAliases = [
+    ...(cfg.upstreamAlias !== cfg.id ? [cfg.upstreamAlias] : []),
+    ...(cfg.extraAliases ?? []),
   ]
 
   return {
@@ -1287,12 +2354,13 @@ print("Final 1080p video:", final_result["video_url"])`
     displayName: cfg.displayName,
     mediaType: 'video',
     platform: 'async_video',
-    aliases: cfg.upstreamAlias !== cfg.id ? [cfg.upstreamAlias] : undefined,
+    supportsIdempotency: true,
+    aliases: docAliases.length > 0 ? docAliases : undefined,
     badge: cfg.badge,
     summary: cfg.summary,
     protocolNote: {
-      zh: '全部 9 款异步视频模型对外遵循 100% 统一视频接口协议（POST /v1/videos · GET /v1/videos/{task_id} · GET /v1/videos/{task_id}/content · POST /v1/media/upload-presign），只需切换 model 字段即可无缝迁移。',
-      en: 'All 9 async video models share the 100% unified downstream video protocol (POST /v1/videos, GET /v1/videos/{task_id}, GET /v1/videos/{task_id}/content, POST /v1/media/upload-presign). Switch models simply by changing the model field.',
+      zh: '全部 10 款异步视频模型遵循 100% 统一协议（POST /v1/videos 返回 HTTP 200 · GET /v1/videos/{task_id} · GET /v1/videos/{task_id}/content · POST /v1/media/upload-presign），网关自动适配不同模型底层差异，下游切换 model 字段即可无缝调用；网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时），仅当上游返回失败/超时终态时同步为 failed 并 100% 全额退还预扣额度；支持 Idempotency-Key 与 callback_url（转发上游不主动回调），不支持取消任务。',
+      en: 'All 10 async video models share one 100% unified protocol (POST /v1/videos HTTP 200, GET /v1/videos/{task_id}, GET /v1/videos/{task_id}/content, POST /v1/media/upload-presign); the gateway adapts model-specific differences automatically so callers can switch the model field seamlessly. The gateway never proactively aborts or prematurely times out in-flight video tasks while upstream has not reported failure or timeout—it keeps polling until a terminal status and marks failed with a 100% automatic refund only on upstream failure/timeout. Supports Idempotency-Key and upstream-forwarded callback_url; task cancellation is not supported.',
     },
     resolutions: cfg.resolutions,
     defaultResolution: cfg.defaultResolution,
@@ -1302,6 +2370,7 @@ print("Final 1080p video:", final_result["video_url"])`
     supportsAdaptiveRatio: cfg.allowAdaptiveRatio,
     adaptiveRatioRequiresVideo: cfg.adaptiveRatioRequiresVideo,
     supportsAutoRatio: cfg.allowAutoRatio,
+    omitRatioWithFirstLastFrame: cfg.omitRatioWithFirstLastFrame,
     supportedModes,
     allowedTaskTypes: cfg.allowedTaskTypes,
     forbidTaskType: cfg.forbidTaskType,
@@ -1356,12 +2425,19 @@ print("Final 1080p video:", final_result["video_url"])`
         label: { zh: '计费时长规则', en: 'Duration Billing Rule' },
         value: billingTitle,
       },
+      {
+        label: { zh: '任务超时与轮询策略', en: 'Task Timeout & Polling Policy' },
+        value: {
+          zh: '网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时）；仅当上游返回失败/超时终态时同步为 failed 并 100% 全额退还预扣额度；高峰排队或长视频场景建议下游放宽轮询等待时间（例如 2 小时或持续轮询直至终态）',
+          en: 'Gateway never proactively aborts or prematurely times out in-flight video tasks (keeps polling until upstream reports a terminal status); marks failed with a 100% automatic refund only on upstream failure/timeout. For peak queues or long videos, extend client polling waits (e.g. 2 hours or poll continuously until terminal status).',
+        },
+      },
     ],
     requestParams,
     aliasNotes: [
       {
-        zh: '支持标准 content[] 与统一顶层字段（prompt / first_frame / last_frame / reference_images / reference_videos / reference_audios / task_type）二选一，网关会自动规范化转译。',
-        en: 'Use either standard content[] or unified top-level fields (prompt, first_frame, last_frame, reference_images/videos/audios, task_type); the gateway normalizes them cleanly.',
+        zh: '统一协议：网关自动适配不同视频模型的底层协议差异，下游切换 model 字段即可无缝调用；支持标准 content[] 与统一顶层字段（prompt / first_frame / last_frame / reference_images / reference_videos / reference_audios / task_type）二选一，网关会自动规范化转译。',
+        en: 'Unified protocol: the gateway automatically adapts underlying differences across video models so switching the model field works seamlessly. Use either standard content[] or unified top-level fields (prompt, first_frame, last_frame, reference_images/videos/audios, task_type).',
       },
       {
         zh: '切勿在 content[] 与顶层别名中重复传入同一份素材 URL，以免导致重复计数或超限。',
@@ -1371,12 +2447,23 @@ print("Final 1080p video:", final_result["video_url"])`
     scenarios,
     submitResponseExample,
     queryResponseExample,
+    responseNotes: [
+      {
+        zh: '提交 POST /v1/videos 返回 HTTP 200 OK 顶层对象；兼容入口 GET /api/v3/contents/generations/tasks/{task_id} 的状态枚举会映射为 queued | running | succeeded | failed。',
+        en: 'POST /v1/videos returns HTTP 200 OK top-level JSON; Ark compatibility endpoint GET /api/v3/contents/generations/tasks/{task_id} maps status to queued | running | succeeded | failed.',
+      },
+      {
+        zh: 'usage 精确包含 output_video_duration、billing_seconds、seconds、video_count、billing_rule（"output_only" | "output_plus_input"），携带参考视频且适用时额外返回 input_video_duration；未完成时 video_count 为 0。',
+        en: 'usage includes output_video_duration, billing_seconds, seconds, video_count, billing_rule ("output_only" | "output_plus_input"), plus optional input_video_duration; video_count is 0 until completed.',
+      },
+    ],
     statusMachine,
+    gatewayNotices: [VIDEO_TIMEOUT_POLLING_NOTICE, ...ASYNC_COMMON_BOUNDARIES],
     troubleshooting,
   }
 }
 
-// ── 9 Video Models ──
+// ── 10 Video Models ──
 
 const VIDEO_MODEL_DOCS: AsyncModelDocSpec[] = [
   buildVideoModelDoc({
@@ -1621,6 +2708,36 @@ const VIDEO_MODEL_DOCS: AsyncModelDocSpec[] = [
     billingRule: 'output_plus_input',
     isHappyWan: true,
   }),
+  buildVideoModelDoc({
+    id: 'muse-video-2.0',
+    displayName: 'Muse Video 2.0',
+    upstreamAlias: 'muse-video-2.0',
+    extraAliases: ['musevideo-2.0', 'muse_video_2.0'],
+    badge: { zh: '720p · 4~30s · 高容量多参考', en: '720p · 4-30s · Multi-Ref' },
+    summary: {
+      zh: 'Muse Video 2.0 多模态视频生成模型，严格复用统一 /v1/videos 协议（下游切换 model: "muse-video-2.0" 即可无缝调用，网关自动适配模型差异）。仅支持 720p 分辨率与 4~30 秒整数时长（不支持 -1），支持文生、首尾帧（首尾帧时不传 ratio 且与多参考互斥）与多模态参考（≤ 20 图 / ≤ 5 视频 / ≤ 5 音频，总计 ≤ 30），按输出时长计费。',
+      en: 'Muse Video 2.0 multimodal video model using the unified /v1/videos protocol (switch model to "muse-video-2.0" seamlessly while the gateway adapts model differences automatically). Supports 720p only and 4-30s integer duration (no -1), text-to-video, first/last frame (omit ratio; mutually exclusive with reference assets), and up to 20 images / 5 videos / 5 audios (30 total), billed by output duration only.',
+    },
+    resolutions: ['720p'],
+    defaultResolution: '720p',
+    minDuration: 4,
+    minDurationWithVideo: 4,
+    maxDuration: 30,
+    defaultDuration: 5,
+    allowAutoDuration: false,
+    ratios: MUSE_VIDEO_RATIOS,
+    allowAdaptiveRatio: true,
+    adaptiveRatioRequiresVideo: false,
+    allowAutoRatio: false,
+    omitRatioWithFirstLastFrame: true,
+    forbidTaskType: true,
+    allowDraft: false,
+    maxImages: 20,
+    maxVideos: 5,
+    maxAudios: 5,
+    maxTotalRefs: 30,
+    billingRule: 'output_only',
+  }),
 ]
 
 // ── 1 Audio Model: seed-audio-1.5 ──
@@ -1630,14 +2747,15 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
   displayName: 'Seed Audio 1.5',
   mediaType: 'audio',
   platform: 'async_audio',
+  supportsIdempotency: true,
   badge: { zh: '语音合成 · 多模态配音 · 143 官方音色', en: 'TTS · Omni-Dubbing · 143 Voices' },
   summary: {
     zh: 'Seed Audio 1.5 高自然度语音合成与多模态配音模型，支持文本朗读（text-reading，143 个官方音色）与多模态视频/图/音配音（omni-dubbing），按实际输出音频时长向上取整整秒结算。',
     en: 'Seed Audio 1.5 natural TTS and multimodal dubbing model supporting text-reading (143 official voices) and omni-dubbing, billed per ceiling integer second of actual output audio.',
   },
   protocolNote: {
-    zh: '异步音频专用接口（POST /v1/audio/generations · GET /v1/audio/tasks/{task_id} · GET /v1/audio/tasks/{task_id}/content），同时兼容 GET /v1/tasks/{task_id} 统一查询与 POST /v1/media/upload-presign 素材直传。',
-    en: 'Async audio endpoints (POST /v1/audio/generations, GET /v1/audio/tasks/{task_id}, GET /v1/audio/tasks/{task_id}/content), compatible with GET /v1/tasks/{task_id} and POST /v1/media/upload-presign.',
+    zh: '异步音频专用接口：POST /v1/audio/generations（HTTP 200 数组包络）、GET /v1/audio/tasks/{task_id}（HTTP 200 {code, data} 包络，兼容 GET /v1/tasks/{task_id} 且保留同包络）、GET /v1/audio/tasks/{task_id}/content 与 POST /v1/media/upload-presign。支持 Idempotency-Key 与 callback_url（透传上游），不支持取消任务；暂未提供公开音色列表 GET API。',
+    en: 'Async audio endpoints: POST /v1/audio/generations (HTTP 200 array envelope), GET /v1/audio/tasks/{task_id} (HTTP 200 {code, data} envelope; GET /v1/tasks/{task_id} keeps the same envelope), GET /v1/audio/tasks/{task_id}/content, and POST /v1/media/upload-presign. Supports Idempotency-Key and forwarded callback_url; no task cancellation and no public voice list GET API.',
   },
   resolutions: [],
   supportedModes: ['text-reading', 'omni-dubbing'],
@@ -1679,38 +2797,38 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
       method: 'POST',
       path: '/v1/media/upload-presign',
       compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: '参考素材安全直传（可选，≤50MB）', en: 'Reference Media Direct Upload Presign (Optional, <=50MB)' },
+      purpose: { zh: 'OSS 参考素材直传预签名（≤50MB）', en: 'OSS Reference Media Upload Presign (<=50MB)' },
       description: {
-        zh: '申请单次安全直传地址，将 omni-dubbing 参考视频/音频/图片直接上传至对象存储获取公网 URL，不经过应用服务器，单文件 ≤ 50 MB',
-        en: 'Requests a single-use presigned URL to upload omni-dubbing reference media directly to object storage (no app-server relay, <= 50 MB per file).',
+        zh: '申请单次 OSS 安全直传地址（PUT/POST），将 omni-dubbing 本地参考视频/音频/图片直传获取公网 public_url 后自动带入任务；仅支持 file_size（上限 52,428,800 字节）',
+        en: 'Requests a single-use OSS presigned URL (PUT/POST) to upload omni-dubbing reference media and obtain public_url (file_size only, <= 52,428,800 bytes).',
       },
     },
     {
       method: 'POST',
       path: '/v1/audio/generations',
-      purpose: { zh: '创建异步音频任务', en: 'Create Async Audio Task' },
+      purpose: { zh: '创建异步音频任务（HTTP 200）', en: 'Create Async Audio Task (HTTP 200)' },
       description: {
-        zh: '提交 text-reading 或 omni-dubbing 任务，返回 data[0].task_id',
-        en: 'Submits text-reading or omni-dubbing generation job and returns data[0].task_id.',
+        zh: '提交 text-reading 或 omni-dubbing 任务，返回 HTTP 200 + {"code":200,"data":[{"status":"submitted","task_id":"task_xxx"}]}；支持 Idempotency-Key；不支持取消',
+        en: 'Submits text-reading or omni-dubbing task, returning HTTP 200 + {"code":200,"data":[{"status":"submitted","task_id":"task_xxx"}]}. Supports Idempotency-Key; non-cancellable.',
       },
     },
     {
       method: 'GET',
       path: '/v1/audio/tasks/{task_id}',
       compatPaths: ['/v1/tasks/{task_id}'],
-      purpose: { zh: '查询音频任务状态与产物', en: 'Query Audio Task Status & Result' },
+      purpose: { zh: '查询音频任务状态与产物（免余额校验）', en: 'Query Audio Task Status (Zero-Balance OK)' },
       description: {
-        zh: '轮询任务状态（pending / processing / completed / failed），完成后从 data.result.audios[0].url 获取音频直链',
-        en: 'Polls task status (pending / processing / completed / failed) and retrieves audio URLs and usage upon completion.',
+        zh: '返回 HTTP 200 + {"code":200,"data":{...}} 包络（状态 pending / processing / completed / failed，时间戳为 data.created），完成后读取 data.result.audios[0].url 与 data.usage',
+        en: 'Returns HTTP 200 + {"code":200,"data":{...}} envelope (status pending / processing / completed / failed, timestamp data.created) with data.result.audios and data.usage.',
       },
     },
     {
       method: 'GET',
       path: '/v1/audio/tasks/{task_id}/content',
-      purpose: { zh: '下载成品音频', en: 'Download Audio File' },
+      purpose: { zh: '下载成品音频（支持 ?index=N）', en: 'Download Audio File (?index=N)' },
       description: {
-        zh: '鉴权后直接流式返回或 302 跳转至成品音频直链',
-        en: 'Streams or 302-redirects to the final generated audio file.',
+        zh: '免余额校验；支持 ?index=N（默认 0，未就绪返 409）。直链/镜像交付返 302 Found（跨源跳转切勿携带本站 Authorization 头），代理交付返 200 二进制流',
+        en: 'Zero-balance OK; supports ?index=N (default 0, 409 if not ready). Returns 302 Found (do not forward Authorization across redirects) or 200 OK binary stream.',
       },
     },
   ],
@@ -1724,6 +2842,13 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
       value: {
         zh: '`text-reading`（文本朗读）与 `omni-dubbing`（多模态配音）',
         en: '`text-reading` (TTS) and `omni-dubbing` (multimodal dubbing)',
+      },
+    },
+    {
+      label: { zh: '网关契约请求字段（确切 8 个）', en: 'Contract Request Fields (Exact 8)' },
+      value: {
+        zh: '仅支持 `model`、`scenario`、`prompt`、`voice_id`、`image_urls`、`audio_urls`、`video_urls`、`callback_url`；**暂未开放语速、音量、音调、情绪、音频格式、采样率等额外控制参数**',
+        en: 'Exact 8 fields: `model`, `scenario`, `prompt`, `voice_id`, `image_urls`, `audio_urls`, `video_urls`, `callback_url`. **Speed, volume, pitch, emotion, format, and sample rate parameters are not exposed.**',
       },
     },
     {
@@ -1741,8 +2866,18 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
       },
     },
     {
-      label: { zh: '官方音色数量', en: 'Official Voice Library' },
-      value: { zh: `共 ${SEED_AUDIO_VOICE_COUNT} 个官方音色（文末含完整可检索音色表）`, en: `${SEED_AUDIO_VOICE_COUNT} official voices (full searchable table included below)` },
+      label: { zh: '官方音色目录（无公开 GET API）', en: 'Official Voice Catalog (No Public GET API)' },
+      value: {
+        zh: `共 ${SEED_AUDIO_VOICE_COUNT} 个官方音色；**暂未提供公开的音色列表 GET API**，请直接查阅本文档文末的 143 音色目录获取 \`voice_id\``,
+        en: `${SEED_AUDIO_VOICE_COUNT} official voices. **No public voice list GET API is provided**—look up \`voice_id\` directly in the 143-voice directory below.`,
+      },
+    },
+    {
+      label: { zh: '幂等 / 回调 / 取消边界', en: 'Idempotency / Callback / Cancel' },
+      value: {
+        zh: '支持 `Idempotency-Key`；支持 `callback_url`（校验 http/https 后透传上游，网关不主动回调）；**不支持取消任务**',
+        en: 'Supports `Idempotency-Key`; `callback_url` validated (http/https) and forwarded to upstream only; **task cancellation is not supported**.',
+      },
     },
     {
       label: { zh: '计费规则', en: 'Billing Rule' },
@@ -1815,9 +2950,19 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
       type: 'string',
       required: { zh: '可选', en: 'Optional' },
       description: {
-        zh: '任务终态（completed / failed）回调地址（须为公网 HTTP/HTTPS 地址）',
-        en: 'Public HTTP/HTTPS webhook callback URL for terminal task status.',
+        zh: '公网 HTTP/HTTPS 回调地址；网关校验协议合法后原样转发至上游（网关自身不主动发送 Webhook 回调，请保留轮询兜底）',
+        en: 'Public HTTP/HTTPS webhook URL validated and forwarded to upstream only (the gateway does not emit webhooks itself; keep polling).',
       },
+    },
+  ],
+  aliasNotes: [
+    {
+      zh: '契约边界：网关仅显式定义并支持以上确切 8 个请求字段（model / scenario / prompt / voice_id / image_urls / audio_urls / video_urls / callback_url），暂未开放语速、音量、音调、情绪、音频格式或采样率等额外控制参数。',
+      en: 'Contract boundary: only the 8 fields above (model, scenario, prompt, voice_id, image_urls, audio_urls, video_urls, callback_url) are supported. Speed, volume, pitch, emotion, format, and sample rate options are not available.',
+    },
+    {
+      zh: '音色获取：平台暂未开放公开的音色列表 GET API，请直接从本文档文末的 143 个官方音色表中检索并复制 voice_id。',
+      en: 'Voices lookup: no public voice list GET API is provided; search and copy voice_id directly from the 143 official voices table below.',
     },
   ],
   scenarios: [
@@ -1825,14 +2970,15 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
       id: 'text-reading',
       title: { zh: '1. 文本朗读（text-reading）', en: '1. Text Reading (text-reading)' },
       description: {
-        zh: '指定官方 voice_id 合成高自然度语音；prompt 限 300 字符以内，不可传入任何参考媒体。',
-        en: 'Synthesize natural speech with an official voice_id (prompt <= 300 chars; no media URLs).',
+        zh: '指定官方 voice_id 合成高自然度语音（支持 Idempotency-Key）；prompt 限 300 字符以内，不可传入任何参考媒体。',
+        en: 'Synthesize natural speech with an official voice_id and Idempotency-Key (prompt <= 300 chars; no media URLs).',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
         return `curl --fail-with-body -X POST "${base}/v1/audio/generations" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-audio-tts-001" \\
   -d '{
     "model": "seed-audio-1.5",
     "scenario": "text-reading",
@@ -1848,7 +2994,11 @@ import requests
 
 BASE_URL = "${base}"
 API_KEY = os.environ["API_KEY"]
-HEADERS = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+HEADERS = {
+    "Authorization": f"Bearer {API_KEY}",
+    "Content-Type": "application/json",
+    "Idempotency-Key": "demo-audio-tts-001",
+}
 
 resp = requests.post(
     f"{BASE_URL}/v1/audio/generations",
@@ -1880,19 +3030,61 @@ while True:
         raise RuntimeError(data.get("error"))
     time.sleep(3)`
       },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runTextReading() {
+  const submitRes = await fetch(\`\${BASE_URL}/v1/audio/generations\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'demo-audio-tts-001',
+    },
+    body: JSON.stringify({
+      model: 'seed-audio-1.5',
+      scenario: 'text-reading',
+      voice_id: '6954271730848240136',
+      prompt: '大家好，欢迎体验 Seed Audio 1.5 高自然度语音合成服务。',
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const submitJson = await submitRes.json()
+  const taskId: string = submitJson.data[0].task_id
+
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/audio/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const { data } = await pollRes.json()
+    if (data.status === 'completed') {
+      console.log('Audio URL:', data.result.audios[0].url, 'Usage:', data.usage)
+      return data
+    }
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Audio task failed')
+    await new Promise((r) => setTimeout(r, 3000))
+  }
+}
+
+void runTextReading()`
+      },
     },
     {
       id: 'omni-dubbing-video',
       title: { zh: '2. 多模态视频配音（omni-dubbing）', en: '2. Multimodal Video Dubbing (omni-dubbing)' },
       description: {
-        zh: '传入 video_urls（最多 1 条）并可搭配 audio_urls（最多 6 条），由模型结合画面节奏自动配音与配乐；触发「含参考视频」计费档位。',
-        en: 'Pass video_urls (<=1) and optional audio_urls (<=6) for synchronized narration and SFX; activates with-video-input billing tier.',
+        zh: '传入 video_urls（最多 1 条，推荐通过上方 OSS 预签名一体化直传获取 public_url）并可搭配 audio_urls（最多 6 条）；触发「含参考视频」计费档位。',
+        en: 'Pass video_urls (<=1; obtain public_url via integrated OSS presign upload above) with optional audio_urls (<=6); activates with-video-input billing tier.',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
         return `curl --fail-with-body -X POST "${base}/v1/audio/generations" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-audio-dub-001" \\
   -d '{
     "model": "seed-audio-1.5",
     "scenario": "omni-dubbing",
@@ -1911,7 +3103,11 @@ API_KEY = os.environ["API_KEY"]
 
 resp = requests.post(
     f"{BASE_URL}/v1/audio/generations",
-    headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": "demo-audio-dub-001",
+    },
     json={
         "model": "seed-audio-1.5",
         "scenario": "omni-dubbing",
@@ -1938,6 +3134,43 @@ while True:
         raise RuntimeError(data.get("error"))
     time.sleep(4)`
       },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runOmniDubbing() {
+  const submitRes = await fetch(\`\${BASE_URL}/v1/audio/generations\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'demo-audio-dub-001',
+    },
+    body: JSON.stringify({
+      model: 'seed-audio-1.5',
+      scenario: 'omni-dubbing',
+      prompt: '请根据画面节奏配一段充满张力的悬疑旁白，并在转场处加入低沉的环境音效。',
+      video_urls: ['https://your-cdn.example.com/scene.mp4'],
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const taskId: string = (await submitRes.json()).data[0].task_id
+
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/audio/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const { data } = await pollRes.json()
+    if (data.status === 'completed') return data.result.audios[0].url
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Dubbing failed')
+    await new Promise((r) => setTimeout(r, 4000))
+  }
+}
+
+void runOmniDubbing()`
+      },
     },
     {
       id: 'omni-dubbing-audio',
@@ -1951,6 +3184,7 @@ while True:
         return `curl --fail-with-body -X POST "${base}/v1/audio/generations" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-audio-ref-001" \\
   -d '{
     "model": "seed-audio-1.5",
     "scenario": "omni-dubbing",
@@ -1969,7 +3203,11 @@ API_KEY = os.environ["API_KEY"]
 
 resp = requests.post(
     f"{BASE_URL}/v1/audio/generations",
-    headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": "demo-audio-ref-001",
+    },
     json={
         "model": "seed-audio-1.5",
         "scenario": "omni-dubbing",
@@ -1982,6 +3220,25 @@ resp = requests.post(
 resp.raise_for_status()
 print(resp.json())`
       },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const res = await fetch('${base}/v1/audio/generations', {
+  method: 'POST',
+  headers: {
+    Authorization: \`Bearer \${process.env.API_KEY!}\`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': 'demo-audio-ref-001',
+  },
+  body: JSON.stringify({
+    model: 'seed-audio-1.5',
+    scenario: 'omni-dubbing',
+    voice_id: '7595864320450236969',
+    prompt: '参考音频中的播客语速与温暖氛围，录制一段 20 秒的产品发布会开场白。',
+    audio_urls: ['https://your-cdn.example.com/ref-voice.mp3'],
+  }),
+})
+console.log(await res.json())`
+      },
     },
   ],
   submitResponseExample: `{
@@ -1989,15 +3246,15 @@ print(resp.json())`
   "data": [
     {
       "status": "submitted",
-      "task_id": "task_aud_01j9example001"
+      "task_id": "task_0123456789abcdef01234567"
     }
   ]
 }`,
   queryResponseExample: `{
   "code": 200,
   "data": {
-    "id": "task_aud_01j9example001",
-    "task_id": "task_aud_01j9example001",
+    "id": "task_0123456789abcdef01234567",
+    "task_id": "task_0123456789abcdef01234567",
     "model": "seed-audio-1.5",
     "scenario": "text-reading",
     "status": "completed",
@@ -2007,7 +3264,7 @@ print(resp.json())`
     "result": {
       "audios": [
         {
-          "url": "https://cdn.example.com/audio-jobs/task_aud_01j9example001/audio.mp3",
+          "url": "https://cdn.example.com/audio-jobs/task_0123456789abcdef01234567/audio.mp3",
           "duration": 13.06
         }
       ]
@@ -2021,18 +3278,29 @@ print(resp.json())`
     "error": null
   }
 }`,
+  responseNotes: [
+    {
+      zh: '音频响应采用专属 {code, data} 包络：提交返回 HTTP 200 且 data 为数组（data[0].status = "submitted"、data[0].task_id）；查询返回 HTTP 200 且 data 为对象（status 为 pending / processing / completed / failed）。',
+      en: 'Audio uses a dedicated {code, data} envelope: submission returns HTTP 200 with a data array (data[0].status = "submitted", data[0].task_id); polling returns HTTP 200 with a data object (pending / processing / completed / failed).',
+    },
+    {
+      zh: '字段名提醒：创建时间字段为 data.created（而非 created_at），completed_at 仅在终态完成后出现；即使通过统一查询 GET /v1/tasks/{task_id} 查询音频任务，也仍保持 {"code":200,"data":{...}} 包络。',
+      en: 'Field reminder: creation timestamp is data.created (NOT created_at), and completed_at is omitted until completion. Even GET /v1/tasks/{task_id} preserves the {"code":200,"data":{...}} envelope for audio tasks.',
+    },
+  ],
   extraResponseExamples: [
     {
       title: { zh: '失败响应示例', en: 'Failed Response Example' },
       json: `{
   "code": 200,
   "data": {
-    "id": "task_aud_01j9example001",
-    "task_id": "task_aud_01j9example001",
+    "id": "task_0123456789abcdef01234567",
+    "task_id": "task_0123456789abcdef01234567",
     "model": "seed-audio-1.5",
     "scenario": "text-reading",
     "status": "failed",
     "progress": 100,
+    "created": 1796291637,
     "error": {
       "code": "task_failed",
       "message": "任务生成失败，预扣额度已自动退还"
@@ -2044,7 +3312,7 @@ print(resp.json())`
   statusMachine: [
     {
       status: 'pending',
-      meaning: { zh: '排队中，等待音频推理节点受理', en: 'Queued and waiting for audio worker' },
+      meaning: { zh: '排队中，等待音频推理节点受理（注：提交接口返回 data[0].status 为 submitted）', en: 'Queued and waiting for audio worker (submission returns data[0].status = "submitted")' },
       action: { zh: '继续轮询（建议每 3~5 秒）', en: 'Keep polling every 3-5 seconds' },
     },
     {
@@ -2055,13 +3323,26 @@ print(resp.json())`
     {
       status: 'completed',
       meaning: { zh: '生成与计费结算均已完成', en: 'Completed and settled' },
-      action: { zh: '读取 data.result.audios[0].url 播放或下载', en: 'Read data.result.audios[0].url' },
+      action: { zh: '读取 data.result.audios[0].url 或 GET /v1/audio/tasks/{task_id}/content 下载', en: 'Read data.result.audios[0].url or download via GET /v1/audio/tasks/{task_id}/content' },
     },
     {
       status: 'failed',
       meaning: { zh: '生成失败或超时，预扣额度已自动全额退还', en: 'Failed or timed out; pre-hold refunded' },
       action: { zh: '检查 data.error.message 修正后重试', en: 'Inspect data.error.message and retry' },
     },
+  ],
+  gatewayNotices: [
+    {
+      title: {
+        zh: '精确 8 字段契约 & 无公开音色 GET 接口',
+        en: 'Exact 8-Field Contract & No Public Voice GET API',
+      },
+      detail: {
+        zh: '网关仅契约化支持 model / scenario / prompt / voice_id / image_urls / audio_urls / video_urls / callback_url 共 8 个请求字段，未开放语速、音量、音调、情绪、采样率等参数；且未提供公开音色列表 GET 接口，请直接从本文档 143 音色表检索 voice_id。',
+        en: 'Only 8 fields (model, scenario, prompt, voice_id, image_urls, audio_urls, video_urls, callback_url) are supported—no speed/volume/pitch/emotion/sample-rate params. No public GET voices API exists; use the 143-voice table below.',
+      },
+    },
+    ...ASYNC_COMMON_BOUNDARIES,
   ],
   troubleshooting: [
     {
@@ -2087,14 +3368,25 @@ print(resp.json())`
       },
     },
     {
-      condition: { zh: '素材下载失败或超出 50MB 直传限制', en: 'Asset unreachable or >50MB direct upload' },
+      condition: { zh: 'HTTP 402 余额不足 / HTTP 400 未配置定价 / HTTP 409 产物未就绪', en: 'HTTP 402 / 400 pricing_not_configured / 409 Not Ready' },
       cause: {
-        zh: '外部参考音/视频链接需要登录鉴权或公网超时',
-        en: 'Reference URL requires authentication or timed out publicly.',
+        zh: '余额不足返回 402；未配单价返回 400 pricing_not_configured；任务未 completed 查 /content 返回 409 ASYNC_MEDIA_ARTIFACT_NOT_READY',
+        en: '402 insufficient balance, 400 pricing_not_configured, or 409 ASYNC_MEDIA_ARTIFACT_NOT_READY if calling /content before completed.',
       },
       solution: {
-        zh: '使用 POST /v1/media/upload-presign（≤50MB）直传至对象存储获取稳定 public_url 后重试',
-        en: 'Upload via POST /v1/media/upload-presign (<=50MB) to get a public URL and retry.',
+        zh: '提交成功后查询与下载免余额校验；请等待 data.status == "completed" 后再下载，且跨源 302 跳转勿带平台 Authorization 头',
+        en: 'Polling and downloads bypass balance checks after submission; wait for data.status == "completed" and never forward Authorization across 302 redirects.',
+      },
+    },
+    {
+      condition: { zh: '素材下载失败或超出 50MB 直传限制', en: 'Asset unreachable or >50MB direct upload' },
+      cause: {
+        zh: '外部参考音/视频链接需要登录鉴权或公网超时，或直传文件超过 52,428,800 字节',
+        en: 'Reference URL requires authentication/timed out, or direct upload exceeded 52,428,800 bytes.',
+      },
+      solution: {
+        zh: '使用上方一体化流程调用 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取稳定 public_url 后提交',
+        en: 'Use the integrated POST /v1/media/upload-presign (<=50MB) flow above to upload to OSS and pass public_url.',
       },
     },
   ],
@@ -2108,14 +3400,15 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
   displayName: 'Seedream 5.5',
   mediaType: 'image',
   platform: 'async_image',
+  supportsIdempotency: true,
   badge: { zh: '1K/1.5K/2K · 14图融合 · 原生图层拆解', en: '1K/1.5K/2K · 14-Img Fusion · Layers' },
   summary: {
     zh: 'Seedream 5.5 专业级异步生图与图层拆解模型，支持文生图、多图融合（最多 14 张）、自定义像素尺寸（WxH，921,600~4,624,220 px）以及原生透明图层拆解（layer_max_count: 2~30）。',
     en: 'Seedream 5.5 async image generation & native layer decomposition model supporting text-to-image, up to 14 reference images, custom WxH pixel sizes (921,600-4,624,220 px), and transparent layer splitting (2-30 layers).',
   },
   protocolNote: {
-    zh: '异步图片接口：POST /v1/images/tasks（兼容 /v1/images/generations、/v1/images/edits，返回 HTTP 202）、GET /v1/images/tasks/{task_id}（兼容 /v1/images/generations/{task_id}、/v1/tasks/{task_id}）、GET /v1/images/{task_id}/content 与 POST /v1/media/upload-presign。',
-    en: 'Async image endpoints: POST /v1/images/tasks (compat: /v1/images/generations, /v1/images/edits, HTTP 202), GET /v1/images/tasks/{task_id}, GET /v1/images/{task_id}/content, and POST /v1/media/upload-presign.',
+    zh: '异步图片接口：POST /v1/images/tasks（返回 HTTP 202 Accepted，兼容 /v1/images/generations、/v1/images/edits）、GET /v1/images/tasks/{task_id}（HTTP 200 顶层对象，不返回 usage）、内容下载路径为 GET /v1/images/{task_id}/content（支持 ?index=N，注意不是 /v1/images/tasks/{task_id}/content），以及 POST /v1/media/upload-presign。支持 Idempotency-Key 与透传 callback_url，不支持取消任务。',
+    en: 'Async image endpoints: POST /v1/images/tasks (HTTP 202 Accepted; compat /v1/images/generations, /v1/images/edits), GET /v1/images/tasks/{task_id} (HTTP 200 top-level JSON, no usage object), GET /v1/images/{task_id}/content (?index=N — NOT /v1/images/tasks/{task_id}/content), and POST /v1/media/upload-presign. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
   },
   resolutions: ['1K', '1.5K', '2K'],
   defaultResolution: '1K',
@@ -2164,30 +3457,30 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
       method: 'POST',
       path: '/v1/media/upload-presign',
       compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: '参考图片安全直传（可选，≤50MB）', en: 'Reference Image Direct Upload Presign (Optional, <=50MB)' },
+      purpose: { zh: 'OSS 参考图片直传预签名（≤50MB）', en: 'OSS Reference Image Upload Presign (<=50MB)' },
       description: {
-        zh: '申请单次安全直传地址，将本地参考图片直接上传至对象存储获取公网 public_url，不经过应用服务器，单文件 ≤ 50 MB',
-        en: 'Requests a single-use presigned URL to upload local reference images directly to object storage (no app-server relay, <= 50 MB) and obtain a public_url.',
+        zh: '申请单次 OSS 安全直传地址（PUT/POST），客户端直传本地参考图获取公网 public_url 后自动传入 reference_images；仅支持 file_size（上限 52,428,800 字节）',
+        en: 'Requests a single-use OSS presigned URL (PUT/POST) to upload local reference images and obtain public_url (file_size only, <= 52,428,800 bytes).',
       },
     },
     {
       method: 'POST',
       path: '/v1/images/tasks',
       compatPaths: ['/v1/images/generations', '/v1/images/edits'],
-      purpose: { zh: '提交生图 / 融合 / 图层拆解任务', en: 'Create Image / Fusion / Layer Task' },
+      purpose: { zh: '提交生图 / 融合 / 图层拆解任务（HTTP 202）', en: 'Create Image / Fusion / Layer Task (HTTP 202)' },
       description: {
-        zh: '异步提交任务，返回 HTTP 202 与任务 ID（task_...）',
-        en: 'Submits async image task and returns HTTP 202 with task_id.',
+        zh: '异步提交任务，返回 HTTP 202 Accepted 顶层对象与 task_id；支持 Idempotency-Key 与透传 callback_url；不支持取消任务',
+        en: 'Submits async image task and returns HTTP 202 Accepted top-level JSON with task_id. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
       },
     },
     {
       method: 'GET',
       path: '/v1/images/tasks/{task_id}',
       compatPaths: ['/v1/images/generations/{task_id}', '/v1/tasks/{task_id}'],
-      purpose: { zh: '查询任务状态与图片 / 图层结果', en: 'Query Task Status & Images/Layers' },
+      purpose: { zh: '查询任务状态与图片 / 图层结果（免余额校验）', en: 'Query Task Status & Results (Zero-Balance OK)' },
       description: {
-        zh: '返回状态、data / images / urls 及图层元数据（z_index / background / name / bounding_box）',
-        en: 'Returns status, data/images/urls, and layer metadata (z_index, background, name, bounding_box).',
+        zh: '返回 HTTP 200 顶层对象（status: queued/in_progress/completed/failed，含 data / images / urls 与图层元数据；当前不返回 usage 对象）',
+        en: 'Returns HTTP 200 top-level JSON (queued/in_progress/completed/failed, data/images/urls, layer metadata; does NOT return a usage object).',
       },
     },
     {
@@ -2195,8 +3488,8 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
       path: '/v1/images/{task_id}/content',
       purpose: { zh: '下载成品图片（支持 ?index=N）', en: 'Download Output Image (?index=N)' },
       description: {
-        zh: '鉴权后返回或 302 跳转至第 N 张成品图（默认 index=0；跳转至外部文件地址时请勿附带平台 Authorization 头）',
-        en: 'Streams or 302-redirects to artifact #N (default index=0; do not forward Authorization header to external download redirects).',
+        zh: '真实下载路径为 /v1/images/{task_id}/content（切勿写成 /v1/images/tasks/{task_id}/content！），免余额校验，支持 ?index=N（默认 0，未就绪返 409）；302 跨源跳转切勿附带平台 Authorization 头',
+        en: 'Exact path is /v1/images/{task_id}/content (NOT /v1/images/tasks/{task_id}/content). Zero-balance OK, supports ?index=N (default 0, 409 if not ready); never forward Authorization across 302 redirects.',
       },
     },
   ],
@@ -2238,6 +3531,13 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
       value: {
         zh: '普通模式 `1`～`16`（默认 `1`）；图层拆解模式不可 > `1`',
         en: '`1`-`16` (default `1`) in standard mode; must not exceed `1` in layer mode.',
+      },
+    },
+    {
+      label: { zh: '响应与边界说明', en: 'Response & Policy Boundaries' },
+      value: {
+        zh: '提交返回 `HTTP 202 Accepted`；查询 `GET /v1/images/tasks/{task_id}` **不返回 `usage` 对象**（以账单使用记录结算为准）；支持 `Idempotency-Key` 与透传 `callback_url`；**不支持取消任务**',
+        en: 'Submission returns `HTTP 202 Accepted`; `GET /v1/images/tasks/{task_id}` **does not return a `usage` object** (settled in billing usage logs). Supports `Idempotency-Key` & forwarded `callback_url`; **non-cancellable**.',
       },
     },
   ],
@@ -2309,20 +3609,30 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
         en: 'Optional integer 2-30 when layer: true, capping total output layers including background.',
       },
     },
+    {
+      name: 'callback_url',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '公网 HTTP/HTTPS 回调地址；网关原样转发至上游（网关自身不主动发送 Webhook 回调，请保留轮询兜底）',
+        en: 'Optional public HTTP/HTTPS webhook URL forwarded verbatim to upstream (the gateway does not send webhooks itself; keep polling).',
+      },
+    },
   ],
   scenarios: [
     {
       id: 't2i',
       title: { zh: '1. 文生图（2K / 自定义像素 WxH）', en: '1. Text-to-Image (2K / Custom WxH)' },
       description: {
-        zh: '通过 resolution 指定 1K / 1.5K / 2K 或自定义像素尺寸（如 2048x1152），提交成功返回 HTTP 202。',
-        en: 'Specify 1K/1.5K/2K or custom WxH pixel dimensions in resolution; returns HTTP 202.',
+        zh: '通过 resolution 指定 1K / 1.5K / 2K 或自定义像素尺寸（如 2048x1152），附带 Idempotency-Key 提交，成功返回 HTTP 202 Accepted。',
+        en: 'Specify 1K/1.5K/2K or custom WxH in resolution with Idempotency-Key; returns HTTP 202 Accepted.',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
         return `curl --fail-with-body -X POST "${base}/v1/images/tasks" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-seedream-t2i-001" \\
   -d '{
     "model": "seedream-5.5",
     "prompt": "极简北欧风白瓷咖啡杯放在原木桌面上，清晨柔和自然侧光，商业产品摄影质感",
@@ -2337,9 +3647,14 @@ import requests
 
 BASE_URL = "${base}"
 API_KEY = os.environ["API_KEY"]
-HEADERS = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+HEADERS = {
+    "Authorization": f"Bearer {API_KEY}",
+    "Content-Type": "application/json",
+    "Idempotency-Key": "demo-seedream-t2i-001",
+}
 
 def run_seedream(payload: dict, timeout: int = 180) -> dict:
+    # 提交返回 HTTP 202 Accepted
     r = requests.post(f"{BASE_URL}/v1/images/tasks", headers=HEADERS, json=payload, timeout=60)
     r.raise_for_status()
     task_id = r.json()["task_id"]
@@ -2366,19 +3681,59 @@ res = run_seedream({
 })
 print("Generated image:", res["images"][0]["url"], res["images"][0]["size"])`
       },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runSeedreamT2I() {
+  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'demo-seedream-t2i-001',
+    },
+    body: JSON.stringify({
+      model: 'seedream-5.5',
+      prompt: '极简北欧风白瓷咖啡杯放在原木桌面上，清晨柔和自然侧光，商业产品摄影质感',
+      resolution: '2K',
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const data = await pollRes.json()
+    if (data.status === 'completed') {
+      console.log('Generated image:', data.images[0].url, data.images[0].size)
+      return data
+    }
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Image task failed')
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}
+
+void runSeedreamT2I()`
+      },
     },
     {
       id: 'multi-image-fusion',
       title: { zh: '2. 图生图 / 多图融合（最多 14 张）', en: '2. Image Edit & Multi-Image Fusion (up to 14)' },
       description: {
-        zh: '在 reference_images 中按顺序传入 1~14 张公网图片 URL（可用 /v1/images/tasks 或 /v1/images/edits），在 prompt 中按序号描述编辑与融合要求。',
-        en: 'Pass 1-14 public image URLs in reference_images via /v1/images/tasks or /v1/images/edits and reference them by order in prompt.',
+        zh: '在 reference_images 中按顺序传入 1~14 张公网图片 URL（本地图片推荐走上方一体化 OSS 直传获取 public_url；可用 /v1/images/tasks 或 /v1/images/edits）。',
+        en: 'Pass 1-14 public image URLs in reference_images (upload local files via integrated OSS presign above) via /v1/images/tasks or /v1/images/edits.',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
         return `curl --fail-with-body -X POST "${base}/v1/images/edits" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-seedream-fusion-001" \\
   -d '{
     "model": "seedream-5.5",
     "prompt": "把图 1 中的红色咖啡杯换成祖母绿冰裂纹陶瓷质感，并融合图 2 的大理石桌面纹理，保持原有构图与光影",
@@ -2399,7 +3754,11 @@ API_KEY = os.environ["API_KEY"]
 
 resp = requests.post(
     f"{BASE_URL}/v1/images/tasks",
-    headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": "demo-seedream-fusion-001",
+    },
     json={
         "model": "seedream-5.5",
         "prompt": "把图 1 中的红色咖啡杯换成祖母绿冰裂纹陶瓷质感，并融合图 2 的大理石桌面纹理，保持原有构图与光影",
@@ -2412,7 +3771,28 @@ resp = requests.post(
     timeout=60,
 )
 resp.raise_for_status()
-print("Task submitted:", resp.json())`
+print("Task submitted (HTTP 202):", resp.json())`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const res = await fetch('${base}/v1/images/tasks', {
+  method: 'POST',
+  headers: {
+    Authorization: \`Bearer \${process.env.API_KEY!}\`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': 'demo-seedream-fusion-001',
+  },
+  body: JSON.stringify({
+    model: 'seedream-5.5',
+    prompt: '把图 1 中的红色咖啡杯换成祖母绿冰裂纹陶瓷质感，并融合图 2 的大理石桌面纹理，保持原有构图与光影',
+    resolution: '2048x1152',
+    reference_images: [
+      'https://your-cdn.example.com/source-cup.png',
+      'https://your-cdn.example.com/marble-texture.png',
+    ],
+  }),
+})
+console.log(res.status, await res.json()) // 202`
       },
     },
     {
@@ -2427,6 +3807,7 @@ print("Task submitted:", resp.json())`
         return `curl --fail-with-body -X POST "${base}/v1/images/tasks" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-seedream-layer-001" \\
   -d '{
     "model": "seedream-5.5",
     "resolution": "1K",
@@ -2447,7 +3828,11 @@ import requests
 
 BASE_URL = "${base}"
 API_KEY = os.environ["API_KEY"]
-HEADERS = {"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"}
+HEADERS = {
+    "Authorization": f"Bearer {API_KEY}",
+    "Content-Type": "application/json",
+    "Idempotency-Key": "demo-seedream-layer-001",
+}
 
 submit = requests.post(
     f"{BASE_URL}/v1/images/tasks",
@@ -2472,63 +3857,118 @@ while True:
     q.raise_for_status()
     data = q.json()
     if data["status"] == "completed":
-        for img in data["images"]:
+        for idx, img in enumerate(data["images"]):
             layer = img.get("layer", {})
-            print(layer.get("z_index"), layer.get("background"), layer.get("name"), img["size"], img["url"])
+            print(idx, layer.get("z_index"), layer.get("background"), layer.get("name"), img["size"], img["url"])
+        # 按图层索引下载：GET /v1/images/{task_id}/content?index=0,1,2...
         break
     if data["status"] == "failed":
         raise RuntimeError(data.get("error"))
     time.sleep(2)`
       },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runLayerDecomposition() {
+  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'demo-seedream-layer-001',
+    },
+    body: JSON.stringify({
+      model: 'seedream-5.5',
+      resolution: '1K',
+      reference_images: ['https://your-cdn.example.com/poster.png'],
+      provider_options: { layer: true, layer_max_count: 5 },
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const data = await pollRes.json()
+    if (data.status === 'completed') return data.images
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Layer task failed')
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}
+
+void runLayerDecomposition()`
+      },
     },
   ],
   submitResponseExample: `{
-  "id": "task_img_01j9example001",
-  "task_id": "task_img_01j9example001",
+  "id": "task_0123456789abcdef01234567",
+  "task_id": "task_0123456789abcdef01234567",
   "object": "image.generation.task",
   "model": "seedream-5.5",
   "status": "queued",
   "progress": 0
 }`,
   queryResponseExample: `{
-  "id": "task_img_01j9example001",
-  "task_id": "task_img_01j9example001",
+  "id": "task_0123456789abcdef01234567",
+  "task_id": "task_0123456789abcdef01234567",
   "object": "image",
   "model": "seedream-5.5",
   "status": "completed",
   "progress": 100,
-  "error": null,
+  "created_at": 1796671800,
+  "completed_at": 1796671835,
   "data": [
     {
-      "url": "https://cdn.example.com/images/task_img_01j9example001.png",
+      "url": "https://cdn.example.com/images/task_0123456789abcdef01234567.png",
       "size": "2048x2048"
     }
   ],
   "images": [
     {
-      "url": "https://cdn.example.com/images/task_img_01j9example001.png",
+      "url": "https://cdn.example.com/images/task_0123456789abcdef01234567.png",
       "size": "2048x2048"
     }
   ],
   "urls": [
-    "https://cdn.example.com/images/task_img_01j9example001.png"
-  ]
+    "https://cdn.example.com/images/task_0123456789abcdef01234567.png"
+  ],
+  "error": null
 }`,
+  responseNotes: [
+    {
+      zh: '提交返回 HTTP 202 Accepted（非 200）；查询 GET /v1/images/tasks/{task_id} 返回 HTTP 200 OK 顶层对象，completed_at 仅在完成后返回。',
+      en: 'Submission returns HTTP 202 Accepted (not 200); GET /v1/images/tasks/{task_id} returns HTTP 200 OK top-level JSON with completed_at present only after completion.',
+    },
+    {
+      zh: '重要说明：GET /v1/images/tasks/{task_id} 当前不返回 usage 对象，请勿依赖响应中的 usage 字段；实际扣费明细按像素分档、输入参考图张数与图层拆解数在账单使用记录中结算。',
+      en: 'Important: GET /v1/images/tasks/{task_id} currently does NOT return a usage object; actual charges are settled by pixel tier, input reference images, and layer count in billing usage logs.',
+    },
+    {
+      zh: '内容下载路径纠偏：请使用 GET /v1/images/{task_id}/content?index=N 下载成品图，后端未注册 /v1/images/tasks/{task_id}/content。',
+      en: 'Content path reminder: download artifacts via GET /v1/images/{task_id}/content?index=N (NOT /v1/images/tasks/{task_id}/content).',
+    },
+  ],
   extraResponseExamples: [
     {
       title: { zh: '图层拆解完成响应示例', en: 'Layer Decomposition Completed Response' },
       description: {
-        zh: 'images 数组按 z_index 从底到顶返回不透明底图与全部透明前景 PNG 图层及其画布坐标。',
-        en: 'images array returns opaque background and transparent foreground PNG layers ordered by z_index with bounding boxes.',
+        zh: 'images 与 data 按 z_index 从底到顶返回不透明底图与全部透明前景 PNG 图层及其画布坐标（同样不返回 usage）。',
+        en: 'images and data return opaque background and transparent foreground PNG layers ordered by z_index with bounding boxes (no usage object).',
       },
       json: `{
-  "id": "task_layer_01j9example001",
-  "task_id": "task_layer_01j9example001",
+  "id": "task_0123456789abcdef01234568",
+  "task_id": "task_0123456789abcdef01234568",
   "object": "image",
   "model": "seedream-5.5",
   "status": "completed",
   "progress": 100,
-  "error": null,
+  "created_at": 1796671800,
+  "completed_at": 1796671848,
   "images": [
     {
       "url": "https://cdn.example.com/layers/layer-0-bg.png",
@@ -2551,7 +3991,35 @@ while True:
         }
       }
     }
-  ]
+  ],
+  "data": [
+    {
+      "url": "https://cdn.example.com/layers/layer-0-bg.png",
+      "size": "1366x768",
+      "layer": {
+        "z_index": 0,
+        "background": "opaque"
+      }
+    },
+    {
+      "url": "https://cdn.example.com/layers/layer-1-mug.png",
+      "size": "1124x933",
+      "layer": {
+        "z_index": 1,
+        "background": "transparent",
+        "name": "Emerald green ceramic coffee mug",
+        "bounding_box": {
+          "absolute": [191, 138, 841, 679],
+          "normalized": [140, 180, 616, 884]
+        }
+      }
+    }
+  ],
+  "urls": [
+    "https://cdn.example.com/layers/layer-0-bg.png",
+    "https://cdn.example.com/layers/layer-1-mug.png"
+  ],
+  "error": null
 }`,
     },
   ],
@@ -2598,7 +4066,7 @@ while True:
   statusMachine: [
     {
       status: 'queued',
-      meaning: { zh: '任务已入队等待调度', en: 'Queued and waiting' },
+      meaning: { zh: '任务已入队等待调度（提交接口返回 HTTP 202 Accepted）', en: 'Queued and waiting (submission returns HTTP 202 Accepted)' },
       action: { zh: '建议每 2~5 秒轮询一次', en: 'Poll every 2-5 seconds' },
     },
     {
@@ -2608,14 +4076,27 @@ while True:
     },
     {
       status: 'completed',
-      meaning: { zh: '生成与按实际像素结算全部完成', en: 'Completed and pixel-tier settled' },
-      action: { zh: '读取 images[] / urls[] 及时下载保存', en: 'Read images[] / urls[] and download promptly' },
+      meaning: { zh: '生成与按实际像素结算全部完成（响应不返回 usage 对象）', en: 'Completed and settled (no usage object in query response)' },
+      action: { zh: '读取 images[] / urls[]，或调用 GET /v1/images/{task_id}/content?index=N 下载', en: 'Read images[] / urls[] or download via GET /v1/images/{task_id}/content?index=N' },
     },
     {
       status: 'failed',
       meaning: { zh: '任务失败，预扣额度自动 100% 退还', en: 'Failed; pre-hold automatically 100% refunded' },
       action: { zh: '根据 error.code / error.message 修正后重试', en: 'Inspect error.code / error.message and retry' },
     },
+  ],
+  gatewayNotices: [
+    {
+      title: {
+        zh: '下载路径与无 usage 字段说明',
+        en: 'Exact /content Path & No usage Object in Query',
+      },
+      detail: {
+        zh: '成品下载路径固定为 GET /v1/images/{task_id}/content?index=N（切勿写成 /v1/images/tasks/{task_id}/content）；查询 GET /v1/images/tasks/{task_id} 当前不返回 usage 对象，实际扣费明细按像素档位 / 参考图张数 / 图层数在账单使用记录中结算。',
+        en: 'Always download via GET /v1/images/{task_id}/content?index=N (NOT /v1/images/tasks/{task_id}/content). GET /v1/images/tasks/{task_id} does not return a usage object; billing is recorded in usage logs.',
+      },
+    },
+    ...ASYNC_COMMON_BOUNDARIES,
   ],
   troubleshooting: [
     {
@@ -2649,22 +4130,816 @@ while True:
       },
     },
     {
+      condition: { zh: 'HTTP 404 下载路径错误 / HTTP 409 产物未就绪', en: 'HTTP 404 Wrong Download Path / HTTP 409 Artifact Not Ready' },
+      cause: {
+        zh: '请求了不存在的 /v1/images/tasks/{task_id}/content 或 ?index 越界（404），或任务未 completed 前请求下载（409）',
+        en: 'Called non-existent /v1/images/tasks/{task_id}/content or out-of-range ?index (404), or called /content before completed (409).',
+      },
+      solution: {
+        zh: '确认使用 GET /v1/images/{task_id}/content?index=0，且在 status == "completed" 后调用，跨源 302 跳转切勿带平台 Authorization 头',
+        en: 'Use GET /v1/images/{task_id}/content?index=0 after status == "completed"; never forward Authorization across 302 redirects.',
+      },
+    },
+    {
       condition: { zh: 'invalid_reference_image_url', en: 'invalid_reference_image_url' },
       cause: { zh: '参考图传入了 Base64 / data: URI 或不可公网访问的内网链接', en: 'Reference image used Base64/data: URI or non-public URL' },
       solution: {
-        zh: '先通过 POST /v1/media/upload-presign（≤50MB）直传至对象存储获取公网 public_url 再传入',
-        en: 'Upload via POST /v1/media/upload-presign (<=50MB) to obtain a public HTTPS URL.',
+        zh: '使用上方一体化流程调用 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取公网 public_url 再提交',
+        en: 'Use the integrated POST /v1/media/upload-presign (<=50MB) flow above to upload to OSS and pass public_url.',
       },
     },
   ],
 }
 
-// ── Exported Full Catalog (11 Models) ──
+// ── 1 Sync Image Family: OpenAI gpt-image ──
+
+export const GPT_IMAGE_MODEL_FAMILY: readonly string[] = [
+  'gpt-image-2.6-sunburst',
+  'gpt-image-2.6-flare',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.5-flare',
+  'gpt-image-2',
+  'gpt-image-1.5',
+  'gpt-image-1',
+] as const
+
+const GPT_IMAGE_SYNC_DOC: AsyncModelDocSpec = {
+  id: 'gpt-image',
+  displayName: 'OpenAI GPT Image (gpt-image)',
+  mediaType: 'sync_image',
+  platform: 'openai',
+  isSync: true,
+  supportsIdempotency: false,
+  modelFamily: [...GPT_IMAGE_MODEL_FAMILY],
+  aliases: [
+    ...GPT_IMAGE_MODEL_FAMILY,
+    'gpt-image-1-mini',
+    'gpt-image-1.5-2025-12-16',
+    'gpt-image-2-2026-04-21',
+    'gpt-image-2.5-flare-2026-09-08',
+    'gpt-image-2.5-sunburst-2026-09-08',
+  ],
+  badge: { zh: '同步文生图 · 图生图编辑 · SSE 流式', en: 'Sync T2I · Image Edits · SSE Streaming' },
+  summary: {
+    zh: 'OpenAI gpt-image 系列同步图片生成与编辑接口，覆盖 gpt-image-2.6-sunburst、gpt-image-2.6-flare、gpt-image-2.5-sunburst、gpt-image-2.5-flare、gpt-image-2（默认）、gpt-image-1.5、gpt-image-1 等系列模型（实际可用模型以 GET /v1/models 与模型广场为准）。同时支持 application/json 与 multipart/form-data，并支持 SSE 增量流式出图。',
+    en: 'Synchronous OpenAI gpt-image generation & editing API covering gpt-image-2.6-sunburst, gpt-image-2.6-flare, gpt-image-2.5-sunburst, gpt-image-2.5-flare, gpt-image-2 (default), gpt-image-1.5, gpt-image-1, and dated snapshots (check GET /v1/models & Model Plaza for active models). Supports both application/json and multipart/form-data plus SSE streaming.',
+  },
+  protocolNote: {
+    zh: '同步直出接口：POST /v1/images/generations（文生图）、POST /v1/images/edits（图生图/蒙版编辑）、GET /v1/models（查询可用模型）。需使用开启图片生成权限的 OpenAI（或可路由至 OpenAI 的聚合）分组 API Key；另提供可选异步模式 POST /v1/images/generations/async 与 /v1/images/edits/async（仅站点开启图片对象存储时可用，否则返回 404）。',
+    en: 'Synchronous endpoints: POST /v1/images/generations, POST /v1/images/edits, and GET /v1/models. Requires an OpenAI (or composite routing to OpenAI) group API key with image permission enabled. Optional async routes (/v1/images/generations/async, /v1/images/edits/async) require object storage to be enabled on the site (404 otherwise).',
+  },
+  resolutions: ['1K (≤1024)', '2K (1025~2048)', '4K (>2048)'],
+  defaultResolution: 'auto (2K 预估)',
+  supportedModes: ['generations', 'edits', 'mask_edit', 'stream_sse'],
+  assetLimits: {
+    notes: {
+      zh: '同时支持 multipart/form-data（image / image[] / mask / markup，单 part 硬上限 50 MB / 52,428,800 字节）与 application/json（images / image / mask 传公网 URL 或 DataURL）；严禁传 file_id（返回 400）。/v1/images/edits 至少需要 1 张输入图。',
+      en: 'Supports multipart/form-data (image / image[] / mask / markup, <= 50 MB / 52,428,800 bytes per part) and application/json (images / image / mask as public URL or DataURL). Passing file_id is strictly rejected with HTTP 400. /v1/images/edits requires at least 1 input image.',
+    },
+  },
+  billingRule: 'sync_openai_image',
+  billingTitle: {
+    zh: '按 1K / 2K / 4K 出图张数计费或按 Token 分价计费（以所属分组策略为准）',
+    en: 'Billed per 1K/2K/4K output image or by token pricing (per group policy)',
+  },
+  billingFormula: {
+    zh: '1K/2K/4K 按张计费 = 实际出图张数 × 对应尺寸档位单价 × 生效倍率（若分组开启图片独立倍率则取图片独立倍率）；Token 模式 = 文本输入 + 图片输入 + 缓存读取 + 图片输出 Token 分价 × 生效倍率',
+    en: 'Per-image mode = actual_image_count * tier_price(1K/2K/4K) * effective_rate (uses independent image rate if enabled); Token mode = text_in + image_in + cache_read + image_out token cost * effective_rate',
+  },
+  billingDetails: [
+    {
+      zh: '1K / 2K / 4K 尺寸分档判定：按最长边 max(宽, 高) 划分：≤ 1024 判为 1K、1025～2048 判为 2K、> 2048 判为 4K；未传 size 或传 auto 时默认按 2K 预估，完成后优先按实际输出图片尺寸结算。',
+      en: '1K / 2K / 4K tiering by max(width, height): <= 1024 => 1K, 1025..2048 => 2K, > 2048 => 4K. Omitted or "auto" size defaults to 2K estimate and settles on actual output size.',
+    },
+    {
+      zh: '按张计费模式：若分组启用按张计费或未命中 Token 定价，则按实际返回图片张数 × 对应 1K/2K/4K 单价结算（解析不到张数时保底按 1 张）。',
+      en: 'Per-image billing: when image-count billing is active (or channel uses per-image pricing), billed by actual output image count * 1K/2K/4K unit price (minimum 1 image).',
+    },
+    {
+      zh: 'Token 分价模式：若分组未强制按张计费且渠道配置为 Token 定价，则按文本输入、图片输入、缓存读取与图片输出 Token 单价分别结算。',
+      en: 'Token billing: when channel uses token pricing (and group does not force per-image count billing), billed separately across text input, image input, cache read, and image output tokens.',
+    },
+    {
+      zh: '倍率规则：若分组启用了独立图片倍率，按图片独立倍率计算；否则按分组默认倍率或您的专属倍率计算。具体实付单价（¥）见上方「当前可用分组与实时价格」。',
+      en: 'Multiplier rule: uses the group’s independent image multiplier when enabled, otherwise the group/user effective multiplier. See live CNY (¥) prices above.',
+    },
+  ],
+  endpoints: [
+    {
+      method: 'POST',
+      path: '/v1/images/generations',
+      compatPaths: ['/images/generations'],
+      purpose: { zh: '同步文生图（HTTP 200）', en: 'Sync Text-to-Image (HTTP 200)' },
+      description: {
+        zh: '同步生成图片，同时支持 application/json 与 multipart/form-data，省略 model 默认使用 gpt-image-2；stream: true 返回 SSE 事件流',
+        en: 'Synchronous image generation accepting application/json or multipart/form-data (defaults to gpt-image-2 if model omitted); supports stream: true SSE.',
+      },
+    },
+    {
+      method: 'POST',
+      path: '/v1/images/edits',
+      compatPaths: ['/images/edits'],
+      purpose: { zh: '同步图生图 / 蒙版编辑（HTTP 200）', en: 'Sync Image Edit / Inpainting (HTTP 200)' },
+      description: {
+        zh: '基于 1 张或多张输入图执行编辑或局部重绘；支持 multipart/form-data（单 part ≤ 50 MB）或 JSON URL/DataURL；严禁传 file_id',
+        en: 'Edits or inpaints based on >=1 input image via multipart/form-data (<= 50 MB per part) or JSON URL/DataURL; file_id is strictly rejected (400).',
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/models',
+      compatPaths: ['/models', '/v1/models/{model}'],
+      purpose: { zh: '查询当前可用 gpt-image-* 模型', en: 'List Available gpt-image-* Models' },
+      description: {
+        zh: '返回当前 API Key 分组下实际开放调用的模型清单（任意已授权的 gpt-image-* 均可在请求中直接使用）',
+        en: 'Returns live model IDs enabled for your API key’s group (any authorized gpt-image-* model ID can be invoked directly).',
+      },
+    },
+  ],
+  specs: [
+    {
+      label: { zh: '覆盖模型系列（model）', en: 'Supported Model Family' },
+      value: {
+        zh: '`gpt-image-2.6-sunburst`、`gpt-image-2.6-flare`、`gpt-image-2.5-sunburst`、`gpt-image-2.5-flare`、`gpt-image-2`（省略默认）、`gpt-image-1.5`、`gpt-image-1`（另支持 `gpt-image-1-mini` 及日期快照；实际可用以 `GET /v1/models` 与模型广场为准）',
+        en: '`gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2` (default when omitted), `gpt-image-1.5`, `gpt-image-1` (plus `gpt-image-1-mini` & dated snapshots; verify via `GET /v1/models` & Model Plaza).',
+      },
+    },
+    {
+      label: { zh: '请求编码格式', en: 'Request Content Types' },
+      value: {
+        zh: '同时支持 `application/json` 与 `multipart/form-data`（`image` / `image[]` / `mask` / `markup`，单 part 硬上限 **50 MB** / `52,428,800` 字节）',
+        en: 'Both `application/json` and `multipart/form-data` (`image` / `image[]` / `mask` / `markup`, **50 MB** / `52,428,800` bytes max per part).',
+      },
+    },
+    {
+      label: { zh: 'JSON 传图规范与禁用项', en: 'JSON Image Input & Restrictions' },
+      value: {
+        zh: 'JSON 支持 `images` 数组、`image`、`mask`、`markup` 传入公网 URL 或 DataURL（`data:image/...;base64,...`）；**严禁传 `file_id`**（任何 `file_id` 字段均返回 HTTP 400）',
+        en: 'JSON accepts `images`, `image`, `mask`, `markup` as public URL or DataURL; **`file_id` is strictly forbidden** (returns HTTP 400).',
+      },
+    },
+    {
+      label: { zh: '1K / 2K / 4K 尺寸分档', en: '1K / 2K / 4K Size Tiers' },
+      value: {
+        zh: '按最长边 `max(W,H)` 判定：`<=1024` → `1K`、`1025..2048` → `2K`、`>2048` → `4K`（省略或 `auto` 默认按 `2K` 预估，按实际出图尺寸结算）',
+        en: 'Classified by `max(W,H)`: `<=1024` -> `1K`, `1025..2048` -> `2K`, `>2048` -> `4K` (omitted/`auto` defaults to `2K` estimate and settles on actual output).',
+      },
+    },
+    {
+      label: { zh: '流式 SSE 事件名', en: 'Streaming SSE Events' },
+      value: {
+        zh: '`stream: true` 返回 `text/event-stream`：文生图为 `image_generation.partial_image` / `image_generation.completed`，编辑为 `image_edit.partial_image` / `image_edit.completed`，出错为 `event: error`',
+        en: '`stream: true` returns `text/event-stream`: `image_generation.partial_image` / `image_generation.completed` for generations, `image_edit.partial_image` / `image_edit.completed` for edits, and `event: error` on errors.',
+      },
+    },
+    {
+      label: { zh: '可选异步提交模式', en: 'Optional Async Mode' },
+      value: {
+        zh: '`POST /v1/images/generations/async`、`POST /v1/images/edits/async` → `GET /v1/images/tasks/{task_id}`（返回 `HTTP 202` 与 `imgtask_*`，禁用 `stream: true`）；**仅当站点开启图片对象存储时可用，否则返回 404**',
+        en: '`POST /v1/images/generations/async` & `/edits/async` -> `GET /v1/images/tasks/{task_id}` (`HTTP 202`, `imgtask_*`, `stream: true` forbidden); **requires site image object storage enabled (404 otherwise)**.',
+      },
+    },
+  ],
+  requestParams: [
+    {
+      name: 'model',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'gpt-image-2',
+      description: {
+        zh: '目标模型名，支持任意已授权的 gpt-image-* 前缀（如 gpt-image-2.6-sunburst、gpt-image-2.6-flare、gpt-image-2.5-sunburst、gpt-image-2.5-flare、gpt-image-2、gpt-image-1.5、gpt-image-1）；省略时网关默认填充 gpt-image-2',
+        en: 'Target model ID (any authorized gpt-image-* ID such as gpt-image-2.6-sunburst, gpt-image-2, gpt-image-1.5, gpt-image-1); defaults to gpt-image-2 if omitted.',
+      },
+    },
+    {
+      name: 'prompt',
+      type: 'string',
+      required: { zh: '必填', en: 'Required' },
+      description: {
+        zh: '图片生成或编辑文本描述（部分上游鉴权通道强制非空，建议始终传入清晰描述）',
+        en: 'Generation or editing instruction text (required non-empty on OAuth upstream routes; always provide).',
+      },
+    },
+    {
+      name: 'n',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: '1',
+      description: {
+        zh: '生成图片张数（正整数，默认 1）',
+        en: 'Number of images to generate (positive integer, default 1).',
+      },
+    },
+    {
+      name: 'size',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'auto',
+      description: {
+        zh: '目标尺寸，如 1024x1024 / 1536x1024 / 1024x1536 / 2048x2048 / auto；按 max(W,H) 映射 1K (≤1024) / 2K (1025..2048) / 4K (>2048) 档位',
+        en: 'Output size such as 1024x1024, 1536x1024, 1024x1536, 2048x2048, or auto; mapped to 1K/2K/4K by max(W,H).',
+      },
+    },
+    {
+      name: 'quality',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'auto',
+      description: {
+        zh: '渲染质量：low / medium / high / auto',
+        en: 'Image quality: low / medium / high / auto.',
+      },
+    },
+    {
+      name: 'background',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'auto',
+      description: {
+        zh: '背景透明度控制：transparent（透明背景，推荐搭配 png/webp）/ opaque / auto',
+        en: 'Background transparency: transparent (best with png/webp), opaque, or auto.',
+      },
+    },
+    {
+      name: 'output_format',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'png',
+      description: {
+        zh: '输出图片格式：png / jpeg / webp / gif / svg',
+        en: 'Output format: png / jpeg / webp / gif / svg.',
+      },
+    },
+    {
+      name: 'output_compression',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '有损压缩质量（整数，适用于 jpeg / webp 格式）',
+        en: 'Compression level integer (applicable to jpeg / webp).',
+      },
+    },
+    {
+      name: 'moderation',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'auto',
+      description: {
+        zh: '内容审核严格度：low / auto',
+        en: 'Content moderation strictness: low / auto.',
+      },
+    },
+    {
+      name: 'response_format',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'b64_json',
+      description: {
+        zh: '返回载体：b64_json（默认）或 url。网关差异：API Key 渠道直通上游 url；OAuth 渠道将 b64_json 转为 data:image/<ext>;base64,... Data URI 写入 url（非流式删除 b64_json，流式同时保留 url 与 b64_json）',
+        en: 'Output format: b64_json (default) or url. Gateway behavior: API key routes return upstream url; OAuth routes convert b64_json into a data:image/<ext>;base64,... Data URI in url.',
+      },
+    },
+    {
+      name: 'stream',
+      type: 'boolean',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'false',
+      description: {
+        zh: '是否开启 SSE 流式增量返回（text/event-stream），事件名为 image_generation.* / image_edit.* 与 error',
+        en: 'Enable SSE streaming (text/event-stream) emitting image_generation.* / image_edit.* and error events.',
+      },
+    },
+    {
+      name: 'partial_images',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '开启 stream: true 时最多推送的中间预览图张数（整数）',
+        en: 'Maximum number of partial preview images emitted when stream: true.',
+      },
+    },
+    {
+      name: 'input_fidelity',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '图生图编辑时对参考输入图细节的保真度控制',
+        en: 'Fidelity level for preserving input reference image details during edits.',
+      },
+    },
+    {
+      name: 'style',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '风格引导参数（视具体上游模型支持）',
+        en: 'Optional style guidance parameter (model-dependent).',
+      },
+    },
+    {
+      name: 'image / images / mask',
+      type: 'file | string | object[]',
+      required: { zh: '/v1/images/edits 必填（≥1张）', en: 'Required for /v1/images/edits (>=1 image)' },
+      description: {
+        zh: 'multipart/form-data 支持 image、image[] / image[0]、mask、markup（单 part ≤ 50 MB）；application/json 支持 images（URL/DataURL 字符串或 {"image_url"} / {"url"}）、image、mask。严禁传 file_id（返 400）',
+        en: 'multipart/form-data accepts image, image[]/image[0], mask, markup (<= 50 MB per part); JSON accepts images/image/mask as URL or DataURL. Never pass file_id (returns 400).',
+      },
+    },
+    {
+      name: 'complexity / frame_count / frame_duration_ms / svg / markup',
+      type: 'mixed',
+      required: { zh: '可选（高级原生）', en: 'Optional (Advanced Native)' },
+      description: {
+        zh: '高级原生参数（仅 API Key 直通或原生直调通道支持），含 complexity、动图 frame_count / frame_duration_ms、矢量 svg（{"model","reasoning":{"effort"}}）及标注 markup',
+        en: 'Advanced native options supported on API-key pass-through or direct native routes: complexity, frame_count, frame_duration_ms, svg ({"model","reasoning":{"effort"}}), and markup.',
+      },
+    },
+  ],
+  aliasNotes: [
+    {
+      zh: 'JSON 传图特别限制：请勿传 images[].file_id、image.file_id、mask.file_id 或 markup.file_id，网关会明确返回 HTTP 400 拒绝并要求改用 image_url（公网 URL 或 data:image/...;base64,...）或 multipart/form-data 上传。',
+      en: 'JSON input restriction: images[].file_id, image.file_id, mask.file_id, and markup.file_id are strictly rejected with HTTP 400—use image_url (public URL / DataURL) or multipart/form-data instead.',
+    },
+  ],
+  scenarios: [
+    {
+      id: 'sync-t2i',
+      title: { zh: '1. 同步文生图（POST /v1/images/generations）', en: '1. Sync Text-to-Image (/v1/images/generations)' },
+      description: {
+        zh: '同步直出高质量图片并解码保存 b64_json；请配置充足超时（建议 300~900s）并务必检查返回 JSON 中是否包含 error 字段。',
+        en: 'Generate images synchronously and decode b64_json; use a generous read timeout (300-900s) and always check the parsed JSON for an error field.',
+      },
+      notes: [
+        {
+          zh: '非流式等待期间网关可能输出前导空白保活，首次心跳会提前提交 HTTP 200，因此即使 HTTP 状态为 200 也请务必检查响应体中的 error 字段。',
+          en: 'Non-streaming keepalive whitespace commits HTTP 200 early; always inspect the JSON body for an error field even on HTTP 200.',
+        },
+      ],
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `curl --fail-with-body --max-time 600 -sS -X POST "${base}/v1/images/generations" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "gpt-image-2.6-sunburst",
+    "prompt": "极简工业设计白瓷手冲咖啡壶放在温暖胡桃木台面上，柔和清晨窗光，商业棚拍质感",
+    "n": 1,
+    "size": "1024x1024",
+    "quality": "high",
+    "output_format": "png",
+    "response_format": "b64_json"
+  }' | tee response.json
+
+# 检查延迟报错并解码保存图片（非流式保活可能在 200 正文中返回 error）
+jq -e '.error == null' response.json > /dev/null
+jq -r '.data[0].b64_json' response.json | base64 --decode > output.png`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import base64
+import os
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+# 注意：生图耗时较长且断连不会中止上游出图与计费，请设置充足 timeout，切勿短超时盲目重试
+resp = requests.post(
+    f"{BASE_URL}/v1/images/generations",
+    headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+    json={
+        "model": "gpt-image-2.6-sunburst",
+        "prompt": "极简工业设计白瓷手冲咖啡壶放在温暖胡桃木台面上，柔和清晨窗光，商业棚拍质感",
+        "n": 1,
+        "size": "1024x1024",
+        "quality": "high",
+        "output_format": "png",
+        "response_format": "b64_json",
+    },
+    timeout=600,
+)
+resp.raise_for_status()
+payload = resp.json()
+
+# 非流式空白心跳保活会提前提交 HTTP 200，务必检查 JSON 中的 error 字段
+if payload.get("error"):
+    raise RuntimeError(f"Image generation error: {payload['error']}")
+
+img_bytes = base64.b64decode(payload["data"][0]["b64_json"])
+with open("output.png", "wb") as fp:
+    fp.write(img_bytes)
+print("Saved output.png, usage:", payload.get("usage"))`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+
+export async function generateSyncImage(apiKey: string) {
+  const res = await fetch(\`\${BASE_URL}/v1/images/generations\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: 'gpt-image-2.6-sunburst',
+      prompt: '极简工业设计白瓷手冲咖啡壶放在温暖胡桃木台面上，柔和清晨窗光，商业棚拍质感',
+      n: 1,
+      size: '1024x1024',
+      quality: 'high',
+      output_format: 'png',
+      response_format: 'b64_json',
+    }),
+  })
+  if (!res.ok) throw new Error(await res.text())
+  const data = await res.json()
+
+  // 务必检查延迟报错字段（非流式空白心跳保活可能已提前返回 HTTP 200）
+  if (data.error) {
+    throw new Error(data.error.message || JSON.stringify(data.error))
+  }
+  return {
+    base64: data.data[0].b64_json as string,
+    usage: data.usage,
+  }
+}`
+      },
+    },
+    {
+      id: 'sync-edits',
+      title: { zh: '2. 同步图生图 / 蒙版编辑（POST /v1/images/edits）', en: '2. Sync Image Edit / Mask (/v1/images/edits)' },
+      description: {
+        zh: '支持 multipart/form-data 直传本地图片与透明蒙版（单 part ≤ 50 MB），也支持 application/json 传入公网 image_url 或 DataURL（严禁传 file_id）。',
+        en: 'Edit images via multipart/form-data (<= 50 MB per part) or application/json using public image_url / DataURL (never pass file_id).',
+      },
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `# 方式 A：multipart/form-data 上传本地源图与可选蒙版（单 part 硬上限 50 MB）
+curl --fail-with-body --max-time 600 -sS -X POST "${base}/v1/images/edits" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -F "model=gpt-image-2" \\
+  -F "prompt=将咖啡杯颜色改为祖母绿釉面，背景替换为极简大理石桌面" \\
+  -F "size=1536x1024" \\
+  -F "quality=high" \\
+  -F "output_format=png" \\
+  -F "image[]=@./source.png" \\
+  -F "mask=@./mask.png"
+
+# 方式 B：application/json 传入公网图片 URL（严禁传 file_id）
+curl --fail-with-body --max-time 600 -sS -X POST "${base}/v1/images/edits" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "gpt-image-2",
+    "prompt": "保持产品主体不变，将背景替换为柔和晨光森林木桌",
+    "size": "1536x1024",
+    "images": [
+      { "image_url": "https://your-cdn.example.com/source.png" }
+    ]
+  }'`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import base64
+import os
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+# multipart/form-data 上传本地参考图（单 part <= 50 MB）
+with open("./source.png", "rb") as img_fp:
+    resp = requests.post(
+        f"{BASE_URL}/v1/images/edits",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        data={
+            "model": "gpt-image-2",
+            "prompt": "将咖啡杯颜色改为祖母绿釉面，背景替换为极简大理石桌面",
+            "size": "1536x1024",
+            "quality": "high",
+            "output_format": "png",
+            "input_fidelity": "high",
+        },
+        files=[("image[]", ("source.png", img_fp, "image/png"))],
+        timeout=600,
+    )
+resp.raise_for_status()
+payload = resp.json()
+if payload.get("error"):
+    raise RuntimeError(payload["error"])
+
+with open("edited.png", "wb") as out:
+    out.write(base64.b64decode(payload["data"][0]["b64_json"]))
+print("Saved edited.png")`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+
+export async function editSyncImageMultipart(apiKey: string, sourceFile: File, maskFile?: File) {
+  const form = new FormData()
+  form.append('model', 'gpt-image-2')
+  form.append('prompt', '将咖啡杯颜色改为祖母绿釉面，背景替换为极简大理石桌面')
+  form.append('size', '1536x1024')
+  form.append('quality', 'high')
+  form.append('output_format', 'png')
+  form.append('image[]', sourceFile)
+  if (maskFile) form.append('mask', maskFile)
+
+  // 注意：使用 FormData 时切勿手动设置 Content-Type，由浏览器自动带 boundary
+  const res = await fetch(\`\${BASE_URL}/v1/images/edits\`, {
+    method: 'POST',
+    headers: { Authorization: \`Bearer \${apiKey}\` },
+    body: form,
+  })
+  if (!res.ok) throw new Error(await res.text())
+  const data = await res.json()
+  if (data.error) throw new Error(data.error.message || JSON.stringify(data.error))
+  return data.data[0].b64_json as string
+}`
+      },
+    },
+    {
+      id: 'sync-stream',
+      title: { zh: '3. 流式增量出图（stream: true SSE）', en: '3. SSE Streaming (stream: true)' },
+      description: {
+        zh: '开启 stream: true 与 partial_images 实时接收增量预览图；事件名生成为 image_generation.partial_image / image_generation.completed，编辑为 image_edit.*，出错为 event: error。',
+        en: 'Enable stream: true with partial_images to receive progressive previews via image_generation.* / image_edit.* SSE events.',
+      },
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `curl --fail-with-body -N -X POST "${base}/v1/images/generations" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "gpt-image-2.6-flare",
+    "prompt": "未来主义透明玻璃温室中的悬浮植物园，黄金时刻逆光",
+    "size": "1024x1024",
+    "quality": "medium",
+    "output_format": "png",
+    "stream": true,
+    "partial_images": 2
+  }'`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import json
+import os
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+with requests.post(
+    f"{BASE_URL}/v1/images/generations",
+    headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+    json={
+        "model": "gpt-image-2.6-flare",
+        "prompt": "未来主义透明玻璃温室中的悬浮植物园，黄金时刻逆光",
+        "size": "1024x1024",
+        "stream": True,
+        "partial_images": 2,
+    },
+    stream=True,
+    timeout=600,
+) as resp:
+    resp.raise_for_status()
+    event_name = None
+    for raw_line in resp.iter_lines(decode_unicode=True):
+        if not raw_line:
+            continue
+        if raw_line.startswith("event:"):
+            event_name = raw_line.split(":", 1)[1].strip()
+        elif raw_line.startswith("data:"):
+            data = json.loads(raw_line.split(":", 1)[1].strip())
+            if event_name == "error":
+                raise RuntimeError(data)
+            print(event_name, "b64_len=", len(data.get("b64_json", "")))`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const res = await fetch('${base}/v1/images/generations', {
+  method: 'POST',
+  headers: {
+    Authorization: \`Bearer \${process.env.API_KEY!}\`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    model: 'gpt-image-2.6-flare',
+    prompt: '未来主义透明玻璃温室中的悬浮植物园，黄金时刻逆光',
+    size: '1024x1024',
+    stream: true,
+    partial_images: 2,
+  }),
+})
+if (!res.ok || !res.body) throw new Error(await res.text())
+
+const reader = res.body.getReader()
+const decoder = new TextDecoder()
+let buffer = ''
+while (true) {
+  const { done, value } = await reader.read()
+  if (done) break
+  buffer += decoder.decode(value, { stream: true })
+  const frames = buffer.split('\\n\\n')
+  buffer = frames.pop() ?? ''
+  for (const frame of frames) {
+    const event = frame.match(/^event:\\s*(.+)$/m)?.[1]?.trim()
+    const dataLine = frame.match(/^data:\\s*(.+)$/m)?.[1]
+    if (!dataLine) continue
+    const payload = JSON.parse(dataLine)
+    if (event === 'error') throw new Error(JSON.stringify(payload))
+    console.log(event, payload.b64_json?.length ?? 0)
+  }
+}`
+      },
+    },
+  ],
+  submitResponseTitle: {
+    zh: '非流式响应示例（b64_json & usage）',
+    en: 'Non-Streaming Response (b64_json & usage)',
+  },
+  queryResponseTitle: {
+    zh: 'response_format: "url" 响应示例（URL / Data URI）',
+    en: 'response_format: "url" Response (URL / Data URI)',
+  },
+  submitResponseExample: `{
+  "created": 1796672100,
+  "model": "gpt-image-2.6-sunburst",
+  "size": "1024x1024",
+  "quality": "high",
+  "background": "opaque",
+  "output_format": "png",
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAA...",
+      "revised_prompt": "Minimalist white porcelain pour-over coffee pot on a warm walnut table in soft morning light",
+      "model": "gpt-image-2.6-sunburst",
+      "size": "1024x1024"
+    }
+  ],
+  "usage": {
+    "input_tokens": 38,
+    "output_tokens": 4160,
+    "total_tokens": 4198,
+    "input_tokens_details": {
+      "text_tokens": 38,
+      "image_tokens": 0,
+      "cached_tokens": 0
+    },
+    "output_tokens_details": {
+      "image_tokens": 4160
+    }
+  }
+}`,
+  queryResponseExample: `{
+  "created": 1796672150,
+  "model": "gpt-image-2",
+  "size": "1536x1024",
+  "output_format": "png",
+  "data": [
+    {
+      "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...",
+      "size": "1536x1024"
+    }
+  ],
+  "usage": {
+    "input_tokens": 240,
+    "output_tokens": 6208,
+    "total_tokens": 6448,
+    "input_tokens_details": {
+      "text_tokens": 40,
+      "image_tokens": 200,
+      "cached_tokens": 0
+    },
+    "output_tokens_details": {
+      "image_tokens": 6208
+    }
+  }
+}`,
+  responseNotes: [
+    {
+      zh: 'response_format: "url" 网关差异：API Key 渠道直通上游返回的 URL；OAuth 渠道自动将 b64_json 转为 data:image/<ext>;base64,... Data URI 写入 url 字段（非流式自动移除 b64_json，流式事件中同时保留 url 与 b64_json）。',
+      en: 'response_format: "url" behavior: API key routes pass through upstream URLs; OAuth routes convert b64_json into a data:image/<ext>;base64,... Data URI in url (b64_json removed in non-streaming, kept alongside url in SSE).',
+    },
+    {
+      zh: 'usage 字段仅在上游返回 Token 统计时附带，包含 input_tokens、output_tokens、total_tokens 以及 input_tokens_details / output_tokens_details 明细。',
+      en: 'usage is included when returned by upstream, containing input_tokens, output_tokens, total_tokens, and input/output_tokens_details.',
+    },
+  ],
+  extraResponseExamples: [
+    {
+      title: { zh: '流式 SSE 事件示例（stream: true）', en: 'Streaming SSE Events Example (stream: true)' },
+      description: {
+        zh: '文生图发送 image_generation.* 事件，图生图编辑发送 image_edit.* 事件；发生错误时推送 event: error。',
+        en: 'Generations emit image_generation.* events, edits emit image_edit.* events, and failures emit event: error.',
+      },
+      lang: 'text',
+      json: `event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"iVBORw0KGgo..."}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"iVBORw0KGgo...","size":"1024x1024","output_format":"png","usage":{"input_tokens":32,"output_tokens":4160,"total_tokens":4192}}`,
+    },
+  ],
+  statusMachine: [],
+  gatewayNotices: [
+    {
+      title: {
+        zh: '非流式空白心跳保活机制（务必检查 JSON 内 error 字段）',
+        en: 'Non-Streaming Whitespace Keepalive (Always Check JSON error)',
+      },
+      detail: {
+        zh: '服务端在长耗时生图等待期间可周期输出合法 JSON 前导空白（" \\n"）以防止反向代理空闲超时断连；首次心跳会提前提交 HTTP 200，若上游随后失败将以 {"error":{...}} JSON 返回。客户端务必检查响应体中的 error 字段。如需关闭心跳以保留原始 HTTP 错误状态码，可在请求头携带 X-Codex-Image-Turn-Id（需确保反代与客户端超时 ≥ 900 秒）。',
+        en: 'During long non-streaming renders, the gateway may emit valid JSON leading whitespace (" \\n") as keepalive, which commits HTTP 200 early—subsequent failures arrive as {"error":{...}} JSON. Always check for error in the parsed body. Pass header X-Codex-Image-Turn-Id to disable keepalive and preserve raw HTTP status codes (requires >= 900s proxy timeout).',
+      },
+    },
+    {
+      title: {
+        zh: '断连不中断上游出图与计费（切勿短超时盲目重试）',
+        en: 'Client Disconnect Does NOT Cancel Upstream Generation or Billing',
+      },
+      detail: {
+        zh: '网关对上游生图调用使用独立排空上下文（默认最长 900 秒），即使客户端提前超时断连，上游仍可能继续完成出图并正常计费。请将 HTTP 读取超时设为 ≥ 300~600 秒，避免盲目自动重试导致重复扣费。',
+        en: 'Upstream generation runs on a detached drain context (default up to 900s). Disconnecting early does not abort upstream work or billing. Configure generous read timeouts (300-600s+) and avoid blind retries.',
+      },
+    },
+    {
+      title: {
+        zh: '1K / 2K / 4K 尺寸分档判定与路由规则',
+        en: '1K / 2K / 4K Size Tier Classification',
+      },
+      detail: {
+        zh: '按最长边 max(W, H) 判定：<= 1024 归为 1K、1025..2048 归为 2K、> 2048 归为 4K；未传 size 或传 auto 时默认按 2K 预估，完成后优先按实际出图尺寸结算。若目标尺寸超出当前分组允许档位，网关将返回 HTTP 400。',
+        en: 'Classified by max(W, H): <= 1024 -> 1K, 1025..2048 -> 2K, > 2048 -> 4K (omitted/"auto" defaults to 2K estimate and settles on actual output). Unsupported size tiers return HTTP 400.',
+      },
+    },
+    {
+      title: {
+        zh: '严禁传 file_id & multipart 50 MB 限制',
+        en: 'file_id Forbidden & 50 MB Multipart Limit',
+      },
+      detail: {
+        zh: 'JSON 请求中任何 file_id 字段（images[].file_id / image.file_id / mask.file_id / markup.file_id）均会被网关以 HTTP 400 明确拒绝，请改用公网 image_url、DataURL 或 multipart/form-data 上传（单 part 上限 50 MB / 52,428,800 字节）。',
+        en: 'Any file_id field in JSON requests is rejected with HTTP 400—pass public image_url, DataURL, or multipart/form-data (max 50 MB / 52,428,800 bytes per part).',
+      },
+    },
+  ],
+  troubleshooting: [
+    {
+      condition: { zh: 'HTTP 400 file_id_not_supported / 缺少输入图', en: 'HTTP 400 file_id Rejected / Missing Input Image' },
+      cause: {
+        zh: 'JSON 请求传入了 file_id，或调用 /v1/images/edits 未传入至少 1 张输入图，或 multipart 单 part 超过 50 MB',
+        en: 'Passed file_id in JSON, called /v1/images/edits without >=1 input image, or multipart part exceeded 50 MB.',
+      },
+      solution: {
+        zh: '将 file_id 改为公网 image_url / DataURL 或改用 multipart/form-data；压缩单张参考图至 50 MB 以内',
+        en: 'Replace file_id with image_url / DataURL or multipart/form-data, and keep each part <= 50 MB.',
+      },
+    },
+    {
+      condition: { zh: 'HTTP 200 但响应 JSON 含 error 字段', en: 'HTTP 200 With JSON error Payload' },
+      cause: {
+        zh: '非流式空白心跳保活已提前提交 HTTP 200，随后上游审核拦截或推理超时',
+        en: 'Non-streaming keepalive committed HTTP 200 before upstream moderation block or timeout occurred.',
+      },
+      solution: {
+        zh: '解析响应 JSON 后始终先判断 payload.error；若需保留真实非 200 状态码，可传请求头 X-Codex-Image-Turn-Id（需反代超时 ≥ 900s）',
+        en: 'Always check payload.error after JSON parsing; or send X-Codex-Image-Turn-Id to disable keepalive when proxy timeout >= 900s.',
+      },
+    },
+    {
+      condition: { zh: 'HTTP 403 permission_error / HTTP 404 async 端点不可用', en: 'HTTP 403 Permission Error / HTTP 404 Async Unavailable' },
+      cause: {
+        zh: 'API Key 所属分组不是 OpenAI/聚合分组或未开启图片生成权限（403）；或调用 /v1/images/*/async 但站点未开启对象存储（404）',
+        en: 'API key group lacks OpenAI image permission (403), or /v1/images/*/async called while image object storage is disabled (404).',
+      },
+      solution: {
+        zh: '通过 GET /v1/models 核对当前 Key 可用模型并切换至已授权分组；未开启异步存储时请直接使用同步 /v1/images/generations 与 /v1/images/edits',
+        en: 'Verify models via GET /v1/models and use an authorized group; use synchronous /v1/images/generations and /v1/images/edits when async storage is not enabled.',
+      },
+    },
+    {
+      condition: { zh: '客户端超时断连后仍产生扣费', en: 'Charged After Client Timeout Disconnect' },
+      cause: {
+        zh: '客户端超时设置过短主动断开连接，但后端独立排空上下文仍在完成上游出图并正常结算',
+        en: 'Client timed out early while the backend detached drain context completed upstream generation and settled billing.',
+      },
+      solution: {
+        zh: '将客户端及反向代理读取超时调大至 300~900 秒，或改用 stream: true SSE 保持连接活跃，切勿盲目短超时重试',
+        en: 'Increase read timeouts to 300-900s or use stream: true SSE; avoid blind short-timeout retries.',
+      },
+    },
+  ],
+}
+
+// ── Exported Full Catalog (13 Docs: 10 Video + 1 Audio + 1 Async Image + 1 Sync Image) ──
 
 export const ASYNC_MODEL_DOCS: readonly AsyncModelDocSpec[] = [
   ...VIDEO_MODEL_DOCS,
   SEED_AUDIO_DOC,
   SEEDREAM_IMAGE_DOC,
+  GPT_IMAGE_SYNC_DOC,
 ] as const
 
 export const ASYNC_MODEL_IDS: readonly string[] = ASYNC_MODEL_DOCS.map((doc) => doc.id)
@@ -2683,13 +4958,17 @@ const MODEL_DOC_INDEX: Record<string, AsyncModelDocSpec> = (() => {
 export function canonicalizeAsyncModelId(raw: string | null | undefined): string {
   const key = (raw ?? '').trim().toLowerCase()
   if (!key) return ''
-  return MODEL_DOC_INDEX[key]?.id ?? key
+  if (MODEL_DOC_INDEX[key]) return MODEL_DOC_INDEX[key].id
+  if (key.startsWith('gpt-image-')) return GPT_IMAGE_SYNC_DOC.id
+  return key
 }
 
 export function getAsyncModelDoc(modelId: string | null | undefined): AsyncModelDocSpec | undefined {
   const key = (modelId ?? '').trim().toLowerCase()
   if (!key) return undefined
-  return MODEL_DOC_INDEX[key]
+  if (MODEL_DOC_INDEX[key]) return MODEL_DOC_INDEX[key]
+  if (key.startsWith('gpt-image-')) return GPT_IMAGE_SYNC_DOC
+  return undefined
 }
 
 // ── Live Model Plaza Extraction (Runtime Type-Safe, Compatible Before/After Plaza Extension) ──
@@ -2700,6 +4979,87 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function toFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function formatSyncTierLabel(interval: Record<string, unknown>): string {
+  if (typeof interval.tier_label === 'string' && interval.tier_label.trim()) {
+    return interval.tier_label.trim()
+  }
+  const minTokens = toFiniteNumber(interval.min_tokens) ?? 0
+  const maxTokens = toFiniteNumber(interval.max_tokens)
+  const fmt = (n: number) => {
+    if (n >= 1_000_000) return `${Math.round((n / 1_000_000) * 100) / 100}M`
+    if (n >= 1_000) return `${Math.round((n / 1_000) * 100) / 100}K`
+    return String(n)
+  }
+  return maxTokens == null ? `>${fmt(minTokens)}` : `≤${fmt(maxTokens)}`
+}
+
+function parseLiveSyncImageModelPrice(
+  modelName: string,
+  rawPricing: unknown,
+  baseEffectiveRate: number,
+  imageRateIndependent: boolean,
+  imageRateMultiplier: number
+): LiveSyncImageModelPrice | undefined {
+  if (!isRecord(rawPricing)) {
+    return {
+      modelName,
+      billingMode: 'image',
+      effectiveRate: imageRateIndependent ? imageRateMultiplier : baseEffectiveRate,
+      usesIndependentImageRate: imageRateIndependent,
+    }
+  }
+
+  const billingMode = typeof rawPricing.billing_mode === 'string' && rawPricing.billing_mode ? rawPricing.billing_mode : 'token'
+  const usesIndependentImageRate = billingMode === 'image' && imageRateIndependent
+  const effectiveRate = usesIndependentImageRate ? imageRateMultiplier : baseEffectiveRate
+
+  const tiers: LiveSyncImageTierPrice[] = []
+  if (Array.isArray(rawPricing.intervals)) {
+    for (const rawIv of rawPricing.intervals) {
+      if (!isRecord(rawIv)) continue
+      const p = toFiniteNumber(rawIv.per_request_price)
+      if (p !== undefined) {
+        tiers.push({
+          label: formatSyncTierLabel(rawIv),
+          price: p,
+        })
+      }
+    }
+  }
+
+  const perRequestPrice = toFiniteNumber(rawPricing.per_request_price)
+  const inputPrice = toFiniteNumber(rawPricing.input_price)
+  const outputPrice = toFiniteNumber(rawPricing.output_price)
+  const imageInputPrice = toFiniteNumber(rawPricing.image_input_price)
+  const imageOutputPrice = toFiniteNumber(rawPricing.image_output_price)
+  const cacheReadPrice = toFiniteNumber(rawPricing.cache_read_price)
+
+  return {
+    modelName,
+    billingMode,
+    effectiveRate,
+    usesIndependentImageRate,
+    perRequestPrice,
+    tiers: tiers.length > 0 ? tiers : undefined,
+    inputPrice,
+    outputPrice,
+    imageInputPrice,
+    imageOutputPrice,
+    cacheReadPrice,
+  }
+}
+
+function hasSyncImagePricingValues(item: LiveSyncImageModelPrice): boolean {
+  return (
+    Boolean(item.tiers && item.tiers.length > 0) ||
+    item.perRequestPrice !== undefined ||
+    item.inputPrice !== undefined ||
+    item.outputPrice !== undefined ||
+    item.imageInputPrice !== undefined ||
+    item.imageOutputPrice !== undefined
+  )
 }
 
 function parseLiveAsyncPricing(raw: unknown): LiveAsyncPricing | undefined {
@@ -2782,6 +5142,10 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
     const rateMultiplier = toFiniteNumber(rawGroup.rate_multiplier) ?? 1
     const userRateMultiplier = toFiniteNumber(rawGroup.user_rate_multiplier)
     const effectiveRate = userRateMultiplier ?? rateMultiplier
+    const imageRateIndependent = rawGroup.image_rate_independent === true
+    const imageRateMultiplier = toFiniteNumber(rawGroup.image_rate_multiplier) ?? 1
+
+    const syncImageModels: LiveSyncImageModelPrice[] = []
 
     for (const rawModel of rawGroup.models) {
       if (!isRecord(rawModel)) continue
@@ -2791,8 +5155,30 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
         ''
       if (!rawName) continue
 
+      const modelPlatform =
+        (typeof rawModel.platform === 'string' && rawModel.platform.trim()) || groupPlatform
+
       const doc = getAsyncModelDoc(rawName)
       if (!doc) continue
+
+      if (doc.mediaType === 'sync_image') {
+        // Match OpenAI sync gpt-image* models only (skip async_image platform if any)
+        const normalizedPlatform = modelPlatform.toLowerCase()
+        if (normalizedPlatform && normalizedPlatform !== 'openai' && normalizedPlatform !== 'composite') {
+          continue
+        }
+        const parsed = parseLiveSyncImageModelPrice(
+          rawName,
+          rawModel.pricing,
+          effectiveRate,
+          imageRateIndependent,
+          imageRateMultiplier
+        )
+        if (parsed && !syncImageModels.some((m) => m.modelName.toLowerCase() === rawName.toLowerCase())) {
+          syncImageModels.push(parsed)
+        }
+        continue
+      }
 
       const asyncPricing = parseLiveAsyncPricing(rawModel.async_pricing)
       const pricingConfigured =
@@ -2809,7 +5195,7 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
         groupName,
         groupDescription,
         isExclusive,
-        platform: (typeof rawModel.platform === 'string' && rawModel.platform) || groupPlatform || doc.platform,
+        platform: modelPlatform || doc.platform,
         rateMultiplier,
         userRateMultiplier,
         effectiveRate,
@@ -2827,9 +5213,69 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
         byModel[doc.id].push(entry)
       }
     }
+
+    if (syncImageModels.length > 0) {
+      syncImageModels.sort((a, b) => b.modelName.localeCompare(a.modelName))
+      const syncEntry: LiveModelGroupPrice = {
+        groupId,
+        groupName,
+        groupDescription,
+        isExclusive,
+        platform: groupPlatform || 'openai',
+        rateMultiplier,
+        userRateMultiplier,
+        effectiveRate,
+        imageRateIndependent,
+        imageRateMultiplier,
+        pricingConfigured: syncImageModels.some((item) => hasSyncImagePricingValues(item)),
+        mediaType: 'sync_image',
+        syncImageModels,
+      }
+      if (!byModel[GPT_IMAGE_SYNC_DOC.id]) {
+        byModel[GPT_IMAGE_SYNC_DOC.id] = []
+      }
+      if (
+        !byModel[GPT_IMAGE_SYNC_DOC.id].some(
+          (existing) => existing.groupId === syncEntry.groupId && existing.groupName === syncEntry.groupName
+        )
+      ) {
+        byModel[GPT_IMAGE_SYNC_DOC.id].push(syncEntry)
+      }
+    }
   }
 
   return byModel
+}
+
+export function formatSyncImageModelSummary(
+  item: LiveSyncImageModelPrice,
+  locale: AsyncDocLocale = 'zh'
+): string {
+  const isEn = locale === 'en'
+  if (item.tiers && item.tiers.length > 0) {
+    const unit = item.billingMode === 'image' ? (isEn ? '/img' : '/张') : isEn ? '/req' : '/次'
+    return item.tiers.map((t) => `${t.label}: ${formatAsyncPrice(t.price, item.effectiveRate)}${unit}`).join(' · ')
+  }
+  if (item.perRequestPrice !== undefined) {
+    const unit = item.billingMode === 'image' ? (isEn ? '/img' : '/张') : isEn ? '/req' : '/次'
+    return `${formatAsyncPrice(item.perRequestPrice, item.effectiveRate)}${unit}`
+  }
+  const parts: string[] = []
+  if (item.inputPrice !== undefined) {
+    parts.push(`${isEn ? 'Text In' : '文本输入'} ${formatTokenMillionPrice(item.inputPrice, item.effectiveRate)}/1M`)
+  }
+  if (item.imageInputPrice !== undefined) {
+    parts.push(`${isEn ? 'Img In' : '图片输入'} ${formatTokenMillionPrice(item.imageInputPrice, item.effectiveRate)}/1M`)
+  }
+  if (item.imageOutputPrice !== undefined) {
+    parts.push(`${isEn ? 'Img Out' : '图片输出'} ${formatTokenMillionPrice(item.imageOutputPrice, item.effectiveRate)}/1M`)
+  } else if (item.outputPrice !== undefined) {
+    parts.push(`${isEn ? 'Out' : '输出'} ${formatTokenMillionPrice(item.outputPrice, item.effectiveRate)}/1M`)
+  }
+  if (item.cacheReadPrice !== undefined) {
+    parts.push(`${isEn ? 'Cache' : '缓存读取'} ${formatTokenMillionPrice(item.cacheReadPrice, item.effectiveRate)}/1M`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : '-'
 }
 
 // ── Markdown Generator & Browser Downloader ──
@@ -2841,7 +5287,7 @@ function renderLivePricingMarkdown(
 ): string {
   const isEn = locale === 'en'
   const lines: string[] = []
-  lines.push(isEn ? '## Live Group Availability & Pricing' : '## 二、当前可用分组与实时价格')
+  lines.push(isEn ? '## 2. Live Group Availability & Pricing' : '## 二、当前可用分组与实时价格')
   lines.push('')
 
   if (!liveGroupPrices || liveGroupPrices.length === 0) {
@@ -2863,6 +5309,43 @@ function renderLivePricingMarkdown(
       `### ${isEn ? 'Group' : '分组'}：\`${gp.groupName}\`（${isEn ? 'Effective Rate' : '生效倍率'}：\`${rateLabel}\`${exclusiveTag}）`
     )
     lines.push('')
+
+    if (doc.mediaType === 'sync_image') {
+      const models = gp.syncImageModels ?? []
+      if (!gp.pricingConfigured || models.length === 0) {
+        lines.push(isEn ? '> Pricing is not configured in this group yet.' : '> 该分组暂未配置此系列模型单价，请联系管理员确认。')
+        lines.push('')
+        continue
+      }
+      lines.push(
+        isEn
+          ? '| Model | Billing Mode | Effective Price (¥) | Rate |'
+          : '| 模型 | 计费模式 | 实付单价（¥） | 生效倍率 |'
+      )
+      lines.push('| --- | --- | --- | ---: |')
+      for (const item of models) {
+        const modeLabel =
+          item.billingMode === 'image'
+            ? isEn
+              ? 'Per Image'
+              : '按图计费'
+            : item.billingMode === 'per_request'
+              ? isEn
+                ? 'Per Request'
+                : '按次计费'
+              : isEn
+                ? 'Token'
+                : 'Token 计费'
+        const rateText = item.usesIndependentImageRate
+          ? `${item.effectiveRate}x (${isEn ? 'image rate' : '图片独立倍率'})`
+          : `${item.effectiveRate}x`
+        lines.push(
+          `| \`${item.modelName}\` | ${modeLabel} | ${escapeMdCell(formatSyncImageModelSummary(item, locale))} | ${rateText} |`
+        )
+      }
+      lines.push('')
+      continue
+    }
 
     if (!gp.pricingConfigured || !gp.asyncPricing) {
       lines.push(isEn ? '> Pricing is not configured in this group yet.' : '> 该分组暂未配置此模型单价，请联系管理员确认。')
@@ -2940,6 +5423,97 @@ function renderLivePricingMarkdown(
   return lines.join('\n').trimEnd()
 }
 
+function renderIntegratedOssSectionMarkdown(
+  doc: AsyncModelDocSpec,
+  baseUrl: string,
+  locale: AsyncDocLocale
+): string {
+  const isEn = locale === 'en'
+  const presignParamRows = OSS_PRESIGN_REQUEST_PARAMS.map(
+    (p) =>
+      `| \`${p.name}\` | \`${p.type}\` | ${escapeMdCell(pickText(p.required, locale))} | ${p.defaultValue ? `\`${p.defaultValue}\`` : '—'} | ${escapeMdCell(pickText(p.description, locale))} |`
+  )
+  const mimeRows = OSS_MIME_WHITELIST.map(
+    (row) =>
+      `| \`${row.mediaType}\` | ${escapeMdCell(row.mimes)} | ${escapeMdCell(pickText(row.extensions, locale))} |`
+  )
+  const corsRows = OSS_CORS_RULES.map(
+    (row) => `| \`${row.item}\` | ${escapeMdCell(pickText(row.value, locale))} |`
+  )
+
+  return [
+    isEn
+      ? '## 3. Recommended End-to-End Flow: Auto-Upload Reference Media to OSS -> Submit Task (<= 50 MB)'
+      : '## 三、一体化推荐接入流程：参考素材自动直传 OSS → 提交任务（≤ 50 MB）',
+    '',
+    isEn
+      ? 'When submitting a task with local reference images, videos, or audio files, integrate OSS direct upload directly inside your submission pipeline: **1) Call `POST /v1/media/upload-presign` (alias `POST /v1/uploads/presign`; no root alias without `/v1`) -> 2) Upload directly to OSS (PUT or POST) -> 3) Pass `public_url` into task creation -> 4) Poll status -> 5) Fetch output**.'
+      : '当任务携带本地参考图片、视频或音频时，推荐在一次任务提交流程中自动集成 OSS 直传：**① 调用 `POST /v1/media/upload-presign`（兼容 `POST /v1/uploads/presign`，无不带 `/v1` 前缀别名）→ ② 客户端直传 OSS 拿到 `public_url` → ③ 自动带入任务参数提交生成 → ④ 轮询状态 → ⑤ 获取产物**。单文件硬上限 `52,428,800` 字节（50 MB），文件流量不经过应用服务器。',
+    '',
+    isEn ? '### End-to-End cURL (Auto OSS Upload -> Task Submit -> Poll)' : '### 一体化代码范例：cURL（自动直传 OSS → 提交任务 → 轮询）',
+    '',
+    '```bash',
+    buildIntegratedUploadCurl(doc, baseUrl),
+    '```',
+    '',
+    isEn ? '### End-to-End Python (Auto OSS Upload -> Task Submit -> Poll)' : '### 一体化代码范例：Python（自动直传 OSS → 提交任务 → 轮询）',
+    '',
+    '```python',
+    buildIntegratedUploadPython(doc, baseUrl),
+    '```',
+    '',
+    isEn
+      ? '### End-to-End TypeScript / Browser (PUT & POST `form_fields` -> Task Submit -> Poll)'
+      : '### 一体化代码范例：TypeScript / Browser（支持 PUT 与 POST `form_fields` → 提交任务 → 轮询）',
+    '',
+    '```typescript',
+    buildIntegratedUploadTypeScript(doc, baseUrl),
+    '```',
+    '',
+    isEn ? '### `POST /v1/media/upload-presign` Request Parameters' : '### `POST /v1/media/upload-presign` 请求参数规范',
+    '',
+    isEn
+      ? '| Parameter | Type | Required | Default | Rules & Description |'
+      : '| 字段名 | 类型 | 必填 | 默认值 | 校验规则与说明 |',
+    '| --- | --- | --- | --- | --- |',
+    ...presignParamRows,
+    '',
+    isEn ? '### Supported MIME Allowlist & Extensions' : '### MIME 白名单与允许扩展名',
+    '',
+    isEn
+      ? '| `media_type` | Allowed `content_type` | Allowed Extensions |'
+      : '| `media_type` | 允许的 `content_type` | 允许扩展名 |',
+    '| --- | --- | --- |',
+    ...mimeRows,
+    '',
+    isEn
+      ? '### Presign Response (`upload_mode: "put"`, Default — Top-Level JSON, No `{code, data}`, No `expires_in`)'
+      : '### 预签名响应示例：`upload_mode: "put"`（默认，顶层直出无 `{code, data}`，无 `expires_in`）',
+    '',
+    '```json',
+    OSS_PRESIGN_RESPONSE_EXAMPLE,
+    '```',
+    '',
+    isEn
+      ? '### Presign Response (`upload_mode: "post"` — Uses `form_fields`, Append `file` Last)'
+      : '### 预签名响应示例：`upload_mode: "post"`（返回 `form_fields`，提交时 `file` 必须是最后一个字段）',
+    '',
+    '```json',
+    OSS_PRESIGN_POST_RESPONSE_EXAMPLE,
+    '```',
+    '',
+    isEn ? '### Browser Direct-Upload Notes' : '### 浏览器直传注意事项',
+    '',
+    ...OSS_BROWSER_NOTES.map((n) => `- ${pickText(n, locale)}`),
+    '',
+    isEn ? '### Minimal OSS Bucket CORS Configuration' : '### OSS Bucket CORS 最小配置指引',
+    '',
+    isEn ? '| CORS Setting | Recommended Value |' : '| 配置项 | 最小推荐配置 |',
+    '| --- | --- |',
+    ...corsRows,
+  ].join('\n')
+}
+
 export function generateModelDocMarkdown(
   doc: AsyncModelDocSpec,
   options: GenerateModelDocMarkdownOptions = {}
@@ -2948,18 +5522,30 @@ export function generateModelDocMarkdown(
   const isEn = locale === 'en'
   const baseUrl = normalizeBaseUrl(options.baseUrl)
   const sections: string[] = []
+  let secNo = 1
+  const zhNum = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一']
+  const heading = (zhTitle: string, enTitle: string) => {
+    const idx = secNo++
+    return isEn ? `## ${idx}. ${enTitle}` : `## ${zhNum[idx - 1] ?? idx}、${zhTitle}`
+  }
 
   // Header
+  const docTitleSuffix = isEn ? 'API Documentation' : doc.isSync ? '同步接口文档' : '异步接口文档'
   sections.push(
     [
-      `# ${doc.displayName} (\`${doc.id}\`) ${isEn ? 'API Documentation' : '异步接口文档'}`,
+      `# ${doc.displayName} (\`${doc.id}\`) ${docTitleSuffix}`,
       '',
       pickText(doc.summary, locale),
       '',
       `- **${isEn ? 'Canonical Model ID' : '标准模型 ID'}**：\`${doc.id}\``,
+      ...(doc.modelFamily?.length
+        ? [
+            `- **${isEn ? 'Built-in Model Family' : '覆盖模型系列'}**：${doc.modelFamily.map((m) => `\`${m}\``).join('、')}（${isEn ? 'actual availability subject to `GET /v1/models` & Model Plaza' : '实际可用以 `GET /v1/models` 与模型广场为准'}）`,
+          ]
+        : []),
       `- **${isEn ? 'Base URL' : '服务地址（Base URL）'}**：\`${baseUrl}\``,
       `- **${isEn ? 'Authentication' : '鉴权请求头'}**：\`Authorization: Bearer $API_KEY\``,
-      ...(doc.mediaType === 'video'
+      ...(doc.supportsIdempotency
         ? [
             `- **${isEn ? 'Idempotency Header (Recommended)' : '幂等请求头（推荐）'}**：\`Idempotency-Key: <unique-key>\``,
           ]
@@ -2969,7 +5555,7 @@ export function generateModelDocMarkdown(
     ].join('\n')
   )
 
-  // Endpoints
+  // 1. Endpoints
   const endpointRows = doc.endpoints.map((ep) => {
     const fullPath = `${ep.method} ${baseUrl}${ep.path}`
     const compat = ep.compatPaths?.length ? ep.compatPaths.map((p) => `\`${p}\``).join('、') : '—'
@@ -2977,7 +5563,7 @@ export function generateModelDocMarkdown(
   })
   sections.push(
     [
-      isEn ? '## 1. Unified API Endpoints' : '## 一、接口概览',
+      heading('接口概览', 'API Endpoints'),
       '',
       isEn
         ? '| Purpose | Recommended Endpoint | Compatible Endpoints | Description |'
@@ -2987,39 +5573,15 @@ export function generateModelDocMarkdown(
     ].join('\n')
   )
 
-  // Live Group Pricing
+  // 2. Live Group Pricing (advance secNo to stay aligned)
+  secNo++
   sections.push(renderLivePricingMarkdown(doc, options.liveGroupPrices, locale))
 
-  // Reference Media Direct Upload (<= 50MB)
-  sections.push(
-    [
-      isEn
-        ? '## 3. Reference Media Direct Upload (Optional, <= 50 MB)'
-        : '## 三、参考素材安全直传（可选，≤ 50 MB）',
-      '',
-      isEn
-        ? 'When reference images, videos, or audio files are stored locally or behind private networks, call `POST /v1/media/upload-presign` (alias `/v1/uploads/presign`) to request a single-use presigned direct upload URL. Upload reference media directly to object storage to obtain a public URL without passing through the application server (hard single-file size limit: **50 MB**), then pass the returned `public_url` into your async generation request.'
-        : '若参考图片、视频或音频位于本地或内网，可先调用 `POST /v1/media/upload-presign`（兼容 `/v1/uploads/presign`）申请单次安全直传地址，将参考素材直接上传至对象存储获取公网 URL，不经过应用服务器，单文件 **≤ 50 MB**；上传完成后将返回的 `public_url` 传入异步生成任务即可。',
-      '',
-      isEn ? '### Presign Response Example' : '### 预签名响应示例',
-      '',
-      '```json',
-      OSS_PRESIGN_RESPONSE_EXAMPLE,
-      '```',
-      '',
-      '### cURL',
-      '',
-      '```bash',
-      buildOssPresignCurl(baseUrl, doc.mediaType),
-      '```',
-      '',
-      '### Python',
-      '',
-      '```python',
-      buildOssPresignPython(baseUrl, doc.mediaType),
-      '```',
-    ].join('\n')
-  )
+  // 3. Integrated OSS Direct Upload Workflow (async docs only)
+  if (!doc.isSync) {
+    secNo++
+    sections.push(renderIntegratedOssSectionMarkdown(doc, baseUrl, locale))
+  }
 
   // Model Specs & Billing
   const specRows = doc.specs.map(
@@ -3027,7 +5589,7 @@ export function generateModelDocMarkdown(
   )
   sections.push(
     [
-      isEn ? '## 4. Model Specifications & Billing Rules' : '## 四、模型规格矩阵与计费规则',
+      heading('模型规格矩阵与计费规则', 'Model Specifications & Billing Rules'),
       '',
       isEn ? '| Specification | Details |' : '| 规格项 | 说明 |',
       '| --- | --- |',
@@ -3050,7 +5612,7 @@ export function generateModelDocMarkdown(
   })
   sections.push(
     [
-      isEn ? '## 5. Request Parameters' : '## 五、核心请求参数',
+      heading('核心请求参数', 'Request Parameters'),
       '',
       isEn
         ? '| Parameter | Type | Required | Default | Description |'
@@ -3063,12 +5625,12 @@ export function generateModelDocMarkdown(
     ].join('\n')
   )
 
-  // Scenarios (cURL + Python)
+  // Scenarios (cURL + Python + TypeScript)
   const scenarioBlocks = doc.scenarios.map((sc) => {
     const noteLines = sc.notes?.length
       ? ['', ...sc.notes.map((n) => `> ${pickText(n, locale)}`)]
       : []
-    return [
+    const parts = [
       `### ${pickText(sc.title, locale)}`,
       '',
       pickText(sc.description, locale),
@@ -3085,39 +5647,61 @@ export function generateModelDocMarkdown(
       '```python',
       sc.buildPython(baseUrl),
       '```',
-    ].join('\n')
+    ]
+    if (sc.buildTypeScript) {
+      parts.push('', '#### TypeScript', '', '```typescript', sc.buildTypeScript(baseUrl), '```')
+    }
+    return parts.join('\n')
   })
   sections.push(
     [
-      isEn ? '## 6. Code Examples (cURL & Python)' : '## 六、多场景代码示例（cURL / Python）',
+      heading('多场景代码示例（cURL / Python / TypeScript）', 'Code Examples (cURL / Python / TypeScript)'),
       '',
       ...scenarioBlocks,
     ].join('\n\n')
   )
 
-  // Responses & Layer Metadata
+  // Responses & Layer Metadata & Status Machine
+  const submitRespHeading = doc.submitResponseTitle
+    ? pickText(doc.submitResponseTitle, locale)
+    : isEn
+      ? 'Task Submission Response'
+      : '创建任务响应示例'
+  const queryRespHeading = doc.queryResponseTitle
+    ? pickText(doc.queryResponseTitle, locale)
+    : isEn
+      ? 'Task Query Completed Response'
+      : '查询任务完成响应示例'
+
   const responseParts: string[] = [
-    isEn ? '## 7. Response Examples & Status Machine' : '## 七、响应示例与状态机',
+    heading(
+      doc.statusMachine.length > 0 ? '响应示例与状态机' : '响应示例',
+      doc.statusMachine.length > 0 ? 'Response Examples & Status Machine' : 'Response Examples'
+    ),
     '',
-    isEn ? '### Task Submission Response' : '### 创建任务响应示例',
+    `### ${submitRespHeading}`,
     '',
     '```json',
     doc.submitResponseExample,
     '```',
     '',
-    isEn ? '### Task Query Completed Response' : '### 查询任务完成响应示例',
+    `### ${queryRespHeading}`,
     '',
     '```json',
     doc.queryResponseExample,
     '```',
   ]
 
+  if (doc.responseNotes?.length) {
+    responseParts.push('', ...doc.responseNotes.map((n) => `> ${pickText(n, locale)}`))
+  }
+
   for (const extra of doc.extraResponseExamples ?? []) {
     responseParts.push('', `### ${pickText(extra.title, locale)}`)
     if (extra.description) {
       responseParts.push('', pickText(extra.description, locale))
     }
-    responseParts.push('', '```json', extra.json, '```')
+    responseParts.push('', `\`\`\`${extra.lang ?? 'json'}`, extra.json, '```')
   }
 
   if (doc.layerMetadataFields?.length) {
@@ -3133,23 +5717,55 @@ export function generateModelDocMarkdown(
     )
   }
 
-  responseParts.push(
-    '',
-    isEn ? '### Task Status Machine' : '### 统一状态机说明',
-    '',
-    isEn ? '| Status | Meaning | Recommended Action |' : '| 状态 | 含义 | 处理建议 |',
-    '| --- | --- | --- |',
-    ...doc.statusMachine.map(
-      (s) =>
-        `| \`${s.status}\` | ${escapeMdCell(pickText(s.meaning, locale))} | ${escapeMdCell(pickText(s.action, locale))} |`
+  if (doc.statusMachine.length > 0) {
+    responseParts.push(
+      '',
+      isEn ? '### Task Status Machine' : '### 状态机说明',
+      '',
+      isEn ? '| Status | Meaning | Recommended Action |' : '| 状态 | 含义 | 处理建议 |',
+      '| --- | --- | --- |',
+      ...doc.statusMachine.map(
+        (s) =>
+          `| \`${s.status}\` | ${escapeMdCell(pickText(s.meaning, locale))} | ${escapeMdCell(pickText(s.action, locale))} |`
+      )
     )
-  )
+  }
   sections.push(responseParts.join('\n'))
+
+  // Unified Task Query & Gateway Boundaries / Notices
+  if (doc.gatewayNotices?.length) {
+    const noticeLines: string[] = [
+      heading(
+        doc.isSync ? '网关特有注意事项与行为边界' : '统一任务查询 GET /v1/tasks/{task_id} 与公共边界',
+        doc.isSync ? 'Gateway Notes & Behavioral Boundaries' : 'Unified Task Query (GET /v1/tasks/{task_id}) & Common Boundaries'
+      ),
+      '',
+    ]
+
+    if (!doc.isSync) {
+      noticeLines.push(
+        isEn
+          ? '| Media Type | Native Endpoint | Response Envelope | Status Enum | `usage` Field |'
+          : '| 任务类型 | 复用原生接口 | 响应包络格式 | 状态枚举 | `usage` 字段说明 |',
+        '| --- | --- | --- | --- | --- |',
+        ...UNIFIED_TASK_ENVELOPE_ROWS.map(
+          (row) =>
+            `| ${escapeMdCell(pickText(row.mediaType, locale))} | \`${row.nativeEndpoint}\` | ${escapeMdCell(pickText(row.envelope, locale))} | \`${row.statusValues}\` | ${escapeMdCell(pickText(row.usageNote, locale))} |`
+        ),
+        ''
+      )
+    }
+
+    for (const notice of doc.gatewayNotices) {
+      noticeLines.push(`- **${pickText(notice.title, locale)}**：${pickText(notice.detail, locale)}`)
+    }
+    sections.push(noticeLines.join('\n'))
+  }
 
   // Troubleshooting
   sections.push(
     [
-      isEn ? '## 8. Common Errors & Troubleshooting' : '## 八、常见错误与排查',
+      heading('常见错误与排查', 'Common Errors & Troubleshooting'),
       '',
       isEn ? '| Error / Condition | Common Cause | Resolution |' : '| 错误码 / 场景 | 常见原因 | 处理方式 |',
       '| --- | --- | --- |',
@@ -3168,9 +5784,14 @@ export function generateModelDocMarkdown(
     )
     sections.push(
       [
+        heading(
+          `官方可用音色列表（共 ${SEED_AUDIO_VOICE_COUNT} 个）`,
+          `Official Voice List (${SEED_AUDIO_VOICE_COUNT} Voices)`
+        ),
+        '',
         isEn
-          ? `## 9. Official Voice List (${SEED_AUDIO_VOICE_COUNT} Voices)`
-          : `## 九、官方可用音色列表（共 ${SEED_AUDIO_VOICE_COUNT} 个）`,
+          ? '> No public voice list GET API is provided; copy `voice_id` directly from the table below.'
+          : '> 平台暂未提供公开的音色列表 GET 接口，请直接从下表检索并复制 `voice_id`。',
         '',
         isEn
           ? '| Voice Name | `voice_id` | Gender | Age | Language | Style |'

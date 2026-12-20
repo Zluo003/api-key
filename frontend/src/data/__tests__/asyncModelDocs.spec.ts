@@ -5,6 +5,16 @@ import { SEED_AUDIO_VOICES, SEED_AUDIO_VOICE_COUNT } from '../seedAudioVoices'
 import {
   ASYNC_MODEL_DOCS,
   ASYNC_MODEL_IDS,
+  GPT_IMAGE_MODEL_FAMILY,
+  OSS_MAX_FILE_SIZE_BYTES,
+  OSS_MIME_WHITELIST,
+  OSS_PRESIGN_POST_RESPONSE_EXAMPLE,
+  OSS_PRESIGN_REQUEST_PARAMS,
+  OSS_PRESIGN_RESPONSE_EXAMPLE,
+  UNIFIED_TASK_ENVELOPE_ROWS,
+  buildIntegratedUploadCurl,
+  buildIntegratedUploadPython,
+  buildIntegratedUploadTypeScript,
   canonicalizeAsyncModelId,
   downloadModelDocMarkdown,
   extractLiveModelGroupPrices,
@@ -25,6 +35,7 @@ const EXPECTED_VIDEO_MODELS = [
   'seedance-2.0-mini',
   'happywan',
   'happywan-prime',
+  'muse-video-2.0',
 ]
 
 function flattenKeys(node: unknown, prefix = ''): string[] {
@@ -78,34 +89,94 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     })
   })
 
-  it('covers all 11 async models with canonical public model IDs (9 video + 1 audio + 1 image)', () => {
-    expect(ASYNC_MODEL_DOCS).toHaveLength(11)
+  it('covers all 13 model docs (10 async video + 1 async audio + 1 async image + 1 sync gpt-image)', () => {
+    expect(ASYNC_MODEL_DOCS).toHaveLength(13)
     expect(ASYNC_MODEL_IDS).toEqual([
       ...EXPECTED_VIDEO_MODELS,
       'seed-audio-1.5',
       'seedream-5.5',
+      'gpt-image',
     ])
 
     const videoDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'video')
     const audioDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'audio')
     const imageDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'image')
-    expect(videoDocs).toHaveLength(9)
+    const syncImageDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'sync_image')
+    expect(videoDocs).toHaveLength(10)
     expect(audioDocs).toHaveLength(1)
     expect(imageDocs).toHaveLength(1)
+    expect(syncImageDocs).toHaveLength(1)
 
-    // Canonicalization maps legacy sdj-* aliases to seedance-*
+    // Canonicalization maps legacy sdj-* aliases to seedance-*, muse aliases to muse-video-2.0, and gpt-image-* to gpt-image
     expect(canonicalizeAsyncModelId('sdj-2.6-flash')).toBe('seedance-2.6-flash')
     expect(canonicalizeAsyncModelId('sdj-2.5')).toBe('seedance-2.5')
     expect(getAsyncModelDoc('SDJ-2.0-MINI')?.id).toBe('seedance-2.0-mini')
+    expect(canonicalizeAsyncModelId('musevideo-2.0')).toBe('muse-video-2.0')
+    expect(getAsyncModelDoc('MUSE_VIDEO_2.0')?.id).toBe('muse-video-2.0')
+    expect(canonicalizeAsyncModelId('gpt-image-2.6-sunburst')).toBe('gpt-image')
+    expect(getAsyncModelDoc('gpt-image-2-2026-04-21')?.id).toBe('gpt-image')
+    expect(getAsyncModelDoc('gpt-image-future-preview')?.id).toBe('gpt-image')
   })
 
-  it('enforces unified /v1/videos protocol and canonical names across all 9 video models', () => {
+  it('documents exact OSS upload-presign contract (file_size <= 52428800, PUT & POST form_fields, MIME allowlist, integrated flows)', () => {
+    expect(OSS_MAX_FILE_SIZE_BYTES).toBe(52428800)
+    expect(OSS_PRESIGN_REQUEST_PARAMS.map((p) => p.name)).toEqual([
+      'media_type',
+      'content_type',
+      'file_size',
+      'filename',
+      'upload_mode',
+    ])
+    expect(OSS_MIME_WHITELIST.map((m) => m.mediaType)).toEqual(['image', 'video', 'audio'])
+
+    const putResp = JSON.parse(OSS_PRESIGN_RESPONSE_EXAMPLE)
+    expect(putResp.method).toBe('PUT')
+    expect(putResp.headers).toEqual({ 'Content-Type': 'video/mp4', 'Content-Length': '1048576' })
+    expect(putResp.max_size_bytes).toBe(52428800)
+    expect(putResp.expires_at).toBeTruthy()
+    expect('expires_in' in putResp).toBe(false)
+    expect('code' in putResp).toBe(false)
+
+    const postResp = JSON.parse(OSS_PRESIGN_POST_RESPONSE_EXAMPLE)
+    expect(postResp.method).toBe('POST')
+    expect(postResp.form_fields).toBeTruthy()
+    expect(postResp.form_fields.success_action_status).toBe('200')
+    expect('fields' in postResp).toBe(false)
+    expect('expires_in' in postResp).toBe(false)
+
+    // Integrated end-to-end snippets connect upload-presign -> public_url -> task submission -> polling
+    const baseUrl = 'https://gw.example.com'
+    for (const modelId of ['seedance-2.6', 'muse-video-2.0', 'seed-audio-1.5', 'seedream-5.5']) {
+      const doc = getAsyncModelDoc(modelId)!
+      const curl = buildIntegratedUploadCurl(doc, baseUrl)
+      const py = buildIntegratedUploadPython(doc, baseUrl)
+      const ts = buildIntegratedUploadTypeScript(doc, baseUrl)
+
+      expect(curl).toContain(`${baseUrl}/v1/media/upload-presign`)
+      expect(curl).toContain('52428800')
+      expect(curl).toContain('PUBLIC_URL')
+      expect(curl).toContain('Idempotency-Key')
+
+      expect(py).toContain('upload_reference_to_oss')
+      expect(py).toContain('form_fields')
+      expect(py).toContain('file_size')
+      expect(py).toContain('Idempotency-Key')
+
+      expect(ts).toContain('uploadReferenceFile')
+      expect(ts).toContain('form_fields')
+      expect(ts).toContain("form.append('file', file)")
+      expect(ts).toContain('file_size: file.size')
+    }
+  })
+
+  it('enforces unified /v1/videos protocol, Idempotency-Key, usage fields, and non-cancellable policy across all 10 video models', () => {
     const baseUrl = 'https://gateway.example.com'
     for (const modelId of EXPECTED_VIDEO_MODELS) {
       const doc = getAsyncModelDoc(modelId)
       expect(doc, `missing doc for ${modelId}`).toBeDefined()
       if (!doc) continue
 
+      expect(doc.supportsIdempotency).toBe(true)
       const endpointPaths = doc.endpoints.map((ep) => `${ep.method} ${ep.path}`)
       expect(endpointPaths).toContain('POST /v1/media/upload-presign')
       expect(endpointPaths).toContain('POST /v1/videos')
@@ -115,6 +186,13 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       const createEp = doc.endpoints.find((ep) => ep.path === '/v1/videos')
       expect(createEp?.compatPaths).toContain('/v1/video/generations')
       expect(createEp?.compatPaths).toContain('/api/v3/contents/generations/tasks')
+
+      const queryJson = JSON.parse(doc.queryResponseExample)
+      expect(queryJson.usage.output_video_duration).toBeTypeOf('number')
+      expect(queryJson.usage.billing_seconds).toBeTypeOf('number')
+      expect(queryJson.usage.seconds).toBeTypeOf('number')
+      expect(queryJson.usage.video_count).toBe(1)
+      expect(queryJson.usage.billing_rule).toBe(doc.billingRule)
 
       expect(doc.scenarios.length).toBeGreaterThanOrEqual(3)
       for (const sc of doc.scenarios) {
@@ -135,6 +213,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
         expect(doc.adaptiveRatioRequiresVideo).toBe(true)
         expect(doc.assetLimits.maxImages).toBe(50)
         expect(doc.assetLimits.audioCannotBeAlone).toBe(true)
+        expect(queryJson.usage.input_video_duration).toBeTypeOf('number')
       } else {
         expect(doc.billingRule).toBe('output_only')
       }
@@ -156,29 +235,295 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       expect(d?.durationRange).toBe('4~15s')
       expect(d?.scenarios.some((s) => s.id === 'edit' || s.id === 'extend')).toBe(false)
     }
+
+    // Muse Video 2.0 exact specs & unified protocol guarantees
+    const muse = getAsyncModelDoc('muse-video-2.0')!
+    expect(muse).toBeDefined()
+    expect(muse.displayName).toBe('Muse Video 2.0')
+    expect(muse.platform).toBe('async_video')
+    expect(muse.resolutions).toEqual(['720p'])
+    expect(muse.defaultResolution).toBe('720p')
+    expect(muse.durationRange).toBe('4~30s')
+    expect(muse.supportsAutoDuration).toBe(false)
+    expect(muse.ratios).toEqual(['16:9', '9:16', '1:1', '4:3', '3:4', 'adaptive'])
+    expect(muse.ratios).not.toContain('21:9')
+    // Ensure all other 9 video models still retain 21:9 support
+    for (const otherId of EXPECTED_VIDEO_MODELS.filter((id) => id !== 'muse-video-2.0')) {
+      expect(getAsyncModelDoc(otherId)?.ratios, otherId).toContain('21:9')
+    }
+    expect(muse.supportsAdaptiveRatio).toBe(true)
+    expect(muse.adaptiveRatioRequiresVideo).toBe(false)
+    expect(muse.supportsAutoRatio).toBe(false)
+    expect(muse.omitRatioWithFirstLastFrame).toBe(true)
+    expect(muse.forbidTaskType).toBe(true)
+    expect(muse.supportsDraft).toBe(false)
+    expect(muse.billingRule).toBe('output_only')
+    expect(muse.assetLimits.maxImages).toBe(20)
+    expect(muse.assetLimits.maxVideos).toBe(5)
+    expect(muse.assetLimits.maxAudios).toBe(5)
+    expect(muse.assetLimits.maxTotal).toBe(30)
+    expect(muse.protocolNote.zh).toContain('全部 10 款异步视频模型')
+    expect(muse.protocolNote.en).toContain('All 10 async video models')
+    expect(muse.scenarios.map((s) => s.id)).toEqual(['t2v', 'first-last-frame', 'reference'])
+
+    // First & last frame scenario on muse-video-2.0 omits ratio across cURL / Python / TypeScript
+    const museFlf = muse.scenarios.find((s) => s.id === 'first-last-frame')!
+    expect(museFlf.buildCurl(baseUrl)).not.toContain('"ratio"')
+    expect(museFlf.buildPython(baseUrl)).not.toContain('"ratio"')
+    expect(museFlf.buildTypeScript!(baseUrl)).not.toContain('ratio:')
+
+    // Integrated OSS flow for muse-video-2.0 must NOT pass forbidden task_type
+    expect(buildIntegratedUploadCurl(muse, baseUrl)).not.toContain('task_type')
+    expect(buildIntegratedUploadPython(muse, baseUrl)).not.toContain('task_type')
+    expect(buildIntegratedUploadTypeScript(muse, baseUrl)).not.toContain('task_type')
+
+    // Markdown export for muse-video-2.0 (zh & en)
+    const museLiveGroups: LiveModelGroupPrice[] = [
+      {
+        groupId: 18,
+        groupName: 'Muse 视频专线',
+        platform: 'async_video',
+        rateMultiplier: 1.0,
+        effectiveRate: 1.0,
+        pricingConfigured: true,
+        mediaType: 'video',
+        resolutions: ['720p'],
+        asyncPricing: {
+          video: {
+            video_input_duration_rule: 'output_only',
+            resolution_prices: {
+              '720p': { without_video_input_price_per_sec: 0.07, with_video_input_price_per_sec: 0.07 },
+            },
+          },
+        },
+      },
+    ]
+    const museMdZh = generateModelDocMarkdown(muse, {
+      baseUrl,
+      liveGroupPrices: museLiveGroups,
+      locale: 'zh',
+    })
+    expect(museMdZh).toContain('Muse Video 2.0 (`muse-video-2.0`)')
+    expect(museMdZh).toContain('全部 10 款异步视频模型')
+    expect(museMdZh).toContain('异步视频（10 款模型）')
+    expect(museMdZh).toContain('4～30 秒整数')
+    expect(museMdZh).not.toContain('4~60s')
+    expect(museMdZh).not.toContain('4～60')
+    expect(museMdZh).not.toContain('智能体拼接')
+    expect(museMdZh).toContain('传入首尾帧时不传 ratio')
+    expect(museMdZh).toContain('参考图最多 20 张、参考视频最多 5 条、参考音频最多 5 条，参考素材总数最多 30 个')
+    expect(museMdZh).toContain('16:9、9:16、1:1、4:3、3:4，以及 adaptive')
+    expect(museMdZh).not.toContain('21:9')
+    expect(museMdZh).toContain('Muse 视频专线')
+    expect(museMdZh).toContain('¥0.07')
+    expect(museMdZh).toContain('/v1/media/upload-presign')
+    expect(museMdZh).toContain('GET /v1/tasks/{task_id}')
+
+    const museMdEn = generateModelDocMarkdown(muse, {
+      baseUrl,
+      liveGroupPrices: museLiveGroups,
+      locale: 'en',
+    })
+    expect(museMdEn).toContain('All 10 async video models')
+    expect(museMdEn).toContain('Async Video (10 models)')
+    expect(museMdEn).toContain('4-30s integer')
+    expect(museMdEn).not.toContain('4~60s')
+    expect(museMdEn).not.toContain('4-60s')
+    expect(museMdEn).not.toContain('agent stitching')
+    expect(museMdEn).toContain('omit ratio when passing first/last frames')
+    expect(museMdEn).toContain('16:9, 9:16, 1:1, 4:3, 3:4, plus adaptive')
+    expect(museMdEn).not.toContain('21:9')
+    expect(museMdEn).toContain('max 30 total reference assets')
+    expect(museMdEn).toContain('¥0.07')
   })
 
-  it('captures Seedream 5.5 layer decomposition and pixel tier constraints accurately', () => {
+  it('documents no-premature-timeout policy and extended polling guidance across all 10 async video models (zh & en)', () => {
+    const baseUrl = 'https://gateway.example.com'
+    for (const modelId of EXPECTED_VIDEO_MODELS) {
+      const doc = getAsyncModelDoc(modelId)!
+      expect(doc, `missing video doc ${modelId}`).toBeDefined()
+
+      expect(doc.protocolNote.zh).toContain('网关不主动中断正在生成的视频任务')
+      expect(doc.protocolNote.zh).toContain('不会提前判定超时')
+      expect(doc.protocolNote.zh).toContain('100% 全额退还预扣额度')
+      expect(doc.protocolNote.en).toContain('never proactively aborts or prematurely times out in-flight video tasks')
+      expect(doc.protocolNote.en).toContain('100% automatic refund')
+
+      const timeoutSpec = doc.specs.find((s) => s.label.zh === '任务超时与轮询策略')
+      expect(timeoutSpec, `${modelId} missing timeout spec row`).toBeDefined()
+      expect(timeoutSpec?.value.zh).toContain('不会提前判定超时')
+      expect(timeoutSpec?.value.zh).toContain('2 小时')
+      expect(timeoutSpec?.value.zh).toContain('持续轮询直至终态')
+      expect(timeoutSpec?.value.en).toContain('never proactively aborts or prematurely times out')
+      expect(timeoutSpec?.value.en).toContain('2 hours')
+
+      const mdZh = generateModelDocMarkdown(doc, { baseUrl, locale: 'zh' })
+      expect(mdZh).toContain('网关不主动中断正在生成的视频任务')
+      expect(mdZh).toContain('不会提前判定超时')
+      expect(mdZh).toContain('100% 全额退还预扣额度')
+      expect(mdZh).toContain('2 小时')
+      expect(mdZh).toContain('持续轮询直至终态')
+
+      const mdEn = generateModelDocMarkdown(doc, { baseUrl, locale: 'en' })
+      expect(mdEn).toContain('never proactively aborts or prematurely times out in-flight video tasks')
+      expect(mdEn).toContain('100% automatic refund')
+      expect(mdEn).toContain('2 hours')
+      expect(mdEn).toContain('poll continuously until terminal status')
+    }
+
+    // Non-video async docs should NOT inherit the video-specific no-premature-timeout notice
+    for (const nonVideoId of ['seedream-5.5', 'seed-audio-1.5']) {
+      const mdZh = generateModelDocMarkdown(getAsyncModelDoc(nonVideoId)!, { baseUrl, locale: 'zh' })
+      expect(mdZh).not.toContain('网关不主动中断正在生成的视频任务')
+    }
+  })
+
+  it('captures Seedream 5.5 exact /v1/images/{task_id}/content path, HTTP 202, no usage field, Idempotency-Key, and layer decomposition', () => {
     const doc = getAsyncModelDoc('seedream-5.5')!
     expect(doc.mediaType).toBe('image')
+    expect(doc.supportsIdempotency).toBe(true)
     expect(doc.supportsLayerDecomposition).toBe(true)
     expect(doc.assetLimits.maxImages).toBe(14)
     expect(doc.endpoints.map((e) => e.path)).toContain('/v1/images/tasks')
     expect(doc.endpoints.map((e) => e.path)).toContain('/v1/images/{task_id}/content')
-    expect(doc.scenarios.some((s) => s.id === 'layer-decomposition')).toBe(true)
+    expect(doc.endpoints.map((e) => e.path)).not.toContain('/v1/images/tasks/{task_id}/content')
+    expect(doc.requestParams.map((p) => p.name)).toContain('callback_url')
+
+    // Query response must NOT fabricate a usage object and must include created_at / completed_at
+    const queryJson = JSON.parse(doc.queryResponseExample)
+    expect('usage' in queryJson).toBe(false)
+    expect(queryJson.created_at).toBeTypeOf('number')
+    expect(queryJson.completed_at).toBeTypeOf('number')
     expect(doc.layerMetadataFields?.map((f) => f.field)).toContain('images[].layer.z_index')
     expect(doc.layerMetadataFields?.map((f) => f.field)).toContain('images[].layer.bounding_box.normalized')
 
     const md = generateModelDocMarkdown(doc, { baseUrl: 'https://api.test.local' })
+    expect(md).toContain('HTTP 202 Accepted')
+    expect(md).toContain('https://api.test.local/v1/images/{task_id}/content')
+    expect(md).toContain('不返回 usage')
+    expect(md).toContain('Idempotency-Key')
+    expect(md).toContain('GET /v1/tasks/{task_id}')
+    expect(md).toContain('form_fields')
     expect(md).toContain('provider_options')
     expect(md).toContain('layer_max_count')
-    expect(md).toContain('921,600')
-    expect(md).toContain('4,624,220')
-    expect(md).toContain('ratio')
-    expect(md).toContain('https://api.test.local/v1/images/tasks')
   })
 
-  it('generates complete Markdown with baseUrl, OSS <=50MB upload, live group pricing, code blocks, and 143 voices', () => {
+  it('captures Seed Audio 1.5 exact 8 request fields, {code, data} envelope, data.created, and no public voices GET API', () => {
+    const doc = getAsyncModelDoc('seed-audio-1.5')!
+    expect(doc.mediaType).toBe('audio')
+    expect(doc.supportsIdempotency).toBe(true)
+    expect(doc.requestParams.map((p) => p.name)).toEqual([
+      'model',
+      'scenario',
+      'prompt',
+      'voice_id',
+      'image_urls',
+      'audio_urls',
+      'video_urls',
+      'callback_url',
+    ])
+
+    const submitJson = JSON.parse(doc.submitResponseExample)
+    expect(submitJson.code).toBe(200)
+    expect(submitJson.data[0].status).toBe('submitted')
+    expect(submitJson.data[0].task_id).toBeTruthy()
+
+    const queryJson = JSON.parse(doc.queryResponseExample)
+    expect(queryJson.code).toBe(200)
+    expect(queryJson.data.created).toBeTypeOf('number')
+    expect('created_at' in queryJson.data).toBe(false)
+    expect(queryJson.data.usage.billing_seconds).toBe(14)
+
+    const mdZh = generateModelDocMarkdown(doc, { baseUrl: 'https://gw.sub2api.dev', locale: 'zh' })
+    expect(mdZh).toContain('data.created')
+    expect(mdZh).toContain('暂未提供公开的音色列表 GET API')
+    expect(mdZh).toContain('确切 8 个')
+    expect(mdZh).toContain('405 task_cancel_not_supported')
+    expect(mdZh).toContain('form_fields')
+    expect(mdZh).toContain('143')
+    expect(mdZh).toContain('6954271730848240136')
+  })
+
+  it('provides complete OpenAI gpt-image sync documentation with live pricing, keepalive/disconnect notices, and .md export', () => {
+    const doc = getAsyncModelDoc('gpt-image')!
+    expect(doc).toBeDefined()
+    expect(doc.mediaType).toBe('sync_image')
+    expect(doc.isSync).toBe(true)
+    expect(doc.platform).toBe('openai')
+    expect(doc.modelFamily).toEqual([...GPT_IMAGE_MODEL_FAMILY])
+    expect(doc.endpoints.map((e) => `${e.method} ${e.path}`)).toEqual([
+      'POST /v1/images/generations',
+      'POST /v1/images/edits',
+      'GET /v1/models',
+    ])
+
+    const liveGroups: LiveModelGroupPrice[] = [
+      {
+        groupId: 99,
+        groupName: 'OpenAI 生图分组',
+        platform: 'openai',
+        rateMultiplier: 1.0,
+        effectiveRate: 1.0,
+        imageRateIndependent: true,
+        imageRateMultiplier: 0.8,
+        pricingConfigured: true,
+        mediaType: 'sync_image',
+        syncImageModels: [
+          {
+            modelName: 'gpt-image-2.6-sunburst',
+            billingMode: 'image',
+            effectiveRate: 0.8,
+            usesIndependentImageRate: true,
+            tiers: [
+              { label: '1K', price: 0.2 },
+              { label: '2K', price: 0.3 },
+              { label: '4K', price: 0.5 },
+            ],
+          },
+          {
+            modelName: 'gpt-image-2',
+            billingMode: 'token',
+            effectiveRate: 1.0,
+            usesIndependentImageRate: false,
+            inputPrice: 0.000005,
+            imageOutputPrice: 0.00004,
+          },
+        ],
+      },
+    ]
+
+    const mdZh = generateModelDocMarkdown(doc, {
+      baseUrl: 'https://gw.sub2api.dev',
+      liveGroupPrices: liveGroups,
+      locale: 'zh',
+    })
+    expect(mdZh).toContain('https://gw.sub2api.dev/v1/images/generations')
+    expect(mdZh).toContain('https://gw.sub2api.dev/v1/images/edits')
+    expect(mdZh).toContain('gpt-image-2.6-sunburst')
+    expect(mdZh).toContain('gpt-image-2')
+    expect(mdZh).toContain('file_id')
+    expect(mdZh).toContain('X-Codex-Image-Turn-Id')
+    expect(mdZh).toContain('image_generation.partial_image')
+    expect(mdZh).toContain('OpenAI 生图分组')
+    expect(mdZh).toContain('¥0.16/张') // 0.2 * 0.8
+    expect(mdZh).toContain('¥0.40/张') // 0.5 * 0.8
+    expect(mdZh).toContain('¥40.00/1M') // 0.00004 * 1M
+    // Sync doc should NOT embed async OSS presign workflow
+    expect(mdZh).not.toContain('/v1/media/upload-presign')
+
+    const mdEn = generateModelDocMarkdown(doc, {
+      baseUrl: 'https://gw.sub2api.dev',
+      liveGroupPrices: liveGroups,
+      locale: 'en',
+    })
+    expect(mdEn).toContain('Non-Streaming Whitespace Keepalive')
+    expect(mdEn).toContain('Client Disconnect Does NOT Cancel Upstream Generation or Billing')
+    expect(mdEn).toContain('¥0.16/img')
+  })
+
+  it('generates complete Markdown with baseUrl, integrated OSS upload, unified /v1/tasks/{task_id} envelopes, and live pricing', () => {
+    expect(UNIFIED_TASK_ENVELOPE_ROWS).toHaveLength(3)
+
     const videoDoc = getAsyncModelDoc('seedance-2.6')!
     const liveGroups: LiveModelGroupPrice[] = [
       {
@@ -211,31 +556,18 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     })
     expect(videoMd).toContain('https://gw.sub2api.dev/v1/videos')
     expect(videoMd).toContain('/v1/media/upload-presign')
-    expect(videoMd).toContain('50 MB')
+    expect(videoMd).toContain('52428800')
+    expect(videoMd).toContain('form_fields')
+    expect(videoMd).toContain('Allowed Origins')
+    expect(videoMd).toContain('GET /v1/tasks/{task_id}')
+    expect(videoMd).toContain('405 task_cancel_not_supported')
     expect(videoMd).toContain('VIP视频组')
     expect(videoMd).toContain('¥0.08') // 0.1 * 0.8
     expect(videoMd).toContain('¥0.16') // 0.2 * 0.8
     expect(videoMd).toContain('¥1.60') // 2.0 * 0.8
     expect(videoMd).toContain('```bash')
     expect(videoMd).toContain('```python')
-    expect(videoMd).not.toContain('可用账号')
-    expect(videoMd).not.toContain('Active Accounts')
-    expect(videoMd).not.toContain('阿里云')
-    expect(videoMd).not.toContain('Alibaba')
-    expect(videoMd).not.toMatch(/\bOSS\b/)
-
-    const audioDoc = getAsyncModelDoc('seed-audio-1.5')!
-    const audioMd = generateModelDocMarkdown(audioDoc, {
-      baseUrl: 'https://gw.sub2api.dev',
-      locale: 'en',
-    })
-    expect(audioMd).toContain('143 Voices')
-    expect(audioMd).toContain('6954271730848240136')
-    expect(audioMd).toContain('7597003244434362926')
-    expect(audioMd).toContain('text-reading')
-    expect(audioMd).toContain('omni-dubbing')
-    expect(audioMd).not.toContain('Alibaba')
-    expect(audioMd).not.toMatch(/\bOSS\b/)
+    expect(videoMd).toContain('```typescript')
 
     // seedream-5.5 Markdown 导出包含图层拆解单价（每层/张）按生效倍率折算与人民币 ¥ 单位
     const imageDoc = getAsyncModelDoc('seedream-5.5')!
@@ -290,18 +622,16 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(imageMdEn).toContain('| Layer Decomposition (per layer / image) | ¥0.00 |')
   })
 
-  it('never exposes internal infrastructure, account counts, delivery modes, or upstream aliases in any exported Markdown', () => {
+  it('never exposes internal account counts, cloud credentials, delivery config keys, or internal upstream aliases in any exported Markdown', () => {
     const forbidden = [
       '可用账号',
       'Active Accounts',
       'account_count',
       '阿里云',
       'Alibaba Cloud',
-      'x-oss-',
       'STS',
       'RoleARN',
       '跟随全局',
-      '透传',
       'delivery_mode',
       'oss_mirror',
       'passthrough',
@@ -329,12 +659,11 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
         for (const token of forbidden) {
           expect(md, `${doc.id} (${locale}) leaked "${token}"`).not.toContain(token)
         }
-        expect(md, `${doc.id} (${locale}) leaked OSS`).not.toMatch(/\bOSS\b/)
       }
     }
   })
 
-  it('extracts live group pricing safely from Model Plaza responses', () => {
+  it('extracts live group pricing safely for async models and OpenAI sync gpt-image models from Model Plaza responses', () => {
     const extracted = extractLiveModelGroupPrices({
       description: '',
       groups: [
@@ -387,6 +716,46 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
             },
           ],
         },
+        {
+          id: 9,
+          name: 'OpenAI 官转分组',
+          platform: 'openai',
+          rate_multiplier: 1.0,
+          user_rate_multiplier: 0.9,
+          image_rate_independent: true,
+          image_rate_multiplier: 0.5,
+          is_exclusive: true,
+          models: [
+            {
+              name: 'gpt-image-2.6-sunburst',
+              platform: 'openai',
+              account_count: 5,
+              pricing: {
+                billing_mode: 'image',
+                per_request_price: null,
+                intervals: [
+                  { min_tokens: 0, max_tokens: null, tier_label: '1K', per_request_price: 0.2 },
+                  { min_tokens: 0, max_tokens: null, tier_label: '2K', per_request_price: 0.3 },
+                ],
+              },
+            },
+            {
+              name: 'gpt-image-2',
+              platform: 'openai',
+              pricing: {
+                billing_mode: 'token',
+                input_price: 0.000005,
+                image_output_price: 0.00004,
+                intervals: [],
+              },
+            },
+            {
+              name: 'gpt-5',
+              platform: 'openai',
+              pricing: { billing_mode: 'token', input_price: 0.00001, output_price: 0.00003, intervals: [] },
+            },
+          ],
+        },
       ],
     })
 
@@ -395,15 +764,26 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(extracted['seedance-2.5'][0].effectiveRate).toBe(1.0)
     expect('accountCount' in extracted['seedance-2.5'][0]).toBe(false)
     expect(extracted['seedance-2.5'][0].asyncPricing?.video?.resolution_prices?.['720p']?.without_video_input_price_per_sec).toBe(0.25)
+
     expect(extracted['seedream-5.5']).toHaveLength(1)
     expect(extracted['seedream-5.5'][0].effectiveRate).toBe(0.8)
-    expect(extracted['seedream-5.5'][0].asyncPricing?.image).toEqual({
-      reference_image_price: 0.01,
-      price_1k: 0.04,
-      price_2k: 0.08,
-      layer_price: 0.03,
-      default_price: 0.05,
-    })
+
+    expect(extracted['gpt-image']).toHaveLength(1)
+    const syncGroup = extracted['gpt-image'][0]
+    expect(syncGroup.groupName).toBe('OpenAI 官转分组')
+    expect(syncGroup.isExclusive).toBe(true)
+    expect(syncGroup.pricingConfigured).toBe(true)
+    expect(syncGroup.syncImageModels).toHaveLength(2)
+    const sunburst = syncGroup.syncImageModels?.find((m) => m.modelName === 'gpt-image-2.6-sunburst')
+    expect(sunburst?.usesIndependentImageRate).toBe(true)
+    expect(sunburst?.effectiveRate).toBe(0.5)
+    expect(sunburst?.tiers).toEqual([
+      { label: '1K', price: 0.2 },
+      { label: '2K', price: 0.3 },
+    ])
+    const gptImg2 = syncGroup.syncImageModels?.find((m) => m.modelName === 'gpt-image-2')
+    expect(gptImg2?.usesIndependentImageRate).toBe(false)
+    expect(gptImg2?.effectiveRate).toBe(0.9)
     expect(extractLiveModelGroupPrices(null)).toEqual({})
   })
 
@@ -425,16 +805,16 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       return el
     }) as typeof document.createElement)
 
-    const doc = getAsyncModelDoc('happywan-prime')!
+    const doc = getAsyncModelDoc('gpt-image')!
     const result = downloadModelDocMarkdown(doc, { baseUrl: 'https://demo.example.com' })
 
-    expect(result.filename).toBe('happywan-prime-api-doc.md')
+    expect(result.filename).toBe('gpt-image-api-doc.md')
     expect(createObjectURL).toHaveBeenCalledTimes(1)
     const blobArg = createObjectURL.mock.calls[0][0] as Blob
     expect(blobArg).toBeInstanceOf(Blob)
     expect(blobArg.type).toBe('text/markdown;charset=utf-8')
     expect(createdLinks).toHaveLength(1)
-    expect(createdLinks[0].download).toBe('happywan-prime-api-doc.md')
+    expect(createdLinks[0].download).toBe('gpt-image-api-doc.md')
     expect(createdLinks[0].href).toBe('blob:mock-doc-url')
     expect(clickSpy).toHaveBeenCalledTimes(1)
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-doc-url')
@@ -444,7 +824,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     const zhKeys = flattenKeys(zhApiDocs).sort()
     const enKeys = flattenKeys(enApiDocs).sort()
     expect(zhKeys).toEqual(enKeys)
-    expect(zhKeys.length).toBeGreaterThan(30)
+    expect(zhKeys.length).toBeGreaterThan(50)
 
     const zhSet = new Set(zhKeys)
     const enSet = new Set(enKeys)

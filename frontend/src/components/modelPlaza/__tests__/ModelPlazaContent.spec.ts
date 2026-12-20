@@ -70,7 +70,7 @@ function sampleResponse(): ModelPlazaResponse {
       {
         id: 2,
         name: '异步视频组',
-        description: '支持 9 款视频模型',
+        description: '支持 10 款视频模型',
         platform: 'async_video',
         subscription_type: 'standard',
         rate_multiplier: 0.8,

@@ -1349,7 +1349,7 @@ export default {
           withoutVideoInputPrice: 'Without Video Input (¥/sec)',
           withVideoInputPrice: 'With Video Input (¥/sec)',
           durationRuleTitle: 'Duration Rule When Video Input Is Provided',
-          ruleOutputOnly: 'Output Duration Only (e.g. Seedance Series)',
+          ruleOutputOnly: 'Output Duration Only (e.g. Seedance / Muse Video)',
           ruleOutputOnlyHint: 'Billed strictly by generated output seconds multiplied by the video-input rate.',
           ruleOutputPlusInput: 'Output + Input Duration (e.g. HappyWan Series)',
           ruleOutputPlusInputHint: 'Billed by the sum of generated output duration and reference input video duration.',
@@ -1364,6 +1364,7 @@ export default {
           fallbackWithLabel: 'Model Fallback With Video Input (¥/sec)',
           presetSeedance26: 'Seedance 2.6 Preset',
           presetSeedance26Flash: 'Seedance 2.6 Flash Preset',
+          presetMuseVideo20: 'Muse Video 2.0 Preset',
           clearModelPricing: 'Clear'
         },
         audio: {

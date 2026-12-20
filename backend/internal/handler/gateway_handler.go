@@ -1515,7 +1515,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
-	// 异步多模态分组回落标准公开模型目录（seedance-* / happywan* / seed-audio-1.5 / seedream-5.5），
+	// 异步多模态分组回落标准公开模型目录（seedance-* / happywan* / muse-video-2.0 / seed-audio-1.5 / seedream-5.5），
 	// 绝不回落 Claude 默认模型，也绝不暴露上游内部名 sdj-*。
 	if service.IsAsyncPlatform(platform) {
 		writeModelsList(c, platform, service.DefaultAsyncModelIDs(platform))
