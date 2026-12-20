@@ -131,7 +131,7 @@
               />
             </div>
 
-            <!-- Endpoint (Encrypted / Masked) -->
+            <!-- Endpoint (Plain Text in Admin Settings) -->
             <div>
               <div class="mb-1 flex items-center justify-between gap-2">
                 <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.endpoint') }}</label>
@@ -145,17 +145,19 @@
               </div>
               <input
                 v-model="form.oss_endpoint"
-                type="password"
-                autocomplete="new-password"
+                type="text"
                 class="input font-mono text-sm"
                 data-testid="async-media-endpoint"
                 :placeholder="
-                  meta.oss_endpoint_configured
+                  meta.oss_endpoint_configured && !form.oss_endpoint && !meta.oss_endpoint_initial
                     ? t('admin.settings.asyncMedia.secretPlaceholderConfigured')
                     : t('admin.settings.asyncMedia.endpointPlaceholder')
                 "
               />
-              <p v-if="meta.oss_endpoint_configured && meta.oss_endpoint_masked" class="mt-1 font-mono text-[11px] text-gray-500 dark:text-gray-400">
+              <p
+                v-if="!form.oss_endpoint && meta.oss_endpoint_configured && meta.oss_endpoint_masked"
+                class="mt-1 font-mono text-[11px] text-gray-500 dark:text-gray-400"
+              >
                 {{ t('admin.settings.asyncMedia.endpointMaskedHint', { masked: meta.oss_endpoint_masked }) }}
               </p>
             </div>
@@ -380,6 +382,179 @@
             </div>
           </div>
 
+          <!-- Section 2.1: Aliyun OSS Transfer Acceleration -->
+          <div
+            data-testid="async-media-accelerate-section"
+            class="space-y-4 rounded-xl border border-gray-200 bg-gray-50/60 p-4 dark:border-dark-700 dark:bg-dark-800/40"
+          >
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex items-start gap-2.5">
+                <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-100/80 text-primary-600 dark:bg-primary-900/30 dark:text-primary-400">
+                  <Icon name="bolt" size="sm" />
+                </div>
+                <div>
+                  <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+                    {{ t('admin.settings.asyncMedia.accelerateSectionTitle') }}
+                  </h4>
+                  <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('admin.settings.asyncMedia.accelerateSectionDesc') }}
+                  </p>
+                </div>
+              </div>
+              <span
+                data-testid="async-media-accelerate-status-badge"
+                :class="
+                  activeAccelerateCount > 0
+                    ? 'rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                    : 'rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] font-medium text-gray-500 dark:bg-dark-700 dark:text-gray-400'
+                "
+              >
+                {{
+                  activeAccelerateCount > 0
+                    ? t('admin.settings.asyncMedia.accelerateEnabledCount', { count: activeAccelerateCount })
+                    : t('admin.settings.asyncMedia.accelerateDisabledBadge')
+                }}
+              </span>
+            </div>
+
+            <!-- 4 Independent Traffic Path Switches -->
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div
+                v-for="item in accelerateSwitches"
+                :key="item.key"
+                :class="[
+                  'flex items-start justify-between gap-3 rounded-lg border px-3.5 py-3 transition-colors',
+                  form[item.key]
+                    ? 'border-primary-300 bg-primary-50/50 dark:border-primary-700/60 dark:bg-primary-900/15'
+                    : 'border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800/70'
+                ]"
+              >
+                <div class="min-w-0 pr-2">
+                  <div class="text-sm font-medium text-gray-900 dark:text-white">
+                    {{ item.label }}
+                  </div>
+                  <p class="mt-0.5 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                    {{ item.desc }}
+                  </p>
+                </div>
+                <Toggle
+                  v-model="form[item.key]"
+                  class="mt-0.5 shrink-0"
+                  :data-testid="item.testId"
+                />
+              </div>
+            </div>
+
+            <!-- Acceleration Endpoint & Custom Domains -->
+            <div class="grid grid-cols-1 gap-4 border-t border-gray-200/80 pt-4 dark:border-dark-700 md:grid-cols-2">
+              <!-- Transfer Acceleration Endpoint -->
+              <div class="md:col-span-2">
+                <div class="mb-1 flex items-center justify-between gap-2">
+                  <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.accelerateEndpoint') }}</label>
+                  <span :class="statusBadgeClass(meta.oss_accelerate_endpoint_configured)">
+                    {{
+                      meta.oss_accelerate_endpoint_configured
+                        ? t('admin.settings.asyncMedia.configuredBadge')
+                        : t('admin.settings.asyncMedia.unconfiguredBadge')
+                    }}
+                  </span>
+                </div>
+                <input
+                  v-model="form.oss_accelerate_endpoint"
+                  type="text"
+                  class="input font-mono text-sm"
+                  data-testid="async-media-accelerate-endpoint"
+                  :disabled="form.clear_oss_accelerate_endpoint"
+                  :placeholder="
+                    meta.oss_accelerate_endpoint_configured && !form.oss_accelerate_endpoint && !meta.oss_accelerate_endpoint_initial
+                      ? t('admin.settings.asyncMedia.accelerateEndpointPlaceholderConfigured')
+                      : t('admin.settings.asyncMedia.accelerateEndpointPlaceholder')
+                  "
+                />
+                <p
+                  v-if="!form.oss_accelerate_endpoint && meta.oss_accelerate_endpoint_configured && meta.oss_accelerate_endpoint_masked"
+                  data-testid="async-media-accelerate-endpoint-masked"
+                  class="mt-1 font-mono text-[11px] text-gray-500 dark:text-gray-400"
+                >
+                  {{ t('admin.settings.asyncMedia.accelerateEndpointMaskedHint', { masked: meta.oss_accelerate_endpoint_masked }) }}
+                </p>
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="async-media-accelerate-preset-global"
+                    :class="presetButtonClass(OSS_ACCELERATE_GLOBAL_ENDPOINT)"
+                    @click="applyAccelerateEndpointPreset(OSS_ACCELERATE_GLOBAL_ENDPOINT)"
+                  >
+                    <Icon name="globe" size="xs" />
+                    <span>{{ t('admin.settings.asyncMedia.acceleratePresetGlobal') }}</span>
+                    <span class="font-mono text-[11px] opacity-75">{{ OSS_ACCELERATE_GLOBAL_ENDPOINT }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="async-media-accelerate-preset-overseas"
+                    :class="presetButtonClass(OSS_ACCELERATE_OVERSEAS_ENDPOINT)"
+                    @click="applyAccelerateEndpointPreset(OSS_ACCELERATE_OVERSEAS_ENDPOINT)"
+                  >
+                    <Icon name="globe" size="xs" />
+                    <span>{{ t('admin.settings.asyncMedia.acceleratePresetOverseas') }}</span>
+                    <span class="font-mono text-[11px] opacity-75">{{ OSS_ACCELERATE_OVERSEAS_ENDPOINT }}</span>
+                  </button>
+                </div>
+                <p class="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.asyncMedia.accelerateEndpointHint') }}
+                </p>
+                <label
+                  v-if="meta.oss_accelerate_endpoint_configured"
+                  class="mt-1.5 inline-flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400"
+                >
+                  <input
+                    v-model="form.clear_oss_accelerate_endpoint"
+                    type="checkbox"
+                    data-testid="async-media-clear-accelerate-endpoint-checkbox"
+                    class="rounded border-gray-300 text-red-600 focus:ring-red-500"
+                  />
+                  <span>{{ t('admin.settings.asyncMedia.clearAccelerateEndpoint') }}</span>
+                </label>
+              </div>
+
+              <!-- Accelerated Custom Domain (CNAME) -->
+              <div>
+                <label class="input-label">{{ t('admin.settings.asyncMedia.accelerateCustomDomain') }}</label>
+                <input
+                  v-model="form.oss_accelerate_custom_domain"
+                  type="url"
+                  class="input font-mono text-sm"
+                  data-testid="async-media-accelerate-custom-domain"
+                  :placeholder="t('admin.settings.asyncMedia.accelerateCustomDomainPlaceholder')"
+                />
+                <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.asyncMedia.accelerateCustomDomainHint') }}
+                </p>
+              </div>
+
+              <!-- Accelerated Public Base URL -->
+              <div>
+                <label class="input-label">{{ t('admin.settings.asyncMedia.acceleratePublicBaseUrl') }}</label>
+                <input
+                  v-model="form.oss_accelerate_public_base_url"
+                  type="url"
+                  class="input font-mono text-sm"
+                  data-testid="async-media-accelerate-public-base-url"
+                  :placeholder="t('admin.settings.asyncMedia.acceleratePublicBaseUrlPlaceholder')"
+                />
+                <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.asyncMedia.acceleratePublicBaseUrlHint') }}
+                </p>
+              </div>
+            </div>
+
+            <!-- Console Prerequisite Tip -->
+            <div class="flex items-start gap-2 rounded-lg border border-sky-200/80 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-sky-800 dark:border-sky-800/50 dark:bg-sky-900/20 dark:text-sky-200">
+              <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
+              <span>{{ t('admin.settings.asyncMedia.accelerateConsoleTip') }}</span>
+            </div>
+          </div>
+
           <!-- Test Result Alert -->
           <div
             v-if="testResult"
@@ -408,6 +583,13 @@
                     ? t('admin.settings.asyncMedia.testStsVerified')
                     : t('admin.settings.asyncMedia.testStsNotUsed')
                 }}
+              </span>
+              <span
+                v-if="testResult.ok && testResult.accelerate_verified"
+                data-testid="async-media-test-accelerate-badge"
+                class="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] text-sky-800 dark:bg-sky-900/50 dark:text-sky-200"
+              >
+                {{ t('admin.settings.asyncMedia.testAccelerateVerified') }}
               </span>
             </div>
           </div>
@@ -470,6 +652,14 @@ import {
 
 const MAX_UPLOAD_MB = 50
 const BYTES_PER_MB = 1024 * 1024
+const OSS_ACCELERATE_GLOBAL_ENDPOINT = 'https://oss-accelerate.aliyuncs.com'
+const OSS_ACCELERATE_OVERSEAS_ENDPOINT = 'https://oss-accelerate-overseas.aliyuncs.com'
+
+type AccelerateToggleKey =
+  | 'oss_accelerate_user_upload'
+  | 'oss_accelerate_user_download'
+  | 'oss_accelerate_upstream_download'
+  | 'oss_accelerate_server_fetch'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -482,6 +672,7 @@ const testResult = ref<TestAsyncMediaOSSResponse | null>(null)
 const maxUploadMb = ref(MAX_UPLOAD_MB)
 
 const meta = reactive({
+  oss_endpoint_initial: '',
   oss_endpoint_masked: '',
   oss_endpoint_configured: false,
   oss_bucket_masked: '',
@@ -489,6 +680,9 @@ const meta = reactive({
   oss_access_key_id_configured: false,
   oss_access_key_secret_configured: false,
   oss_sts_role_arn_configured: false,
+  oss_accelerate_endpoint_initial: '',
+  oss_accelerate_endpoint_masked: '',
+  oss_accelerate_endpoint_configured: false,
   encryption_key_configured: true,
 })
 
@@ -509,6 +703,14 @@ const form = reactive({
   oss_artifact_prefix: 'async-artifacts',
   oss_presign_expiry_seconds: 600,
   oss_require_sts: false,
+  oss_accelerate_endpoint: '',
+  clear_oss_accelerate_endpoint: false,
+  oss_accelerate_custom_domain: '',
+  oss_accelerate_public_base_url: '',
+  oss_accelerate_user_upload: false,
+  oss_accelerate_user_download: false,
+  oss_accelerate_upstream_download: false,
+  oss_accelerate_server_fetch: false,
 })
 
 const deliveryModeOptions = computed<
@@ -531,16 +733,70 @@ const deliveryModeOptions = computed<
   },
 ])
 
+const accelerateSwitches = computed<
+  Array<{ key: AccelerateToggleKey; testId: string; label: string; desc: string }>
+>(() => [
+  {
+    key: 'oss_accelerate_user_upload',
+    testId: 'async-media-accelerate-user-upload-toggle',
+    label: t('admin.settings.asyncMedia.accelerateUserUpload'),
+    desc: t('admin.settings.asyncMedia.accelerateUserUploadHint'),
+  },
+  {
+    key: 'oss_accelerate_user_download',
+    testId: 'async-media-accelerate-user-download-toggle',
+    label: t('admin.settings.asyncMedia.accelerateUserDownload'),
+    desc: t('admin.settings.asyncMedia.accelerateUserDownloadHint'),
+  },
+  {
+    key: 'oss_accelerate_upstream_download',
+    testId: 'async-media-accelerate-upstream-download-toggle',
+    label: t('admin.settings.asyncMedia.accelerateUpstreamDownload'),
+    desc: t('admin.settings.asyncMedia.accelerateUpstreamDownloadHint'),
+  },
+  {
+    key: 'oss_accelerate_server_fetch',
+    testId: 'async-media-accelerate-server-fetch-toggle',
+    label: t('admin.settings.asyncMedia.accelerateServerFetch'),
+    desc: t('admin.settings.asyncMedia.accelerateServerFetchHint'),
+  },
+])
+
+const activeAccelerateCount = computed(
+  () =>
+    Number(form.oss_accelerate_user_upload) +
+    Number(form.oss_accelerate_user_download) +
+    Number(form.oss_accelerate_upstream_download) +
+    Number(form.oss_accelerate_server_fetch)
+)
+
 function statusBadgeClass(configured: boolean): string {
   return configured
     ? 'rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
     : 'rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700 dark:text-gray-400'
 }
 
+function presetButtonClass(endpoint: string): string {
+  const isSelected =
+    !form.clear_oss_accelerate_endpoint && form.oss_accelerate_endpoint.trim() === endpoint
+  return [
+    'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
+    isSelected
+      ? 'border-primary-500 bg-primary-50 text-primary-700 dark:border-primary-500 dark:bg-primary-900/30 dark:text-primary-300'
+      : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-300 dark:hover:border-dark-500 dark:hover:bg-dark-700',
+  ].join(' ')
+}
+
+function applyAccelerateEndpointPreset(endpoint: string) {
+  form.clear_oss_accelerate_endpoint = false
+  form.oss_accelerate_endpoint = endpoint
+}
+
 function applyDTO(dto: AsyncMediaSettingsDTO) {
   form.global_artifact_delivery_mode = dto.global_artifact_delivery_mode || 'passthrough'
   form.oss_enabled = Boolean(dto.oss_enabled)
   form.oss_region = dto.oss_region || ''
+  form.oss_endpoint = dto.oss_endpoint || ''
   form.oss_sts_endpoint = dto.oss_sts_endpoint || ''
   form.oss_custom_domain = dto.oss_custom_domain || ''
   form.oss_public_base_url = dto.oss_public_base_url || ''
@@ -548,9 +804,16 @@ function applyDTO(dto: AsyncMediaSettingsDTO) {
   form.oss_artifact_prefix = dto.oss_artifact_prefix || 'async-artifacts'
   form.oss_presign_expiry_seconds = dto.oss_presign_expiry_seconds || 600
   form.oss_require_sts = Boolean(dto.oss_require_sts)
+  form.oss_accelerate_endpoint = dto.oss_accelerate_endpoint || ''
+  form.clear_oss_accelerate_endpoint = false
+  form.oss_accelerate_custom_domain = dto.oss_accelerate_custom_domain || ''
+  form.oss_accelerate_public_base_url = dto.oss_accelerate_public_base_url || ''
+  form.oss_accelerate_user_upload = Boolean(dto.oss_accelerate_user_upload)
+  form.oss_accelerate_user_download = Boolean(dto.oss_accelerate_user_download)
+  form.oss_accelerate_upstream_download = Boolean(dto.oss_accelerate_upstream_download)
+  form.oss_accelerate_server_fetch = Boolean(dto.oss_accelerate_server_fetch)
 
   // Always keep secret inputs blank after load/save so empty preserves stored ciphertext.
-  form.oss_endpoint = ''
   form.oss_bucket = ''
   form.oss_access_key_id = ''
   form.oss_access_key_secret = ''
@@ -561,6 +824,7 @@ function applyDTO(dto: AsyncMediaSettingsDTO) {
   const clampedBytes = Math.min(ASYNC_MEDIA_MAX_UPLOAD_BYTES, Math.max(BYTES_PER_MB, rawBytes))
   maxUploadMb.value = Math.max(1, Math.min(MAX_UPLOAD_MB, Math.round(clampedBytes / BYTES_PER_MB)))
 
+  meta.oss_endpoint_initial = dto.oss_endpoint || ''
   meta.oss_endpoint_masked = dto.oss_endpoint_masked || ''
   meta.oss_endpoint_configured = Boolean(dto.oss_endpoint_configured)
   meta.oss_bucket_masked = dto.oss_bucket_masked || ''
@@ -568,6 +832,9 @@ function applyDTO(dto: AsyncMediaSettingsDTO) {
   meta.oss_access_key_id_configured = Boolean(dto.oss_access_key_id_configured)
   meta.oss_access_key_secret_configured = Boolean(dto.oss_access_key_secret_configured)
   meta.oss_sts_role_arn_configured = Boolean(dto.oss_sts_role_arn_configured)
+  meta.oss_accelerate_endpoint_initial = dto.oss_accelerate_endpoint || ''
+  meta.oss_accelerate_endpoint_masked = dto.oss_accelerate_endpoint_masked || ''
+  meta.oss_accelerate_endpoint_configured = Boolean(dto.oss_accelerate_endpoint_configured)
   meta.encryption_key_configured = dto.encryption_key_configured !== false
 }
 
@@ -588,6 +855,11 @@ function buildPayload(): UpdateAsyncMediaSettingsPayload {
     ASYNC_MEDIA_MAX_UPLOAD_BYTES,
     Math.max(BYTES_PER_MB, Math.round(Number(maxUploadMb.value) * BYTES_PER_MB))
   )
+  const trimmedAccelerateEndpoint = form.oss_accelerate_endpoint.trim()
+  const shouldClearAccelerateEndpoint =
+    form.clear_oss_accelerate_endpoint ||
+    (meta.oss_accelerate_endpoint_initial !== '' && trimmedAccelerateEndpoint === '')
+
   return {
     global_artifact_delivery_mode: form.global_artifact_delivery_mode,
     oss_enabled: form.oss_enabled,
@@ -606,6 +878,14 @@ function buildPayload(): UpdateAsyncMediaSettingsPayload {
     oss_presign_expiry_seconds: Math.round(Number(form.oss_presign_expiry_seconds)),
     oss_max_upload_bytes: maxBytes,
     oss_require_sts: form.oss_require_sts,
+    oss_accelerate_endpoint: shouldClearAccelerateEndpoint ? '' : trimmedAccelerateEndpoint,
+    clear_oss_accelerate_endpoint: shouldClearAccelerateEndpoint,
+    oss_accelerate_custom_domain: form.oss_accelerate_custom_domain.trim(),
+    oss_accelerate_public_base_url: form.oss_accelerate_public_base_url.trim(),
+    oss_accelerate_user_upload: form.oss_accelerate_user_upload,
+    oss_accelerate_user_download: form.oss_accelerate_user_download,
+    oss_accelerate_upstream_download: form.oss_accelerate_upstream_download,
+    oss_accelerate_server_fetch: form.oss_accelerate_server_fetch,
   }
 }
 
@@ -670,7 +950,7 @@ async function handleTestOSS() {
     }
   } catch (err: unknown) {
     const message = extractApiErrorMessage(err, t('admin.settings.asyncMedia.testFailed'))
-    testResult.value = { ok: false, sts_verified: false, message }
+    testResult.value = { ok: false, sts_verified: false, accelerate_verified: false, message }
     appStore.showError(message)
   } finally {
     testing.value = false

@@ -17,6 +17,7 @@ vi.mock('@/api/admin', () => ({
 
 vi.mock('vue-chartjs', () => ({
   Line: {
+    name: 'Line',
     props: ['data', 'options'],
     template: '<div class="chart-data">{{ JSON.stringify(data) }}</div>'
   }
@@ -113,5 +114,34 @@ describe('AccountStatsModal upstream errors', () => {
     expect(chartData.datasets.map((d) => d.label)).not.toContain('admin.accounts.stats.upstreamErrors')
     expect(wrapper.find('[data-testid="today-upstream-errors"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="total-upstream-errors"]').exists()).toBe(false)
+  })
+
+  it('formats CNY billing labels, chart tooltip, and y-axis ticks with ¥', async () => {
+    getStats.mockResolvedValue(makeStats(false))
+    const wrapper = await mountModal()
+
+    const line = wrapper.findComponent({ name: 'Line' })
+    const chartData = line.props('data') as { datasets: Array<{ label: string }> }
+    const options = line.props('options') as {
+      plugins: { tooltip: { callbacks: { label: (ctx: any) => string } } }
+      scales: { y: { ticks: { callback: (v: number) => string }; title: { text: string } } }
+    }
+
+    expect(chartData.datasets[0].label).toBe('usage.accountBilled (CNY)')
+    expect(chartData.datasets[1].label).toBe('usage.userBilled (CNY)')
+    expect(
+      options.plugins.tooltip.callbacks.label({
+        dataset: { label: 'usage.accountBilled (CNY)' },
+        raw: 1.5
+      })
+    ).toBe('usage.accountBilled (CNY): ¥1.50')
+    expect(
+      options.plugins.tooltip.callbacks.label({
+        dataset: { label: 'admin.accounts.stats.requests' },
+        raw: 1200
+      })
+    ).toBe('admin.accounts.stats.requests: 1.20K')
+    expect(options.scales.y.ticks.callback(2.5)).toBe('¥2.50')
+    expect(options.scales.y.title.text).toBe('usage.accountBilled (CNY)')
   })
 })

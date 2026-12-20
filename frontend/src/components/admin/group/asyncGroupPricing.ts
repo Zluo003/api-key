@@ -242,6 +242,7 @@ function sanitizeImagePricing(raw: AsyncImagePricing | undefined): AsyncImagePri
   const refVal = parseOptionalNonNegativeNumber(raw.reference_image_price)
   const price1k = parseOptionalNonNegativeNumber(raw.price_1k)
   const price2k = parseOptionalNonNegativeNumber(raw.price_2k)
+  const layerVal = parseOptionalNonNegativeNumber(raw.layer_price)
   const defaultVal = parseOptionalNonNegativeNumber(raw.default_price)
   const result: AsyncImagePricing = {}
   if (refVal !== undefined) {
@@ -252,6 +253,9 @@ function sanitizeImagePricing(raw: AsyncImagePricing | undefined): AsyncImagePri
   }
   if (price2k !== undefined) {
     result.price_2k = price2k
+  }
+  if (layerVal !== undefined) {
+    result.layer_price = layerVal
   }
   if (defaultVal !== undefined) {
     result.default_price = defaultVal
@@ -361,6 +365,7 @@ function validateImagePricingValues(pricing: AsyncImagePricing | undefined): boo
     isValidOptionalNonNegativeValue(pricing.reference_image_price) &&
     isValidOptionalNonNegativeValue(pricing.price_1k) &&
     isValidOptionalNonNegativeValue(pricing.price_2k) &&
+    isValidOptionalNonNegativeValue(pricing.layer_price) &&
     isValidOptionalNonNegativeValue(pricing.default_price)
   )
 }

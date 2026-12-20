@@ -2063,3 +2063,282 @@ func TestBuildVideoUpstreamPayload_UnifiedNormalizationAndDeduplication(t *testi
 		}
 	})
 }
+
+func TestAsyncMediaGatewayService_ImageLayerPriceSubmitAndSettle(t *testing.T) {
+	ctx := context.Background()
+	taskRepo := newMemAsyncMediaTaskRepo()
+	billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{10: 50.0})
+	usageRepo := &fakeAsyncUsageLogRepo{}
+
+	layerOnlyGroupID := int64(401)
+	fullPricedGroupID := int64(402)
+	freeLayerGroupID := int64(403)
+	legacyPartialGroupID := int64(404)
+
+	imgAcc := &Account{
+		ID:          901,
+		Name:        "seedream-acc",
+		Platform:    PlatformAsyncImage,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"api_key": "sk-img"},
+		Extra: map[string]any{
+			AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+			},
+		},
+	}
+
+	groupRepo := &fakeAsyncGroupRepo{
+		groups: map[int64]*Group{
+			layerOnlyGroupID: {
+				ID:             layerOnlyGroupID,
+				Platform:       PlatformAsyncImage,
+				RateMultiplier: 1.5,
+				AsyncPricingConfig: &AsyncGroupPricingConfig{
+					ImageModelPrices: map[string]*AsyncImagePricing{
+						// 仅配置 layer_price + reference_image_price（无像素分档）
+						"seedream-5.5": {
+							ReferenceImagePrice: float64Ptr(0.02),
+							LayerPrice:          float64Ptr(0.05),
+						},
+					},
+				},
+			},
+			fullPricedGroupID: {
+				ID:             fullPricedGroupID,
+				Platform:       PlatformAsyncImage,
+				RateMultiplier: 2.0,
+				AsyncPricingConfig: &AsyncGroupPricingConfig{
+					ImageModelPrices: map[string]*AsyncImagePricing{
+						// 同时配置像素分档与图层拆解单价
+						"seedream-5.5": {
+							ReferenceImagePrice: float64Ptr(0.01),
+							Price1K:             float64Ptr(0.10),
+							Price2K:             float64Ptr(0.25),
+							DefaultPrice:        float64Ptr(0.40),
+							LayerPrice:          float64Ptr(0.04),
+						},
+					},
+				},
+			},
+			freeLayerGroupID: {
+				ID:             freeLayerGroupID,
+				Platform:       PlatformAsyncImage,
+				RateMultiplier: 1.0,
+				AsyncPricingConfig: &AsyncGroupPricingConfig{
+					ImageModelPrices: map[string]*AsyncImagePricing{
+						// 显式 0 元图层拆解单价（即使配了 price_1k 也必须按 0 元计费）
+						"seedream-5.5": {
+							Price1K:    float64Ptr(0.10),
+							LayerPrice: float64Ptr(0.0),
+						},
+					},
+				},
+			},
+			legacyPartialGroupID: {
+				ID:             legacyPartialGroupID,
+				Platform:       PlatformAsyncImage,
+				RateMultiplier: 1.0,
+				AsyncPricingConfig: &AsyncGroupPricingConfig{
+					ImageModelPrices: map[string]*AsyncImagePricing{
+						// 未配 layer_price，且仅配了 1K（无 2K 与 default_price）
+						"seedream-5.5": {
+							Price1K: float64Ptr(0.10),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var submitCount int
+	upstream := &fakeHTTPUpstream{
+		doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+			if req.Method == http.MethodPost && req.URL.Path == "/v1/images/tasks" {
+				submitCount++
+				return jsonHTTPResponse(http.StatusAccepted, map[string]any{
+					"task_id": fmt.Sprintf("up_layer_%d", submitCount),
+					"status":  "queued",
+				}), nil
+			}
+			switch req.URL.Path {
+			case "/v1/images/tasks/up_layer_1":
+				// 实际拆出 3 层（混合 1K/2K/无尺寸） -> 退还 5 层预扣
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"status":   "completed",
+					"progress": 100,
+					"images": []map[string]any{
+						{"url": "https://cdn.example.com/l0.png", "size": "1024x1024", "layer": map[string]any{"index": 0, "label": "bg"}},
+						{"url": "https://cdn.example.com/l1.png", "size": "2048x2048", "layer": map[string]any{"index": 1, "label": "fg"}},
+						{"url": "https://cdn.example.com/l2.png", "layer": map[string]any{"index": 2, "label": "text"}},
+					},
+				}), nil
+			case "/v1/images/tasks/up_layer_2":
+				// 预扣 3 层，实际拆出 5 层 -> 补扣 2 层差额！
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"status":   "completed",
+					"progress": 100,
+					"images": []map[string]any{
+						{"url": "https://cdn.example.com/a0.png", "size": "1024x1024", "layer": map[string]any{"index": 0}},
+						{"url": "https://cdn.example.com/a1.png", "size": "2048x2048", "layer": map[string]any{"index": 1}},
+						{"url": "https://cdn.example.com/a2.png", "size": "4096x2160", "layer": map[string]any{"index": 2}},
+						{"url": "https://cdn.example.com/a3.png", "size": "2048x2048", "layer": map[string]any{"index": 3}},
+						{"url": "https://cdn.example.com/a4.png", "size": "1024x1024", "layer": map[string]any{"index": 4}},
+					},
+				}), nil
+			case "/v1/images/tasks/up_layer_3":
+				// 普通生图（非图层拆解），返回 1 张 1K + 1 张 2K
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"status":   "completed",
+					"progress": 100,
+					"images": []map[string]any{
+						{"url": "https://cdn.example.com/n0.png", "size": "1024x1024"},
+						{"url": "https://cdn.example.com/n1.png", "size": "2048x2048"},
+					},
+				}), nil
+			case "/v1/images/tasks/up_layer_4":
+				// 显式 0 元图层拆解返回 4 层
+				return jsonHTTPResponse(http.StatusOK, map[string]any{
+					"status":   "completed",
+					"progress": 100,
+					"images": []map[string]any{
+						{"url": "https://cdn.example.com/z0.png", "size": "1024x1024"},
+						{"url": "https://cdn.example.com/z1.png", "size": "1024x1024"},
+						{"url": "https://cdn.example.com/z2.png", "size": "1024x1024"},
+						{"url": "https://cdn.example.com/z3.png", "size": "1024x1024"},
+					},
+				}), nil
+			default:
+				return jsonHTTPResponse(http.StatusNotFound, map[string]any{"error": "unexpected"}), nil
+			}
+		},
+	}
+
+	svc := NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil,
+		newFakeAsyncAccountRepo(imgAcc),
+		groupRepo,
+		nil, usageRepo, nil, upstream, nil,
+	)
+
+	// 1. 仅配 layer_price 的分组：普通生图被 400 pricing_not_configured 拦截，防止漏配像素分档
+	_, err := svc.SubmitImage(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &layerOnlyGroupID,
+		RawBody: []byte(`{"model":"seedream-5.5","prompt":"normal poster","size":"2K"}`),
+	})
+	var valErr *AsyncMediaValidationError
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "pricing_not_configured", valErr.Code)
+	require.Equal(t, 0, submitCount)
+
+	// 2. 仅配 layer_price 的分组：图层拆解（未传 layer_max_count -> 默认 8 层预扣）+ 实际 3 层多退结算
+	t1, err := svc.SubmitImage(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &layerOnlyGroupID,
+		RawBody: []byte(`{
+			"model": "seedream-5.5",
+			"size": "2K",
+			"image": ["https://files.example.com/ref.png"],
+			"provider_options": {"layer": true}
+		}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, true, t1.RequestSummary["layer"])
+	require.InDelta(t, 0.05, t1.UnitPrice, 1e-9)
+	// 预扣：(1*0.02 + 8*0.05) * 1.5 = 0.63
+	require.InDelta(t, 0.63, t1.HoldAmount, 1e-8)
+
+	s1, err := svc.SyncTask(ctx, t1.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskBillingStatusSettled, s1.BillingStatus)
+	require.InDelta(t, 0.05, s1.UnitPrice, 1e-9)
+	// 结算：(1*0.02 + 3*0.05) * 1.5 = 0.255（退还 0.375）
+	require.InDelta(t, 0.255, s1.ActualCost, 1e-8)
+	require.InDelta(t, 50.0-0.255, billingRepo.balance[10], 1e-6)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-6)
+	require.Len(t, usageRepo.logs, 1)
+	require.Equal(t, 3, usageRepo.logs[0].ImageCount)
+	require.InDelta(t, 0.255, usageRepo.logs[0].ActualCost, 1e-8)
+
+	// 3. 同时配像素分档与 layer_price：图层拆解优先走 layer_price，预扣 3 层、实际 5 层精准补扣！
+	t2, err := svc.SubmitImage(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &fullPricedGroupID,
+		RawBody: []byte(`{
+			"model": "seedream-5.5",
+			"size": "2K",
+			"image": ["https://files.example.com/ref2.png"],
+			"provider_options": {"layer": true, "layer_max_count": 3}
+		}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, true, t2.RequestSummary["layer"])
+	require.InDelta(t, 0.04, t2.UnitPrice, 1e-9)
+	// 预扣：(1*0.01 + 3*0.04) * 2.0 = 0.26（不走 price_2k=0.25）
+	require.InDelta(t, 0.26, t2.HoldAmount, 1e-8)
+
+	s2, err := svc.SyncTask(ctx, t2.TaskID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.04, s2.UnitPrice, 1e-9)
+	// 结算：(1*0.01 + 5*0.04) * 2.0 = 0.42（少补 0.16！）
+	require.InDelta(t, 0.42, s2.ActualCost, 1e-8)
+	require.InDelta(t, 50.0-0.255-0.42, billingRepo.balance[10], 1e-6)
+	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-6)
+
+	// 4. 同分组普通生图（layer=false）：仍严格走像素分档（2K=0.25 预扣，1K+2K 结算）
+	t3, err := svc.SubmitImage(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &fullPricedGroupID,
+		RawBody: []byte(`{
+			"model": "seedream-5.5",
+			"prompt": "product shot",
+			"size": "2K",
+			"n": 2,
+			"image": ["https://files.example.com/ref3.png"]
+		}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, false, t3.RequestSummary["layer"])
+	require.InDelta(t, 0.25, t3.UnitPrice, 1e-9)
+	// 预扣：(1*0.01 + 2*0.25) * 2.0 = 1.02
+	require.InDelta(t, 1.02, t3.HoldAmount, 1e-8)
+
+	s3, err := svc.SyncTask(ctx, t3.TaskID)
+	require.NoError(t, err)
+	// 结算：(1*0.01 + 0.10 + 0.25) * 2.0 = 0.72
+	require.InDelta(t, 0.72, s3.ActualCost, 1e-8)
+	require.InDelta(t, 50.0-0.255-0.42-0.72, billingRepo.balance[10], 1e-6)
+
+	// 5. 显式 0 元 layer_price（同时配了 price_1k=0.10）：严格按 0 元放行与结算
+	t4, err := svc.SubmitImage(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &freeLayerGroupID,
+		RawBody: []byte(`{
+			"model": "seedream-5.5",
+			"size": "1K",
+			"image": ["https://files.example.com/ref4.png"],
+			"provider_options": {"layer": true, "layer_max_count": 4}
+		}`),
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, t4.UnitPrice, 1e-9)
+	require.InDelta(t, 0.0, t4.HoldAmount, 1e-9)
+
+	s4, err := svc.SyncTask(ctx, t4.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, AsyncTaskBillingStatusSettled, s4.BillingStatus)
+	require.InDelta(t, 0.0, s4.ActualCost, 1e-9)
+	require.InDelta(t, 50.0-0.255-0.42-0.72, billingRepo.balance[10], 1e-6)
+
+	// 6. 未配 layer_price 且请求分辨率档位（2K）与 default_price 均未配 -> 400 pricing_not_configured
+	_, err = svc.SubmitImage(ctx, AsyncMediaSubmitInput{
+		UserID: 10, APIKeyID: 20, GroupID: &legacyPartialGroupID,
+		RawBody: []byte(`{
+			"model": "seedream-5.5",
+			"size": "2K",
+			"image": ["https://files.example.com/ref5.png"],
+			"provider_options": {"layer": true}
+		}`),
+	})
+	require.ErrorAs(t, err, &valErr)
+	require.Equal(t, "pricing_not_configured", valErr.Code)
+	require.Equal(t, 4, submitCount)
+}

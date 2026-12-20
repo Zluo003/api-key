@@ -181,6 +181,13 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 		"oss_access_key_id": "LTAI5tAdminKey001",
 		"oss_access_key_secret": "AdminSuperSecret001",
 		"oss_custom_domain": "https://cdn.example.com",
+		"oss_accelerate_endpoint": "https://oss-accelerate-overseas.aliyuncs.com",
+		"oss_accelerate_custom_domain": "https://accel.example.com",
+		"oss_accelerate_public_base_url": "https://accel-cdn.example.com",
+		"oss_accelerate_user_upload": true,
+		"oss_accelerate_user_download": false,
+		"oss_accelerate_upstream_download": true,
+		"oss_accelerate_server_fetch": false,
 		"oss_max_upload_bytes": 52428800
 	}`
 	reqNoStepUp := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/async-media", strings.NewReader(updatePayload))
@@ -195,14 +202,31 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, reqWithStepUp)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.NotContains(t, rec.Body.String(), "AdminSuperSecret001", "管理端响应严禁回显 AK Secret 明文")
-	require.Contains(t, rec.Body.String(), `"oss_access_key_secret_configured":true`)
+	putBody := rec.Body.String()
+	require.NotContains(t, putBody, "AdminSuperSecret001", "管理端响应严禁回显 AK Secret 明文")
+	require.NotContains(t, putBody, "LTAI5tAdminKey001", "管理端响应严禁回显 AK ID 明文")
+	require.NotContains(t, putBody, "admin-oss-bucket", "管理端响应严禁回显 Bucket 明文")
+	require.Contains(t, putBody, `"oss_access_key_secret_configured":true`)
+	require.Contains(t, putBody, `"oss_endpoint":"https://oss-cn-hangzhou.aliyuncs.com"`)
+	require.Contains(t, putBody, `"oss_accelerate_endpoint":"https://oss-accelerate-overseas.aliyuncs.com"`)
+	require.Contains(t, putBody, `"oss_accelerate_endpoint_configured":true`)
+	require.Contains(t, putBody, `"oss_accelerate_custom_domain":"https://accel.example.com"`)
+	require.Contains(t, putBody, `"oss_accelerate_public_base_url":"https://accel-cdn.example.com"`)
+	require.Contains(t, putBody, `"oss_accelerate_user_upload":true`)
+	require.Contains(t, putBody, `"oss_accelerate_user_download":false`)
+	require.Contains(t, putBody, `"oss_accelerate_upstream_download":true`)
+	require.Contains(t, putBody, `"oss_accelerate_server_fetch":false`)
 
 	// 5. GET /api/v1/admin/settings/async-media 与 POST /test-oss（无需 stepUpAuth，仅走 adminAuth）
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings/async-media", nil))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), `"global_artifact_delivery_mode":"oss_mirror"`)
+	getBody := rec.Body.String()
+	require.Contains(t, getBody, `"global_artifact_delivery_mode":"oss_mirror"`)
+	require.Contains(t, getBody, `"oss_endpoint":"https://oss-cn-hangzhou.aliyuncs.com"`)
+	require.Contains(t, getBody, `"oss_accelerate_endpoint":"https://oss-accelerate-overseas.aliyuncs.com"`)
+	require.Contains(t, getBody, `"oss_accelerate_user_upload":true`)
+	require.Contains(t, getBody, `"oss_accelerate_upstream_download":true`)
 
 	reqTestOSS := httptest.NewRequest(http.MethodPost, "/api/v1/admin/settings/async-media/test-oss", strings.NewReader(`{}`))
 	reqTestOSS.Header.Set("Content-Type", "application/json")
@@ -212,12 +236,14 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	var testResp struct {
 		Code int `json:"code"`
 		Data struct {
-			OK      bool   `json:"ok"`
-			Message string `json:"message"`
+			OK                 bool   `json:"ok"`
+			AccelerateVerified bool   `json:"accelerate_verified"`
+			Message            string `json:"message"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &testResp))
 	require.True(t, testResp.Data.OK, rec.Body.String())
+	require.True(t, testResp.Data.AccelerateVerified, rec.Body.String())
 
 	// 6. 网页用户面板不再暴露参考素材直传预签名路由（仅保留网关侧 /v1/media/upload-presign 与 /v1/uploads/presign）
 	reqPresign := httptest.NewRequest(http.MethodPost, "/api/v1/async-tasks/upload-presign", strings.NewReader(`{

@@ -89,6 +89,7 @@ type modelPlazaAsyncImagePricing struct {
 	Price1K             *float64 `json:"price_1k,omitempty"`
 	Price2K             *float64 `json:"price_2k,omitempty"`
 	DefaultPrice        *float64 `json:"default_price,omitempty"`
+	LayerPrice          *float64 `json:"layer_price,omitempty"`
 }
 
 // modelPlazaAsyncPricing 异步多模态模型的统一分组定价载体。
@@ -354,6 +355,7 @@ func toModelPlazaAsyncPricing(p *service.PlazaAsyncPricing) *modelPlazaAsyncPric
 			Price1K:             p.Image.Price1K,
 			Price2K:             p.Image.Price2K,
 			DefaultPrice:        p.Image.DefaultPrice,
+			LayerPrice:          p.Image.LayerPrice,
 		}
 	}
 	if out.Video == nil && out.Audio == nil && out.Image == nil {

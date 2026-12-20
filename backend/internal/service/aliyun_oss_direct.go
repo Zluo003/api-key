@@ -138,9 +138,10 @@ type MediaUploadPresignResponse struct {
 
 // TestOSSConnectionResult 是管理端测试阿里云 OSS 连通性的返回结构。
 type TestOSSConnectionResult struct {
-	OK          bool   `json:"ok"`
-	STSVerified bool   `json:"sts_verified"`
-	Message     string `json:"message"`
+	OK                 bool   `json:"ok"`
+	STSVerified        bool   `json:"sts_verified"`
+	AccelerateVerified bool   `json:"accelerate_verified"`
+	Message            string `json:"message"`
 }
 
 // ossSigningCredentials 保存一次签名使用的凭证（长期 RAM 凭证或 STS 短效临时凭证）。
@@ -288,13 +289,15 @@ func (s *AliyunOSSDirectService) PresignMediaUpload(
 
 	expirySec := cfg.EffectivePresignExpirySeconds()
 	expiresAt := now.Add(time.Duration(expirySec) * time.Second)
-	publicURL, err := buildOSSPublicURL(cfg, objectKey)
+	// 场景 2 · 上游下载：控制返回给下游、用于提交给上游模型拉取参考素材的 public_url 是否走传输加速。
+	publicURL, err := buildOSSPublicURL(cfg, objectKey, cfg.OSSAccelerateUpstreamDownload)
 	if err != nil {
 		return nil, infraerrors.InternalServer("ASYNC_MEDIA_OSS_URL_ERROR", sanitizeOSSErrorMessage(err.Error(), cfg))
 	}
 
+	// 场景 1 · 用户上传：控制直传 upload_url（PUT/POST）是否走传输加速（独立于上游下载开关）。
 	if uploadMode == MediaUploadModePost {
-		uploadURL, formFields, signErr := buildOSSV4PostObject(cfg, creds, objectKey, contentType, effectiveMax, now, expiresAt)
+		uploadURL, formFields, signErr := buildOSSV4PostObject(cfg, creds, objectKey, contentType, effectiveMax, now, expiresAt, cfg.OSSAccelerateUserUpload)
 		if signErr != nil {
 			return nil, infraerrors.InternalServer("ASYNC_MEDIA_SIGN_ERROR", sanitizeOSSErrorMessage(signErr.Error(), cfg))
 		}
@@ -310,7 +313,7 @@ func (s *AliyunOSSDirectService) PresignMediaUpload(
 		}, nil
 	}
 
-	uploadURL, signErr := buildOSSV4PresignedPutURL(cfg, creds, objectKey, contentType, req.FileSize, now, expirySec)
+	uploadURL, signErr := buildOSSV4PresignedPutURL(cfg, creds, objectKey, contentType, req.FileSize, now, expirySec, cfg.OSSAccelerateUserUpload)
 	if signErr != nil {
 		return nil, infraerrors.InternalServer("ASYNC_MEDIA_SIGN_ERROR", sanitizeOSSErrorMessage(signErr.Error(), cfg))
 	}
@@ -371,13 +374,15 @@ func (s *AliyunOSSDirectService) MirrorArtifactToOSS(
 	now := s.nowUTC()
 	objectKey := buildArtifactObjectKey(cfg.OSSArtifactPrefix, normalizedMediaType, cleanTaskID, index, ext, now)
 
+	// 场景 3 · 服务器捞回上游产物：putObjectToOSS 依据 oss_accelerate_server_fetch 选择写入端点。
 	if err := s.putObjectToOSS(ctx, cfg, objectKey, resolvedCT, data, now); err != nil {
 		return "", infraerrors.ServiceUnavailable(
 			"ASYNC_MEDIA_MIRROR_UPLOAD_FAILED",
 			"failed to upload mirrored artifact to OSS: "+sanitizeOSSErrorMessage(err.Error(), cfg),
 		)
 	}
-	publicURL, err := buildOSSPublicURL(cfg, objectKey)
+	// 场景 4 · 用户下载：交付给下游用户的生成产物链接依据 oss_accelerate_user_download 独立路由。
+	publicURL, err := buildOSSPublicURL(cfg, objectKey, cfg.OSSAccelerateUserDownload)
 	if err != nil {
 		return "", infraerrors.InternalServer("ASYNC_MEDIA_OSS_URL_ERROR", sanitizeOSSErrorMessage(err.Error(), cfg))
 	}
@@ -445,7 +450,7 @@ func (s *AliyunOSSDirectService) TestOSSConnection(
 				Message:     "STS AssumeRole failed: " + sanitizeOSSErrorMessage(stsErr.Error(), cfg),
 			}
 		}
-		if _, signErr := buildOSSV4PresignedPutURL(cfg, stsCreds, testKey, "application/octet-stream", 1, now, cfg.EffectivePresignExpirySeconds()); signErr != nil {
+		if _, signErr := buildOSSV4PresignedPutURL(cfg, stsCreds, testKey, "application/octet-stream", 1, now, cfg.EffectivePresignExpirySeconds(), cfg.OSSAccelerateUserUpload); signErr != nil {
 			return &TestOSSConnectionResult{
 				OK:          false,
 				STSVerified: false,
@@ -455,7 +460,7 @@ func (s *AliyunOSSDirectService) TestOSSConnection(
 		stsVerified = true
 	}
 
-	if err := s.headOSSBucket(ctx, cfg, now); err != nil {
+	if err := s.headOSSBucket(ctx, cfg, now, false); err != nil {
 		return &TestOSSConnectionResult{
 			OK:          false,
 			STSVerified: stsVerified,
@@ -463,17 +468,68 @@ func (s *AliyunOSSDirectService) TestOSSConnection(
 		}
 	}
 
-	if stsVerified {
-		return &TestOSSConnectionResult{
-			OK:          true,
-			STSVerified: true,
-			Message:     "OSS bucket connection and STS AssumeRole verified",
+	accelerateVerified := false
+	if cfg.HasAnyOSSAccelerateEnabled() {
+		if cfg.OSSAccelerateUserUpload {
+			if _, urlErr := resolveOSSUploadBaseURL(cfg, true); urlErr != nil {
+				return &TestOSSConnectionResult{
+					OK:                 false,
+					STSVerified:        stsVerified,
+					AccelerateVerified: false,
+					Message:            "OSS accelerate upload domain check failed: " + sanitizeOSSErrorMessage(urlErr.Error(), cfg),
+				}
+			}
 		}
+		if cfg.OSSAccelerateUpstreamDownload || cfg.OSSAccelerateUserDownload {
+			if _, urlErr := buildOSSPublicURL(cfg, "connectivity-check", true); urlErr != nil {
+				return &TestOSSConnectionResult{
+					OK:                 false,
+					STSVerified:        stsVerified,
+					AccelerateVerified: false,
+					Message:            "OSS accelerate public URL check failed: " + sanitizeOSSErrorMessage(urlErr.Error(), cfg),
+				}
+			}
+		}
+		if err := s.headOSSBucket(ctx, cfg, now, true); err != nil {
+			return &TestOSSConnectionResult{
+				OK:                 false,
+				STSVerified:        stsVerified,
+				AccelerateVerified: false,
+				Message:            "OSS accelerate endpoint HeadBucket failed: " + sanitizeOSSErrorMessage(err.Error(), cfg),
+			}
+		}
+		accelerateVerified = true
 	}
-	return &TestOSSConnectionResult{
-		OK:          true,
-		STSVerified: false,
-		Message:     "OSS bucket connection verified",
+
+	switch {
+	case stsVerified && accelerateVerified:
+		return &TestOSSConnectionResult{
+			OK:                 true,
+			STSVerified:        true,
+			AccelerateVerified: true,
+			Message:            "OSS bucket connection, transfer acceleration and STS AssumeRole verified",
+		}
+	case accelerateVerified:
+		return &TestOSSConnectionResult{
+			OK:                 true,
+			STSVerified:        false,
+			AccelerateVerified: true,
+			Message:            "OSS bucket connection and transfer acceleration verified",
+		}
+	case stsVerified:
+		return &TestOSSConnectionResult{
+			OK:                 true,
+			STSVerified:        true,
+			AccelerateVerified: false,
+			Message:            "OSS bucket connection and STS AssumeRole verified",
+		}
+	default:
+		return &TestOSSConnectionResult{
+			OK:                 true,
+			STSVerified:        false,
+			AccelerateVerified: false,
+			Message:            "OSS bucket connection verified",
+		}
 	}
 }
 
@@ -789,17 +845,34 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// resolveOSSAccelerateEndpoint 解析阿里云 OSS 传输加速端点。
+// 若已配置 oss_accelerate_endpoint 则使用之，否则回落默认全球传输加速端点 https://oss-accelerate.aliyuncs.com。
+func resolveOSSAccelerateEndpoint(cfg *AsyncMediaConfig) string {
+	if cfg != nil && strings.TrimSpace(cfg.OSSAccelerateEndpoint) != "" {
+		return strings.TrimRight(strings.TrimSpace(cfg.OSSAccelerateEndpoint), "/")
+	}
+	return DefaultOSSAccelerateEndpoint
+}
+
 // resolveOSSUploadBaseURL 解析直传使用的基底 URL（优先使用自定义域名隐藏原生 Bucket/Endpoint）。
-func resolveOSSUploadBaseURL(cfg *AsyncMediaConfig) (string, error) {
+// 当 useAccelerate=true 时使用加速自定义域名或传输加速虚拟主机域名；
+// 当 useAccelerate=false 时保持常规自定义域名或原生虚拟主机域名。
+func resolveOSSUploadBaseURL(cfg *AsyncMediaConfig, useAccelerate bool) (string, error) {
+	if useAccelerate {
+		if strings.TrimSpace(cfg.OSSAccelerateCustomDomain) != "" {
+			return strings.TrimRight(strings.TrimSpace(cfg.OSSAccelerateCustomDomain), "/"), nil
+		}
+		return buildOSSAccelerateVirtualHostedBaseURL(cfg)
+	}
 	if strings.TrimSpace(cfg.OSSCustomDomain) != "" {
 		return strings.TrimRight(strings.TrimSpace(cfg.OSSCustomDomain), "/"), nil
 	}
 	return buildOSSVirtualHostedBaseURL(cfg)
 }
 
-// buildOSSVirtualHostedBaseURL 构造原生虚拟主机域名：scheme://{bucket}.{endpoint_host}。
-func buildOSSVirtualHostedBaseURL(cfg *AsyncMediaConfig) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(cfg.OSSEndpoint))
+// buildOSSVirtualHostedBaseURLForEndpoint 按指定端点构造虚拟主机域名：scheme://{bucket}.{endpoint_host}。
+func buildOSSVirtualHostedBaseURLForEndpoint(endpoint, bucket string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil || strings.TrimSpace(parsed.Host) == "" {
 		return "", errors.New("invalid OSS endpoint")
 	}
@@ -808,7 +881,7 @@ func buildOSSVirtualHostedBaseURL(cfg *AsyncMediaConfig) (string, error) {
 		scheme = "https"
 	}
 	host := parsed.Host
-	bucket := strings.TrimSpace(cfg.OSSBucket)
+	bucket = strings.TrimSpace(bucket)
 	if bucket == "" {
 		return "", errors.New("OSS bucket is empty")
 	}
@@ -819,17 +892,44 @@ func buildOSSVirtualHostedBaseURL(cfg *AsyncMediaConfig) (string, error) {
 	return scheme + "://" + host, nil
 }
 
-// buildOSSPublicURL 构造公网访问链接（优先 oss_public_base_url → oss_custom_domain → 虚拟主机域名）。
-func buildOSSPublicURL(cfg *AsyncMediaConfig, objectKey string) (string, error) {
-	base := strings.TrimRight(strings.TrimSpace(cfg.OSSPublicBaseURL), "/")
-	if base == "" {
-		base = strings.TrimRight(strings.TrimSpace(cfg.OSSCustomDomain), "/")
-	}
-	if base == "" {
-		var err error
-		base, err = buildOSSVirtualHostedBaseURL(cfg)
-		if err != nil {
-			return "", err
+// buildOSSVirtualHostedBaseURL 构造原生常规虚拟主机域名：scheme://{bucket}.{endpoint_host}。
+func buildOSSVirtualHostedBaseURL(cfg *AsyncMediaConfig) (string, error) {
+	return buildOSSVirtualHostedBaseURLForEndpoint(cfg.OSSEndpoint, cfg.OSSBucket)
+}
+
+// buildOSSAccelerateVirtualHostedBaseURL 构造传输加速虚拟主机域名：scheme://{bucket}.{accelerate_endpoint_host}。
+func buildOSSAccelerateVirtualHostedBaseURL(cfg *AsyncMediaConfig) (string, error) {
+	return buildOSSVirtualHostedBaseURLForEndpoint(resolveOSSAccelerateEndpoint(cfg), cfg.OSSBucket)
+}
+
+// buildOSSPublicURL 构造公网访问链接。
+// 当 useAccelerate=true 时：优先 oss_accelerate_public_base_url → oss_accelerate_custom_domain → 传输加速虚拟主机域名；
+// 当 useAccelerate=false 时：优先 oss_public_base_url → oss_custom_domain → 常规虚拟主机域名。
+func buildOSSPublicURL(cfg *AsyncMediaConfig, objectKey string, useAccelerate bool) (string, error) {
+	var base string
+	if useAccelerate {
+		base = strings.TrimRight(strings.TrimSpace(cfg.OSSAcceleratePublicBaseURL), "/")
+		if base == "" {
+			base = strings.TrimRight(strings.TrimSpace(cfg.OSSAccelerateCustomDomain), "/")
+		}
+		if base == "" {
+			var err error
+			base, err = buildOSSAccelerateVirtualHostedBaseURL(cfg)
+			if err != nil {
+				return "", err
+			}
+		}
+	} else {
+		base = strings.TrimRight(strings.TrimSpace(cfg.OSSPublicBaseURL), "/")
+		if base == "" {
+			base = strings.TrimRight(strings.TrimSpace(cfg.OSSCustomDomain), "/")
+		}
+		if base == "" {
+			var err error
+			base, err = buildOSSVirtualHostedBaseURL(cfg)
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 	return base + "/" + ossURIEncode(strings.TrimLeft(objectKey, "/"), false), nil
@@ -838,7 +938,8 @@ func buildOSSPublicURL(cfg *AsyncMediaConfig, objectKey string) (string, error) 
 // buildOSSV4PresignedPutURL 构造阿里云 OSS V4 Query Presigned PUT URL。
 // 按阿里云 OSS V4 规范：content-type 属默认签名头仅写入 CanonicalHeaders（不重复列入 x-oss-additional-headers），
 // content-length 与 host 写入 CanonicalHeaders 并通过 x-oss-additional-headers=content-length;host 强制 OSS 校验
-// 精确体积（<=50MB）与目标 Host（CNAME 自定义域名或原生虚拟主机域名）。
+// 精确体积（<=50MB）与目标 Host（CNAME 自定义域名、传输加速域名或原生虚拟主机域名）。
+// 走传输加速时，CredentialScope 中的 Region 必须保持 Bucket 真实区域 cfg.OSSRegion，绝不可使用 accelerate。
 func buildOSSV4PresignedPutURL(
 	cfg *AsyncMediaConfig,
 	creds ossSigningCredentials,
@@ -846,8 +947,9 @@ func buildOSSV4PresignedPutURL(
 	contentLength int64,
 	now time.Time,
 	expirySeconds int,
+	useAccelerate bool,
 ) (string, error) {
-	baseURL, err := resolveOSSUploadBaseURL(cfg)
+	baseURL, err := resolveOSSUploadBaseURL(cfg, useAccelerate)
 	if err != nil {
 		return "", err
 	}
@@ -914,17 +1016,19 @@ func buildOSSV4PresignedPutURL(
 
 // buildOSSV4PostObject 构造阿里云 OSS V4 PostObject 表单直传参数。
 // Policy 严禁包含 bucket 名称（防止 Base64 解码泄露 Bucket），并原生强制 content-length-range <= effectiveMaxBytes（<=50MB）。
+// 走传输加速时，CredentialScope 中的 Region 必须保持 Bucket 真实区域 cfg.OSSRegion。
 func buildOSSV4PostObject(
 	cfg *AsyncMediaConfig,
 	creds ossSigningCredentials,
 	objectKey, contentType string,
 	effectiveMaxBytes int64,
 	now, expiresAt time.Time,
+	useAccelerate bool,
 ) (string, map[string]string, error) {
 	if effectiveMaxBytes <= 0 || effectiveMaxBytes > AsyncMediaMaxUploadBytes {
 		effectiveMaxBytes = AsyncMediaMaxUploadBytes
 	}
-	uploadURL, err := resolveOSSUploadBaseURL(cfg)
+	uploadURL, err := resolveOSSUploadBaseURL(cfg, useAccelerate)
 	if err != nil {
 		return "", nil, err
 	}
@@ -1085,7 +1189,15 @@ func (s *AliyunOSSDirectService) putObjectToOSS(
 	data []byte,
 	now time.Time,
 ) error {
-	baseURL, err := buildOSSVirtualHostedBaseURL(cfg)
+	var (
+		baseURL string
+		err     error
+	)
+	if cfg.OSSAccelerateServerFetch {
+		baseURL, err = buildOSSAccelerateVirtualHostedBaseURL(cfg)
+	} else {
+		baseURL, err = buildOSSVirtualHostedBaseURL(cfg)
+	}
 	if err != nil {
 		return err
 	}
@@ -1124,8 +1236,16 @@ func (s *AliyunOSSDirectService) putObjectToOSS(
 	return nil
 }
 
-func (s *AliyunOSSDirectService) headOSSBucket(ctx context.Context, cfg *AsyncMediaConfig, now time.Time) error {
-	baseURL, err := buildOSSVirtualHostedBaseURL(cfg)
+func (s *AliyunOSSDirectService) headOSSBucket(ctx context.Context, cfg *AsyncMediaConfig, now time.Time, useAccelerate bool) error {
+	var (
+		baseURL string
+		err     error
+	)
+	if useAccelerate {
+		baseURL, err = buildOSSAccelerateVirtualHostedBaseURL(cfg)
+	} else {
+		baseURL, err = buildOSSVirtualHostedBaseURL(cfg)
+	}
 	if err != nil {
 		return err
 	}
@@ -1354,9 +1474,13 @@ func sanitizeOSSErrorMessage(raw string, cfg *AsyncMediaConfig) string {
 			cfg.OSSAccessKeyID,
 			cfg.OSSSTSRoleARN,
 			cfg.OSSEndpoint,
+			cfg.OSSAccelerateEndpoint,
 			cfg.OSSBucket,
 		}
 		if parsed, err := url.Parse(cfg.OSSEndpoint); err == nil && parsed.Host != "" {
+			secrets = append(secrets, parsed.Host)
+		}
+		if parsed, err := url.Parse(cfg.OSSAccelerateEndpoint); err == nil && parsed.Host != "" {
 			secrets = append(secrets, parsed.Host)
 		}
 		// 先替换更长的敏感字符串，避免子串残留。

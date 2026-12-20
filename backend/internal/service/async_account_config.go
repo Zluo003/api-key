@@ -59,13 +59,14 @@ type AsyncAudioPricing struct {
 	WithVideoInputPricePerSec    *float64 `json:"with_video_input_price_per_sec,omitempty"`
 }
 
-// AsyncImagePricing defines image input + pixel-tier output pricing.
+// AsyncImagePricing defines image input, pixel-tier output, and layer decomposition pricing.
 // Nil price pointers mean "not configured".
 type AsyncImagePricing struct {
 	ReferenceImagePrice *float64 `json:"reference_image_price,omitempty"`
 	Price1K             *float64 `json:"price_1k,omitempty"`
 	Price2K             *float64 `json:"price_2k,omitempty"`
 	DefaultPrice        *float64 `json:"default_price,omitempty"`
+	LayerPrice          *float64 `json:"layer_price,omitempty"`
 }
 
 // AsyncPricePtr returns a pointer to v for constructing explicit async pricing entries (including 0).
@@ -294,6 +295,11 @@ func normalizeAndValidateAsyncImagePricingWithContext(p *AsyncImagePricing, fiel
 	}
 	if p.DefaultPrice != nil {
 		if err := validateNonNegativePriceWithCode(fieldPrefix+".default_price", *p.DefaultPrice, errorCode); err != nil {
+			return err
+		}
+	}
+	if p.LayerPrice != nil {
+		if err := validateNonNegativePriceWithCode(fieldPrefix+".layer_price", *p.LayerPrice, errorCode); err != nil {
 			return err
 		}
 	}
@@ -582,11 +588,45 @@ func ResolveImageOutputUnitPrice(pricing *AsyncImagePricing, size string) float6
 	return price
 }
 
-// CalculateImageCost computes input reference image cost + per-output pixel-tier cost.
+// LookupImageLayerUnitPrice computes the unit price for a single decomposed layer in layer mode.
+// When LayerPrice is explicitly configured (including 0), it strictly takes precedence over
+// pixel-tier prices (price_1k / price_2k / default_price).
+// Only when LayerPrice is nil does it fall back to LookupImageOutputUnitPrice for backward compatibility.
+func LookupImageLayerUnitPrice(pricing *AsyncImagePricing, fallbackSize string) (float64, bool) {
+	if pricing == nil {
+		return 0, false
+	}
+	if pricing.LayerPrice != nil {
+		return *pricing.LayerPrice, true
+	}
+	return LookupImageOutputUnitPrice(pricing, fallbackSize)
+}
+
+// ResolveImageLayerUnitPrice returns the unit price for a single decomposed layer.
+func ResolveImageLayerUnitPrice(pricing *AsyncImagePricing, fallbackSize string) float64 {
+	price, _ := LookupImageLayerUnitPrice(pricing, fallbackSize)
+	return price
+}
+
+// CalculateImageCost computes input reference image cost + per-output pixel-tier cost
+// for standard (non-layer) image generation.
 func CalculateImageCost(
 	pricing *AsyncImagePricing,
 	inputImageCount int,
 	outputSizes []string,
+	rateMultiplier float64,
+) AsyncImageCostResult {
+	return CalculateImageCostWithLayer(pricing, inputImageCount, outputSizes, false, rateMultiplier)
+}
+
+// CalculateImageCostWithLayer computes input reference image cost + per-output cost.
+// When isLayer is true, each decomposed output layer uses LookupImageLayerUnitPrice
+// (strictly LayerPrice when configured, falling back to pixel-tier pricing only when LayerPrice is nil).
+func CalculateImageCostWithLayer(
+	pricing *AsyncImagePricing,
+	inputImageCount int,
+	outputSizes []string,
+	isLayer bool,
 	rateMultiplier float64,
 ) AsyncImageCostResult {
 	if inputImageCount < 0 {
@@ -598,7 +638,11 @@ func CalculateImageCost(
 			inputCost = float64(inputImageCount) * (*pricing.ReferenceImagePrice)
 		}
 		for _, size := range outputSizes {
-			outputCost += ResolveImageOutputUnitPrice(pricing, size)
+			if isLayer {
+				outputCost += ResolveImageLayerUnitPrice(pricing, size)
+			} else {
+				outputCost += ResolveImageOutputUnitPrice(pricing, size)
+			}
 		}
 	}
 	inputCost = QuantizeUsageBillingAmount(inputCost)
@@ -643,5 +687,5 @@ func EstimateImageHoldCost(
 	for i := range sizes {
 		sizes[i] = requestedResolution
 	}
-	return CalculateImageCost(pricing, inputImageCount, sizes, rateMultiplier).ActualCost
+	return CalculateImageCostWithLayer(pricing, inputImageCount, sizes, isLayer, rateMultiplier).ActualCost
 }

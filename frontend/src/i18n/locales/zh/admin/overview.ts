@@ -50,7 +50,7 @@ export default {
       tokens: 'Token',
       cache: '缓存',
       recentUsage: '最近使用',
-      actualSpending: '实际消费 ($)',
+      actualSpending: '实际消费 (¥)',
       viewModelDistribution: '模型分布',
       viewSpendingRanking: '用户消费榜',
       spendingRankingTitle: '用户消费榜',
@@ -469,7 +469,7 @@ export default {
         changeUser: '更换用户',
         availableQuota: '当前可提取额度',
         frozenHint: '冻结期内的返利不计入可提取额度',
-        amount: '提现金额（USD）',
+        amount: '提现金额（CNY）',
         amountHint: '填写已在站外实际打款给该用户的金额',
         fillAll: '全部',
         warning: '登记后将从该用户的可提取返利额度中扣除，且无法撤销。请确认已完成站外打款。',
@@ -810,9 +810,9 @@ export default {
         subtitle: '为用户 {email} 配置各上游平台的日 / 周 / 月用量上限',
         columns: {
           platform: '平台',
-          daily: '日 (USD)',
-          weekly: '周 (USD)',
-          monthly: '月 (USD, 30天滚动)',
+          daily: '日 (CNY)',
+          weekly: '周 (CNY)',
+          monthly: '月 (CNY, 30天滚动)',
           usage: '当前用量',
         },
         placeholder: '不限制',
@@ -1067,9 +1067,9 @@ export default {
         typeNotEditable: '分组创建后无法修改计费类型。',
         standard: '标准（余额）',
         subscription: '订阅（配额）',
-        dailyLimit: '每日限额（USD）',
-        weeklyLimit: '每周限额（USD）',
-        monthlyLimit: '每月限额（USD）',
+        dailyLimit: '每日限额（CNY）',
+        weeklyLimit: '每周限额（CNY）',
+        monthlyLimit: '每月限额（CNY）',
         defaultValidityDays: '默认有效期（天）',
         validityHint: '分配给用户时订阅的有效天数',
         noLimit: '无限制'
@@ -1094,7 +1094,7 @@ export default {
       videoPricing: {
         title: '视频生成计费',
         description:
-          '配置 Grok 视频生成的每秒单价（USD/秒），留空则使用默认每秒价（grok-imagine-video：480p $0.05/s、720p $0.07/s；video-1.5：480p $0.08/s、720p $0.14/s、1080p $0.25/s）',
+          '配置 Grok 视频生成的每秒单价（CNY/秒），留空则使用默认每秒价（grok-imagine-video：480p ¥0.05/s、720p ¥0.07/s；video-1.5：480p ¥0.08/s、720p ¥0.14/s、1080p ¥0.25/s）',
         modelOverridesTitle: '按模型覆盖视频价格',
         modelOverridesDescription: '已填写的单元格会覆盖该模型族的平面分辨率价格。video-1.5 的 preview 与 legacy 别名共用同一模型族；留空则回退到平面分辨率价格。',
         independentMultiplier: '视频倍率独立',
@@ -1106,8 +1106,8 @@ export default {
       },
       explicitPricing: {
         title: 'Grok 搜索与 Voice 定价',
-        description: '分组级 web_search（每千次）与 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
-        searchPricePer1k: '搜索每千次价格（USD）',
+        description: '分组级 web_search（每千次）与 Voice realtime / TTS / STT 单价（CNY）。留空表示未配置。',
+        searchPricePer1k: '搜索每千次价格（CNY）',
         pricePlaceholder: '可选'
       },
       modelPricing: {
@@ -1119,17 +1119,17 @@ export default {
       },
       voicePricing: {
         title: 'Grok Voice 定价',
-        description: '分组级 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
-        audioRealtimePerMin: 'Realtime 每分钟价格（USD）',
-        audioTtsPerMillionChars: 'TTS 每百万字符价格（USD）',
-        audioSttPerHour: 'STT 每小时价格（USD）',
+        description: '分组级 Voice realtime / TTS / STT 单价（CNY）。留空表示未配置。',
+        audioRealtimePerMin: 'Realtime 每分钟价格（CNY）',
+        audioTtsPerMillionChars: 'TTS 每百万字符价格（CNY）',
+        audioSttPerHour: 'STT 每小时价格（CNY）',
         pricePlaceholder: '可选'
       },
       webSearchPricing: {
         title: 'Codex 网页搜索计费',
-        pricePerCall: '搜索单次价格（USD/次）',
+        pricePerCall: '搜索单次价格（CNY/次）',
         pricePerCallHint:
-          '留空使用默认价 $0.01/次（官方定价 $10/1000 次）；填 0 表示免费。实际扣费会叠加分组费率倍数。',
+          '留空使用默认价 ¥0.01/次（官方定价 ¥10/1000 次）；填 0 表示免费。实际扣费会叠加分组费率倍数。',
         finalPricePreview: '应用当前倍率后的单次价格：{price}'
       },
       peakRate: {
@@ -1345,22 +1345,22 @@ export default {
         video: {
           title: '异步视频按模型独立计费',
           description: '每个视频模型独立配置时长规则与各支持分辨率的按秒单价，互不串价；未配置价格的模型或分辨率在请求提交时会被直接拦截以防亏损。',
-          withoutVideoInputPrice: '无视频输入单价（$/秒）',
-          withVideoInputPrice: '有视频输入单价（$/秒）',
+          withoutVideoInputPrice: '无视频输入单价（¥/秒）',
+          withVideoInputPrice: '有视频输入单价（¥/秒）',
           durationRuleTitle: '有视频输入时的计费时长规则',
           ruleOutputOnly: '按输出时长计费（如 Seedance 系列）',
           ruleOutputOnlyHint: '仅按生成视频的输出秒数乘以有视频输入单价结算。',
           ruleOutputPlusInput: '按输出时长 + 输入时长计费（如 HappyWan 系列）',
           ruleOutputPlusInputHint: '按输出视频时长与参考输入视频时长之和结算。',
           resolution: '分辨率',
-          withoutVideoInputShort: '无视频输入（$/秒）',
-          withVideoInputShort: '有视频输入（$/秒）',
+          withoutVideoInputShort: '无视频输入（¥/秒）',
+          withVideoInputShort: '有视频输入（¥/秒）',
           enterPricePlaceholder: '请输入单价',
           inheritModelFallback: '留空沿用本模型兜底 ({price})',
           fallbackTitle: '本模型兜底单价（可选，仅本模型未填分辨率时生效）',
           fallbackHint: '仅当本模型某个分辨率未单独填写价格时回落至此兜底单价，绝不会影响分组内其他模型。',
-          fallbackWithoutLabel: '本模型无视频输入兜底（$/秒）',
-          fallbackWithLabel: '本模型有视频输入兜底（$/秒）',
+          fallbackWithoutLabel: '本模型无视频输入兜底（¥/秒）',
+          fallbackWithLabel: '本模型有视频输入兜底（¥/秒）',
           presetSeedance26: 'Seedance 2.6 预设',
           presetSeedance26Flash: 'Seedance 2.6 Flash 预设',
           clearModelPricing: '清空'
@@ -1368,18 +1368,20 @@ export default {
         audio: {
           title: '异步音频按模型独立计费',
           description: '为每个音频模型独立配置纯文本朗读与含参考视频配音的按秒单价；未配置价格的模型在请求提交时会被拦截。',
-          withoutVideoInputPrice: '无参考视频单价（$/秒）',
-          withVideoInputPrice: '含参考视频单价（$/秒）',
+          withoutVideoInputPrice: '无参考视频单价（¥/秒）',
+          withVideoInputPrice: '含参考视频单价（¥/秒）',
           ceilHint: '结算规则：按实际输出音频时长向上取整至整秒计费。'
         },
         image: {
           title: '异步图片按模型独立计费',
-          description: '为每个图片模型独立配置参考图附加单价与各分辨率档位价格；未配置价格的模型在请求提交时会被拦截。',
-          referenceImagePrice: '输入参考图单价（$/张）',
-          price1k: '1K / 1.5K 档单价（$/张）',
-          price2k: '2K 档单价（$/张）',
-          defaultPrice: '默认单张单价（$/张）',
-          tierHint: '未命中特定分辨率档位时使用该模型默认单价；携带参考图时按参考图张数叠加参考图单价。'
+          description: '为每个图片模型独立配置参考图附加单价、分辨率档位价格与图层拆解单价；未配置价格的模型在请求提交时会被拦截。',
+          referenceImagePrice: '输入参考图单价（¥/张）',
+          price1k: '1K / 1.5K 档单价（¥/张）',
+          price2k: '2K 档单价（¥/张）',
+          layerPrice: '图层拆解单价（¥/层·张）',
+          layerPriceHint: '开启图层拆解时按实际拆出的每层/张独立计费（支持填 0）；留空则沿用 1K / 2K / 默认像素档位单价。',
+          defaultPrice: '默认单张单价（¥/张）',
+          tierHint: '未命中特定分辨率档位时使用该模型默认单价；携带参考图时按参考图张数叠加参考图单价；图层拆解模式优先按实际拆出的每层/张使用图层拆解单价（留空则回落至像素档位单价）。'
         },
         sync: {
           syncedSummary: '已从本分组 {accountCount} 个账号同步 {modelCount} 个模型',

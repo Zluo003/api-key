@@ -220,8 +220,8 @@ describe('ApiDocsView.vue', () => {
     const pricingCard = wrapper.find('[data-testid="api-docs-live-pricing"]').text()
     expect(pricingCard).toContain('官方异步视频组')
     expect(pricingCard).toContain('0.9x')
-    expect(pricingCard).toContain('$0.18') // 0.2 * 0.9
-    expect(pricingCard).toContain('$1.35') // 1.5 * 0.9
+    expect(pricingCard).toContain('¥0.18') // 0.2 * 0.9
+    expect(pricingCard).toContain('¥1.35') // 1.5 * 0.9
     expect(pricingCard).not.toContain('可用账号')
     expect(pricingCard).not.toContain('active accounts')
     expect(wrapper.text()).not.toContain('阿里云')
@@ -554,7 +554,7 @@ describe('ApiDocsView.vue', () => {
     expect(pricingCard.find('[data-testid="api-docs-pricing-group-exclusive-21"]').exists()).toBe(true)
     expect(pricingCard.text()).toContain('官方异步视频组')
     expect(pricingCard.text()).toContain('VIP 专属视频组')
-    expect(pricingCard.text()).toContain('$0.14') // 0.2 * 0.7
+    expect(pricingCard.text()).toContain('¥0.14') // 0.2 * 0.7
     expect(pricingCard.text()).not.toContain('可用账号')
 
     await wrapper.get('[data-testid="api-docs-copy-md-btn"]').trigger('click')
@@ -563,5 +563,58 @@ describe('ApiDocsView.vue', () => {
     expect(md).toContain('VIP 专属视频组')
     expect(md).toContain('专属')
     expect(md).not.toContain('可用账号')
+  })
+
+  it('displays seedream-5.5 live layer_price in CNY (¥) in both UI card and exported Markdown', async () => {
+    const resp = buildSamplePlazaResponse()
+    resp.groups.push({
+      id: 31,
+      name: '官方图片组',
+      description: 'Seedream 图片与图层拆解',
+      platform: 'async_image',
+      subscription_type: 'standard',
+      rate_multiplier: 1.0,
+      user_rate_multiplier: 0.5,
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1.0,
+      is_exclusive: false,
+      image_rate_independent: false,
+      image_rate_multiplier: 1.0,
+      video_rate_independent: false,
+      video_rate_multiplier: 1.0,
+      long_context_pricing_enabled: false,
+      models: [
+        {
+          name: 'seedream-5.5',
+          platform: 'async_image',
+          pricing: null,
+          official_pricing: null,
+          media_type: 'image',
+          has_doc: true,
+          pricing_configured: true,
+          async_pricing: {
+            image: {
+              reference_image_price: 0.02,
+              price_1k: 0.08,
+              price_2k: 0.16,
+              layer_price: 0.06,
+              default_price: 0.1,
+            },
+          },
+        },
+      ],
+    })
+    mocks.getModelPlaza.mockResolvedValueOnce(resp)
+
+    const { wrapper } = await mountApiDocsView('/api-docs/seedream-5.5')
+    const layerRow = wrapper.get('[data-testid="api-docs-image-layer-price-row"]')
+    expect(layerRow.text()).toContain('图层拆解（每层/张）')
+    expect(layerRow.text()).toContain('¥0.03') // 0.06 * 0.5
+
+    await wrapper.get('[data-testid="api-docs-copy-md-btn"]').trigger('click')
+    const md = mocks.copyToClipboard.mock.calls[0][0] as string
+    expect(md).toContain('| 图层拆解（每层/张） | ¥0.03 |')
   })
 })

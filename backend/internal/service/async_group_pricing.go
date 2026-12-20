@@ -417,7 +417,7 @@ func hasAsyncImagePricingValues(p *AsyncImagePricing) bool {
 	if p == nil {
 		return false
 	}
-	return p.ReferenceImagePrice != nil || p.Price1K != nil || p.Price2K != nil || p.DefaultPrice != nil
+	return p.ReferenceImagePrice != nil || p.Price1K != nil || p.Price2K != nil || p.DefaultPrice != nil || p.LayerPrice != nil
 }
 
 func lookupAsyncVideoModelPricing(m map[string]*AsyncVideoPricing, model string) *AsyncVideoPricing {
@@ -511,6 +511,7 @@ func cloneAsyncImagePricing(p *AsyncImagePricing) *AsyncImagePricing {
 		Price1K:             cloneOptionalFloat64Ptr(p.Price1K),
 		Price2K:             cloneOptionalFloat64Ptr(p.Price2K),
 		DefaultPrice:        cloneOptionalFloat64Ptr(p.DefaultPrice),
+		LayerPrice:          cloneOptionalFloat64Ptr(p.LayerPrice),
 	}
 }
 

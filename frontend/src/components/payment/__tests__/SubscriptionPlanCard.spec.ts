@@ -78,13 +78,14 @@ describe("SubscriptionPlanCard", () => {
     expect(mountPlanCard("openai", { validity_days: 30, validity_unit: "day" }).text()).toContain("/ 30days");
   });
 
-  it("uses the configured currency symbol while preserving USD for legacy plans", () => {
-    const cnyPlan = mountPlanCard("openai", { currency: "CNY", original_price: 20 }).text();
+  it("uses the configured currency symbol while defaulting legacy plans to CNY", () => {
+    const cnyPlan = mountPlanCard("openai", { currency: "CNY", original_price: 20, daily_limit_usd: 50 }).text();
 
     expect(cnyPlan).toContain("¥10CNY");
     expect(cnyPlan).toContain("¥20CNY");
+    expect(cnyPlan).toContain("¥50");
     expect(mountPlanCard("openai", { currency: "USD" }).text()).toContain("$10USD");
-    expect(mountPlanCard("openai", { currency: "" }).text()).toContain("$10");
+    expect(mountPlanCard("openai", { currency: "" }).text()).toContain("¥10");
   });
 
   it.each([

@@ -116,9 +116,9 @@ func TestParseAndNormalizeAsyncGroupPricingConfig(t *testing.T) {
 		require.Contains(t, audioCfg.AudioModelPrices, "seed-audio-1.5")
 
 		imageCfg, err := ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncImage, &AsyncGroupPricingConfig{
-			ImagePricing: &AsyncImagePricing{ReferenceImagePrice: float64Ptr(0.02), Price1K: float64Ptr(0.10), Price2K: float64Ptr(0.20), DefaultPrice: float64Ptr(0.10)},
+			ImagePricing: &AsyncImagePricing{ReferenceImagePrice: float64Ptr(0.02), Price1K: float64Ptr(0.10), Price2K: float64Ptr(0.20), DefaultPrice: float64Ptr(0.10), LayerPrice: float64Ptr(0.04)},
 			ImageModelPrices: map[string]*AsyncImagePricing{
-				" Seedream-5.5 ": {ReferenceImagePrice: float64Ptr(0.01), Price1K: float64Ptr(0.08), Price2K: float64Ptr(0.16), DefaultPrice: float64Ptr(0.08)},
+				" Seedream-5.5 ": {ReferenceImagePrice: float64Ptr(0.01), Price1K: float64Ptr(0.08), Price2K: float64Ptr(0.16), DefaultPrice: float64Ptr(0.08), LayerPrice: float64Ptr(0.03)},
 			},
 			AudioPricing: &AsyncAudioPricing{WithoutVideoInputPricePerSec: float64Ptr(0.02)},
 		})
@@ -126,6 +126,39 @@ func TestParseAndNormalizeAsyncGroupPricingConfig(t *testing.T) {
 		require.NotNil(t, imageCfg.ImagePricing)
 		require.Nil(t, imageCfg.AudioPricing)
 		require.Contains(t, imageCfg.ImageModelPrices, "seedream-5.5")
+		require.NotNil(t, imageCfg.ImagePricing.LayerPrice)
+		require.InDelta(t, 0.04, *imageCfg.ImagePricing.LayerPrice, 1e-9)
+		require.NotNil(t, imageCfg.ImageModelPrices["seedream-5.5"].LayerPrice)
+		require.InDelta(t, 0.03, *imageCfg.ImageModelPrices["seedream-5.5"].LayerPrice, 1e-9)
+
+		// Map roundtrip & Clone deep-copy isolation for LayerPrice
+		encodedImg, err := AsyncGroupPricingConfigToMap(imageCfg)
+		require.NoError(t, err)
+		decodedImg, err := AsyncGroupPricingConfigFromMap(encodedImg)
+		require.NoError(t, err)
+		require.Equal(t, imageCfg, decodedImg)
+
+		clonedImg := imageCfg.Clone()
+		*clonedImg.ImagePricing.LayerPrice = 999
+		*clonedImg.ImageModelPrices["seedream-5.5"].LayerPrice = 888
+		require.InDelta(t, 0.04, *imageCfg.ImagePricing.LayerPrice, 1e-9)
+		require.InDelta(t, 0.03, *imageCfg.ImageModelPrices["seedream-5.5"].LayerPrice, 1e-9)
+
+		// LayerPrice-only config (including explicit 0) is treated as valid and preserved
+		layerOnlyCfg, err := ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncImage, &AsyncGroupPricingConfig{
+			ImagePricing: &AsyncImagePricing{LayerPrice: float64Ptr(0.0)},
+			ImageModelPrices: map[string]*AsyncImagePricing{
+				"seedream-5.5": {LayerPrice: float64Ptr(0.0)},
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, layerOnlyCfg)
+		require.NotNil(t, layerOnlyCfg.ImagePricing)
+		require.NotNil(t, layerOnlyCfg.ImagePricing.LayerPrice)
+		require.InDelta(t, 0.0, *layerOnlyCfg.ImagePricing.LayerPrice, 1e-9)
+		require.NotNil(t, layerOnlyCfg.ImageModelPrices["seedream-5.5"])
+		require.NotNil(t, layerOnlyCfg.ImageModelPrices["seedream-5.5"].LayerPrice)
+		require.InDelta(t, 0.0, *layerOnlyCfg.ImageModelPrices["seedream-5.5"].LayerPrice, 1e-9)
 	})
 
 	t.Run("rejects_invalid_inputs", func(t *testing.T) {
@@ -186,6 +219,18 @@ func TestParseAndNormalizeAsyncGroupPricingConfig(t *testing.T) {
 		_, err = ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncImage, &AsyncGroupPricingConfig{
 			ImageModelPrices: map[string]*AsyncImagePricing{
 				"seedream-5.5": {Price2K: float64Ptr(-0.05)},
+			},
+		})
+		require.Error(t, err)
+
+		_, err = ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncImage, &AsyncGroupPricingConfig{
+			ImagePricing: &AsyncImagePricing{LayerPrice: float64Ptr(-0.01)},
+		})
+		require.Error(t, err)
+
+		_, err = ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncImage, &AsyncGroupPricingConfig{
+			ImageModelPrices: map[string]*AsyncImagePricing{
+				"seedream-5.5": {LayerPrice: float64Ptr(math.NaN())},
 			},
 		})
 		require.Error(t, err)
@@ -411,6 +456,7 @@ func TestResolveEffectiveAsyncAudioAndImagePricing_Precedence(t *testing.T) {
 					"price_1k":              0.04,
 					"price_2k":              0.08,
 					"default_price":         0.05,
+					"layer_price":           0.02,
 				},
 			},
 		},
@@ -419,9 +465,9 @@ func TestResolveEffectiveAsyncAudioAndImagePricing_Precedence(t *testing.T) {
 		ID:       30,
 		Platform: PlatformAsyncImage,
 		AsyncPricingConfig: &AsyncGroupPricingConfig{
-			ImagePricing: &AsyncImagePricing{ReferenceImagePrice: float64Ptr(0.02), Price1K: float64Ptr(0.10), Price2K: float64Ptr(0.20), DefaultPrice: float64Ptr(0.12)},
+			ImagePricing: &AsyncImagePricing{ReferenceImagePrice: float64Ptr(0.02), Price1K: float64Ptr(0.10), Price2K: float64Ptr(0.20), DefaultPrice: float64Ptr(0.12), LayerPrice: float64Ptr(0.04)},
 			ImageModelPrices: map[string]*AsyncImagePricing{
-				"seedream-5.5": {ReferenceImagePrice: float64Ptr(0.03), Price1K: float64Ptr(0.15), Price2K: float64Ptr(0.30), DefaultPrice: float64Ptr(0.18)},
+				"seedream-5.5": {ReferenceImagePrice: float64Ptr(0.03), Price1K: float64Ptr(0.15), Price2K: float64Ptr(0.30), DefaultPrice: float64Ptr(0.18), LayerPrice: float64Ptr(0.05)},
 			},
 		},
 	}
@@ -429,11 +475,33 @@ func TestResolveEffectiveAsyncAudioAndImagePricing_Precedence(t *testing.T) {
 	pImgModel := ResolveEffectiveAsyncImagePricing(imageGroup, imageLegacyAcc, "seedream-5.5")
 	require.InDelta(t, 0.15, *pImgModel.Price1K, 1e-9)
 	require.InDelta(t, 0.30, *pImgModel.Price2K, 1e-9)
+	require.NotNil(t, pImgModel.LayerPrice)
+	require.InDelta(t, 0.05, *pImgModel.LayerPrice, 1e-9)
 
 	pImgDefault := ResolveEffectiveAsyncImagePricing(imageGroup, imageLegacyAcc, "other-image")
 	require.InDelta(t, 0.10, *pImgDefault.Price1K, 1e-9)
+	require.NotNil(t, pImgDefault.LayerPrice)
+	require.InDelta(t, 0.04, *pImgDefault.LayerPrice, 1e-9)
 
 	pImgLegacy := ResolveEffectiveAsyncImagePricing(&Group{ID: 31, Platform: PlatformAsyncImage}, imageLegacyAcc, "seedream-5.5")
 	require.InDelta(t, 0.04, *pImgLegacy.Price1K, 1e-9)
 	require.InDelta(t, 0.08, *pImgLegacy.Price2K, 1e-9)
+	require.NotNil(t, pImgLegacy.LayerPrice)
+	require.InDelta(t, 0.02, *pImgLegacy.LayerPrice, 1e-9)
+
+	// LayerPrice-only model override (including explicit 0) takes precedence without falling back
+	layerOnlyGroup := &Group{
+		ID:       32,
+		Platform: PlatformAsyncImage,
+		AsyncPricingConfig: &AsyncGroupPricingConfig{
+			ImagePricing: &AsyncImagePricing{Price1K: float64Ptr(0.10), LayerPrice: float64Ptr(0.09)},
+			ImageModelPrices: map[string]*AsyncImagePricing{
+				"seedream-5.5": {LayerPrice: float64Ptr(0.0)},
+			},
+		},
+	}
+	pLayerOnly := ResolveEffectiveAsyncImagePricing(layerOnlyGroup, imageLegacyAcc, "seedream-5.5")
+	require.NotNil(t, pLayerOnly.LayerPrice)
+	require.InDelta(t, 0.0, *pLayerOnly.LayerPrice, 1e-9)
+	require.Nil(t, pLayerOnly.Price1K)
 }

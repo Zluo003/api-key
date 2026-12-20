@@ -158,6 +158,20 @@ func TestToolCatalogSchemasAreIndependent(t *testing.T) {
 	}
 }
 
+func TestToolCatalogUsesCNYDescriptions(t *testing.T) {
+	raw, err := json.Marshal(ToolCatalog())
+	if err != nil {
+		t.Fatalf("marshal catalog: %v", err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "in USD") {
+		t.Fatal("catalog descriptions still reference 'in USD'")
+	}
+	if !strings.Contains(text, "in CNY") {
+		t.Fatal("catalog descriptions should reference 'in CNY'")
+	}
+}
+
 func catalogTestObject(t *testing.T, value any) map[string]any {
 	t.Helper()
 	object, ok := value.(map[string]any)

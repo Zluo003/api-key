@@ -479,6 +479,12 @@
                           {{ formatAsyncPrice(gp.asyncPricing.image.price_2k, gp.effectiveRate) }}
                         </td>
                       </tr>
+                      <tr data-testid="api-docs-image-layer-price-row">
+                        <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageLayerPrice') }}</td>
+                        <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                          {{ formatAsyncPrice(gp.asyncPricing.image.layer_price, gp.effectiveRate) }}
+                        </td>
+                      </tr>
                       <tr>
                         <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageDefaultPrice') }}</td>
                         <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">

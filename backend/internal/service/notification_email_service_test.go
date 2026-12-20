@@ -69,6 +69,25 @@ func TestNotificationEmailTemplateOverrideAndRestore(t *testing.T) {
 	require.ErrorIs(t, err, ErrSettingNotFound)
 }
 
+func TestNotificationEmailDefaultBalanceTemplatesUseCNYSymbol(t *testing.T) {
+	ctx := context.Background()
+	svc := NewNotificationEmailService(newNotificationEmailMemorySettingRepo(), nil)
+
+	for _, locale := range []string{"en", "zh"} {
+		lowTpl, err := svc.GetTemplate(ctx, NotificationEmailEventBalanceLow, locale)
+		require.NoError(t, err)
+		require.Contains(t, lowTpl.HTML, "¥{{current_balance}}")
+		require.Contains(t, lowTpl.HTML, "¥{{threshold}}")
+		require.NotContains(t, lowTpl.HTML, "${{")
+
+		rechargeTpl, err := svc.GetTemplate(ctx, NotificationEmailEventBalanceRechargeSuccess, locale)
+		require.NoError(t, err)
+		require.Contains(t, rechargeTpl.HTML, "¥{{recharge_amount}}")
+		require.Contains(t, rechargeTpl.HTML, "¥{{current_balance}}")
+		require.NotContains(t, rechargeTpl.HTML, "${{")
+	}
+}
+
 func TestNotificationEmailTemplateRejectsUnsupportedPlaceholder(t *testing.T) {
 	ctx := context.Background()
 	svc := NewNotificationEmailService(newNotificationEmailMemorySettingRepo(), nil)

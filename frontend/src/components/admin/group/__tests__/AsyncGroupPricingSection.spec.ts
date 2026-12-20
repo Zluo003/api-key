@@ -339,6 +339,7 @@ describe('AsyncGroupPricingSection', () => {
     await imageWrapper.get('[data-testid="async-group-image-model-seedream-5.5-1k"]').setValue('0.04')
     await imageWrapper.get('[data-testid="async-group-image-model-seedream-5.5-2k"]').setValue('0.12')
     await imageWrapper.get('[data-testid="async-group-image-model-seedream-5.5-default"]').setValue('0.05')
+    await imageWrapper.get('[data-testid="async-group-image-model-seedream-5.5-layer"]').setValue('0.03')
 
     expect(getLatestEmittedConfig(imageWrapper)).toEqual({
       image_model_prices: {
@@ -346,10 +347,73 @@ describe('AsyncGroupPricingSection', () => {
           reference_image_price: 0.01,
           price_1k: 0.04,
           price_2k: 0.12,
+          layer_price: 0.03,
           default_price: 0.05
         }
       }
     })
+  })
+
+  it('supports layer_price hydration (including explicit 0), status transitions, clear, legacy fallback, and negative validation', async () => {
+    const wrapper = mountSection('async_image', {
+      groupId: 61,
+      syncedAccountCount: 1,
+      syncedModels: [
+        {
+          model: 'seedream-5.5',
+          upstream_model: 'seedream-5.5',
+          account_count: 1,
+          account_names: ['Image Acc #1']
+        }
+      ],
+      modelValue: {
+        image_pricing: {
+          layer_price: 0.02
+        },
+        image_model_prices: {
+          'seedream-5.5': {
+            layer_price: 0
+          }
+        }
+      }
+    })
+
+    // 仅配置 layer_price（含显式 0）：非 unconfigured（为 partial），且正确回显 '0'
+    expect(wrapper.get('[data-testid="async-group-model-status-seedream-5.5"]').attributes('data-status')).toBe('partial')
+    expect((wrapper.get('[data-testid="async-group-image-model-seedream-5.5-layer"]').element as HTMLInputElement).value).toBe('0')
+
+    // 历史兜底区块仅因 layer_price 存在也会展示并正确回显
+    expect(wrapper.find('[data-testid="async-group-legacy-global-pricing"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="async-group-legacy-image-layer"]').element as HTMLInputElement).value).toBe('0.02')
+
+    const vm = wrapper.vm as unknown as { validate: () => boolean }
+    expect(vm.validate()).toBe(true)
+
+    // 负数 layer_price 拦截（模型卡片 & 历史兜底）
+    await wrapper.get('[data-testid="async-group-image-model-seedream-5.5-layer"]').setValue('-0.01')
+    expect(vm.validate()).toBe(false)
+    await wrapper.get('[data-testid="async-group-image-model-seedream-5.5-layer"]').setValue('0')
+    expect(vm.validate()).toBe(true)
+
+    await wrapper.get('[data-testid="async-group-legacy-image-layer"]').setValue('-1')
+    expect(vm.validate()).toBe(false)
+    await wrapper.get('[data-testid="async-group-legacy-image-layer"]').setValue('0.02')
+    expect(vm.validate()).toBe(true)
+
+    // 清空模型定价会同步清空 layer_price，状态回到 unconfigured
+    await wrapper.get('[data-testid="async-group-model-seedream-5.5-clear"]').trigger('click')
+    expect(wrapper.get('[data-testid="async-group-model-status-seedream-5.5"]').attributes('data-status')).toBe('unconfigured')
+    expect((wrapper.get('[data-testid="async-group-image-model-seedream-5.5-layer"]').element as HTMLInputElement).value).toBe('')
+    expect(getLatestEmittedConfig(wrapper)).toEqual({
+      image_pricing: {
+        layer_price: 0.02
+      }
+    })
+
+    // 一键清空历史兜底价会同步清除 legacy layer_price
+    await wrapper.get('[data-testid="async-group-clear-legacy-global-pricing"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-group-legacy-global-pricing"]').exists()).toBe(false)
+    expect(getLatestEmittedConfig(wrapper)).toEqual({})
   })
 
   it('validates negative inputs and sanitizes pricing helpers accurately', async () => {
@@ -411,6 +475,30 @@ describe('AsyncGroupPricingSection', () => {
     })
 
     expect(
+      sanitizeAsyncGroupPricingConfig('async_image', {
+        image_pricing: {
+          layer_price: 0
+        },
+        image_model_prices: {
+          'seedream-5.5': {
+            price_1k: 0.04,
+            layer_price: 0
+          }
+        }
+      })
+    ).toEqual({
+      image_pricing: {
+        layer_price: 0
+      },
+      image_model_prices: {
+        'seedream-5.5': {
+          price_1k: 0.04,
+          layer_price: 0
+        }
+      }
+    })
+
+    expect(
       validateAsyncGroupPricingConfig('async_image', {
         image_model_prices: {
           'seedream-5.5': {
@@ -420,5 +508,33 @@ describe('AsyncGroupPricingSection', () => {
         }
       })
     ).toBe(false)
+
+    expect(
+      validateAsyncGroupPricingConfig('async_image', {
+        image_model_prices: {
+          'seedream-5.5': {
+            layer_price: -0.05
+          }
+        }
+      })
+    ).toBe(false)
+
+    expect(
+      validateAsyncGroupPricingConfig('async_image', {
+        image_pricing: {
+          layer_price: -0.1
+        }
+      })
+    ).toBe(false)
+
+    expect(
+      validateAsyncGroupPricingConfig('async_image', {
+        image_model_prices: {
+          'seedream-5.5': {
+            layer_price: 0
+          }
+        }
+      })
+    ).toBe(true)
   })
 })

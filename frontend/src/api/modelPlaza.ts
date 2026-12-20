@@ -69,11 +69,12 @@ export interface ModelPlazaAsyncAudioPricing {
   with_video_input_price_per_sec?: number
 }
 
-/** 异步图片模型分组定价（USD / 张，原始单价，实付需乘生效倍率）。 */
+/** 异步图片模型分组定价（¥ / 张；layer_price 为图层拆解按每层/张单价，原始单价，实付需乘生效倍率）。 */
 export interface ModelPlazaAsyncImagePricing {
   reference_image_price?: number
   price_1k?: number
   price_2k?: number
+  layer_price?: number
   default_price?: number
 }
 

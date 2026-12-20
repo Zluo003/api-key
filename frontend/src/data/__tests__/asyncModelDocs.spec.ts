@@ -213,9 +213,9 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(videoMd).toContain('/v1/media/upload-presign')
     expect(videoMd).toContain('50 MB')
     expect(videoMd).toContain('VIP视频组')
-    expect(videoMd).toContain('$0.08') // 0.1 * 0.8
-    expect(videoMd).toContain('$0.16') // 0.2 * 0.8
-    expect(videoMd).toContain('$1.60') // 2.0 * 0.8
+    expect(videoMd).toContain('¥0.08') // 0.1 * 0.8
+    expect(videoMd).toContain('¥0.16') // 0.2 * 0.8
+    expect(videoMd).toContain('¥1.60') // 2.0 * 0.8
     expect(videoMd).toContain('```bash')
     expect(videoMd).toContain('```python')
     expect(videoMd).not.toContain('可用账号')
@@ -236,6 +236,58 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(audioMd).toContain('omni-dubbing')
     expect(audioMd).not.toContain('Alibaba')
     expect(audioMd).not.toMatch(/\bOSS\b/)
+
+    // seedream-5.5 Markdown 导出包含图层拆解单价（每层/张）按生效倍率折算与人民币 ¥ 单位
+    const imageDoc = getAsyncModelDoc('seedream-5.5')!
+    const imageGroups: LiveModelGroupPrice[] = [
+      {
+        groupId: 30,
+        groupName: '官方图片组',
+        platform: 'async_image',
+        rateMultiplier: 1.0,
+        userRateMultiplier: 0.5,
+        effectiveRate: 0.5,
+        pricingConfigured: true,
+        mediaType: 'image',
+        asyncPricing: {
+          image: {
+            reference_image_price: 0.02,
+            price_1k: 0.08,
+            price_2k: 0.16,
+            layer_price: 0.06,
+            default_price: 0.1,
+          },
+        },
+      },
+    ]
+    const imageMdZh = generateModelDocMarkdown(imageDoc, {
+      baseUrl: 'https://gw.sub2api.dev',
+      liveGroupPrices: imageGroups,
+      locale: 'zh',
+    })
+    expect(imageMdZh).toContain('| 计费项 | 实付单价（¥） |')
+    expect(imageMdZh).toContain('| 输入参考图（每张） | ¥0.01 |')
+    expect(imageMdZh).toContain('| 1K / 1.5K 输出档位（≤ 2,601,123 px） | ¥0.04 |')
+    expect(imageMdZh).toContain('| 2K 输出档位（≤ 4,624,220 px） | ¥0.08 |')
+    expect(imageMdZh).toContain('| 图层拆解（每层/张） | ¥0.03 |')
+    expect(imageMdZh).toContain('| 默认输出单价 | ¥0.05 |')
+
+    const imageMdEn = generateModelDocMarkdown(imageDoc, {
+      baseUrl: 'https://gw.sub2api.dev',
+      liveGroupPrices: [
+        {
+          ...imageGroups[0],
+          asyncPricing: {
+            image: {
+              layer_price: 0,
+            },
+          },
+        },
+      ],
+      locale: 'en',
+    })
+    expect(imageMdEn).toContain('| Billing Item | Effective Unit Price (¥) |')
+    expect(imageMdEn).toContain('| Layer Decomposition (per layer / image) | ¥0.00 |')
   })
 
   it('never exposes internal infrastructure, account counts, delivery modes, or upstream aliases in any exported Markdown', () => {
@@ -311,6 +363,30 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
             },
           ],
         },
+        {
+          id: 8,
+          name: '官方图片分组',
+          platform: 'async_image',
+          rate_multiplier: 1.0,
+          user_rate_multiplier: 0.8,
+          models: [
+            {
+              name: 'seedream-5.5',
+              platform: 'async_image',
+              media_type: 'image',
+              pricing_configured: true,
+              async_pricing: {
+                image: {
+                  reference_image_price: 0.01,
+                  price_1k: 0.04,
+                  price_2k: 0.08,
+                  layer_price: 0.03,
+                  default_price: 0.05,
+                },
+              },
+            },
+          ],
+        },
       ],
     })
 
@@ -319,6 +395,15 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(extracted['seedance-2.5'][0].effectiveRate).toBe(1.0)
     expect('accountCount' in extracted['seedance-2.5'][0]).toBe(false)
     expect(extracted['seedance-2.5'][0].asyncPricing?.video?.resolution_prices?.['720p']?.without_video_input_price_per_sec).toBe(0.25)
+    expect(extracted['seedream-5.5']).toHaveLength(1)
+    expect(extracted['seedream-5.5'][0].effectiveRate).toBe(0.8)
+    expect(extracted['seedream-5.5'][0].asyncPricing?.image).toEqual({
+      reference_image_price: 0.01,
+      price_1k: 0.04,
+      price_2k: 0.08,
+      layer_price: 0.03,
+      default_price: 0.05,
+    })
     expect(extractLiveModelGroupPrices(null)).toEqual({})
   })
 

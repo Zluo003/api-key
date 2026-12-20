@@ -481,13 +481,14 @@ func TestAliyunOSSDirect_STSAssumeRoleSingleObjectPolicyAndZeroLeak(t *testing.T
 		require.False(t, strings.HasSuffix(res, "*"), "STS policy resource must target exact single object, not wildcard")
 	}
 
-	// 验证长期 AK / SK / RoleARN / 临时 SK / Bucket / Endpoint 均绝不出现在直传响应与脱敏 DTO 中！
+	// 验证长期 AK / SK / RoleARN / 临时 SK / Bucket / Endpoint 均绝不出现在直传响应中，
+	// 管理端 DTO 绝不泄露 AK / SK / RoleARN / 临时 SK / Bucket（仅管理员可见明文 oss_endpoint）。
 	dto, err := settingsSvc.GetSettings(ctx)
 	require.NoError(t, err)
+	require.Equal(t, rawEndpoint, dto.OSSEndpoint)
 	for name, payload := range map[string]any{
 		"put_response":  putResp,
 		"post_response": postResp,
-		"settings_dto":  dto,
 	} {
 		raw, mErr := json.Marshal(payload)
 		require.NoError(t, mErr)
@@ -495,6 +496,11 @@ func TestAliyunOSSDirect_STSAssumeRoleSingleObjectPolicyAndZeroLeak(t *testing.T
 		for _, forbidden := range []string{masterAK, masterSK, roleARN, stsTempSK, rawBucket, "oss-cn-hangzhou.aliyuncs.com"} {
 			require.NotContains(t, body, forbidden, "%s leaked secret %q", name, forbidden)
 		}
+	}
+	dtoRaw, mErr := json.Marshal(dto)
+	require.NoError(t, mErr)
+	for _, forbidden := range []string{masterAK, masterSK, roleARN, stsTempSK, rawBucket} {
+		require.NotContains(t, string(dtoRaw), forbidden, "settings_dto leaked secret %q", forbidden)
 	}
 }
 
@@ -696,4 +702,393 @@ func TestAliyunOSSDirect_TestConnectionAndErrorSanitization(t *testing.T) {
 		require.NotContains(t, resFail.Message, secret, "TestOSSConnection error leaked %q", secret)
 	}
 	require.Contains(t, resFail.Message, "[REDACTED]")
+}
+
+func TestAliyunOSSDirect_AccelerateIndependentSwitchesAndV4Signatures(t *testing.T) {
+	ctx := t.Context()
+	const (
+		rawBucket        = "accel-prod-bucket"
+		rawRegion        = "cn-hangzhou"
+		rawEndpoint      = "https://oss-cn-hangzhou.aliyuncs.com"
+		rawAccelEndpoint = "https://oss-accelerate-overseas.aliyuncs.com"
+		rawAK            = "LTAI5tAccelAK0001"
+		rawSK            = "AccelSecretKey0001"
+		normalCustom     = "https://normal-upload.example.com"
+		normalPublic     = "https://normal-cdn.example.com"
+		accelCustom      = "https://accel-upload.example.com"
+		accelPublic      = "https://accel-cdn.example.com"
+	)
+
+	type scenario struct {
+		name               string
+		userUpload         bool
+		upstreamDownload   bool
+		serverFetch        bool
+		userDownload       bool
+		accelEndpoint      string
+		accelCustomDomain  string
+		accelPublicBaseURL string
+		wantUploadHost     string
+		wantPresignPubPref string
+		wantServerPutHost  string
+		wantMirrorPubPref  string
+	}
+
+	cases := []scenario{
+		{
+			name:               "all_off",
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: accelPublic,
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: normalPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_user_upload_with_accel_custom_domain",
+			userUpload:         true,
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: accelPublic,
+			wantUploadHost:     "accel-upload.example.com",
+			wantPresignPubPref: normalPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_user_upload_default_global_accelerate_fallback",
+			userUpload:         true,
+			accelEndpoint:      "",
+			accelCustomDomain:  "",
+			accelPublicBaseURL: "",
+			wantUploadHost:     rawBucket + ".oss-accelerate.aliyuncs.com",
+			wantPresignPubPref: normalPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_upstream_download_with_accel_public_url",
+			upstreamDownload:   true,
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: accelPublic,
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: accelPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_upstream_download_fallback_to_accel_custom_domain",
+			upstreamDownload:   true,
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: "",
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: accelCustom + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_upstream_download_fallback_to_overseas_accel_endpoint",
+			upstreamDownload:   true,
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  "",
+			accelPublicBaseURL: "",
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: "https://" + rawBucket + ".oss-accelerate-overseas.aliyuncs.com/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_server_fetch_default_global_accelerate",
+			serverFetch:        true,
+			accelEndpoint:      "",
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: accelPublic,
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: normalPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-accelerate.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_server_fetch_overseas_accelerate",
+			serverFetch:        true,
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: accelPublic,
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: normalPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-accelerate-overseas.aliyuncs.com",
+			wantMirrorPubPref:  normalPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_user_download_with_accel_public_url",
+			userDownload:       true,
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: accelPublic,
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: normalPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  accelPublic + "/async-artifacts/",
+		},
+		{
+			name:               "only_user_download_fallback_to_accel_endpoint",
+			userDownload:       true,
+			accelEndpoint:      "",
+			accelCustomDomain:  "",
+			accelPublicBaseURL: "",
+			wantUploadHost:     "normal-upload.example.com",
+			wantPresignPubPref: normalPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+			wantMirrorPubPref:  "https://" + rawBucket + ".oss-accelerate.aliyuncs.com/async-artifacts/",
+		},
+		{
+			name:               "all_on",
+			userUpload:         true,
+			upstreamDownload:   true,
+			serverFetch:        true,
+			userDownload:       true,
+			accelEndpoint:      rawAccelEndpoint,
+			accelCustomDomain:  accelCustom,
+			accelPublicBaseURL: accelPublic,
+			wantUploadHost:     "accel-upload.example.com",
+			wantPresignPubPref: accelPublic + "/async-inputs/",
+			wantServerPutHost:  rawBucket + ".oss-accelerate-overseas.aliyuncs.com",
+			wantMirrorPubPref:  accelPublic + "/async-artifacts/",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
+				GlobalArtifactDeliveryMode:    AsyncArtifactDeliveryModeOSSMirror,
+				OSSEnabled:                    true,
+				OSSRegion:                     rawRegion,
+				OSSEndpoint:                   rawEndpoint,
+				OSSBucket:                     rawBucket,
+				OSSAccessKeyID:                rawAK,
+				OSSAccessKeySecret:            rawSK,
+				OSSCustomDomain:               normalCustom,
+				OSSPublicBaseURL:              normalPublic,
+				OSSAccelerateEndpoint:         strPtr(tc.accelEndpoint),
+				OSSAccelerateCustomDomain:     strPtr(tc.accelCustomDomain),
+				OSSAcceleratePublicBaseURL:    strPtr(tc.accelPublicBaseURL),
+				OSSAccelerateUserUpload:       boolPtr(tc.userUpload),
+				OSSAccelerateUpstreamDownload: boolPtr(tc.upstreamDownload),
+				OSSAccelerateServerFetch:      boolPtr(tc.serverFetch),
+				OSSAccelerateUserDownload:     boolPtr(tc.userDownload),
+				OSSPresignExpirySeconds:       600,
+				OSSMaxUploadBytes:             AsyncMediaMaxUploadBytes,
+			})
+
+			// 1. 验证 Presign PUT（场景 1 用户上传 + 场景 2 上游下载）及 OSS V4 签名复算。
+			putResp, err := svc.PresignMediaUpload(ctx, 55, MediaUploadPresignRequest{
+				MediaType:   AsyncMediaTypeImage,
+				Filename:    "sample.png",
+				ContentType: "image/png",
+				FileSize:    4096,
+				UploadMode:  MediaUploadModePut,
+			})
+			require.NoError(t, err)
+			parsedPut, err := url.Parse(putResp.UploadURL)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantUploadHost, parsedPut.Host)
+			require.True(t, strings.HasPrefix(putResp.PublicURL, tc.wantPresignPubPref),
+				"got public_url %q, want prefix %q", putResp.PublicURL, tc.wantPresignPubPref)
+
+			// 验证 OSS V4 CredentialScope 始终保持真实 Bucket 区域 cn-hangzhou（绝非 accelerate）。
+			q := parsedPut.Query()
+			require.Equal(t, rawAK+"/20261219/"+rawRegion+"/oss/aliyun_v4_request", q.Get("x-oss-credential"))
+			require.NotContains(t, q.Get("x-oss-credential"), "/accelerate/")
+
+			objectKey := strings.TrimPrefix(parsedPut.Path, "/")
+			expectedPutQuery := buildOSSV4CanonicalQuery(map[string]string{
+				"x-oss-additional-headers": "content-length;host",
+				"x-oss-credential":         q.Get("x-oss-credential"),
+				"x-oss-date":               "20261219T083000Z",
+				"x-oss-expires":            "600",
+				"x-oss-signature-version":  "OSS4-HMAC-SHA256",
+			})
+			expectedPutCanonical := strings.Join([]string{
+				http.MethodPut,
+				"/" + rawBucket + "/" + objectKey,
+				expectedPutQuery,
+				"content-length:4096\ncontent-type:image/png\nhost:" + tc.wantUploadHost + "\n",
+				"content-length;host",
+				"UNSIGNED-PAYLOAD",
+			}, "\n")
+			expectedPutSTS := "OSS4-HMAC-SHA256\n20261219T083000Z\n20261219/" + rawRegion + "/oss/aliyun_v4_request\n" + sha256Hex([]byte(expectedPutCanonical))
+			expectedPutSig := hex.EncodeToString(hmacSHA256(deriveOSSV4SigningKey(rawSK, "20261219", rawRegion), []byte(expectedPutSTS)))
+			require.Equal(t, expectedPutSig, q.Get("x-oss-signature"))
+
+			// 2. 验证 Presign PostObject（场景 1 + 场景 2）及 OSS V4 签名复算与零泄露。
+			postResp, err := svc.PresignMediaUpload(ctx, 55, MediaUploadPresignRequest{
+				MediaType:   AsyncMediaTypeVideo,
+				Filename:    "clip.mp4",
+				ContentType: "video/mp4",
+				FileSize:    102400,
+				UploadMode:  MediaUploadModePost,
+			})
+			require.NoError(t, err)
+			parsedPost, err := url.Parse(postResp.UploadURL)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantUploadHost, parsedPost.Host)
+			require.True(t, strings.HasPrefix(postResp.PublicURL, tc.wantPresignPubPref))
+			require.Equal(t, rawAK+"/20261219/"+rawRegion+"/oss/aliyun_v4_request", postResp.FormFields["x-oss-credential"])
+			expectedPostSig := hex.EncodeToString(hmacSHA256(
+				deriveOSSV4SigningKey(rawSK, "20261219", rawRegion),
+				[]byte(postResp.FormFields["policy"]),
+			))
+			require.Equal(t, expectedPostSig, postResp.FormFields["x-oss-signature"])
+			decodedPolicy, err := base64.StdEncoding.DecodeString(postResp.FormFields["policy"])
+			require.NoError(t, err)
+			require.NotContains(t, string(decodedPolicy), rawBucket)
+			require.NotContains(t, string(decodedPolicy), rawSK)
+
+			// 配置了加速自定义域名且开启对应加速开关时，直传响应零敏感配置泄露（不暴露 Bucket/原生 Endpoint/加速 Endpoint/AK/SK）。
+			if tc.userUpload && tc.accelCustomDomain != "" && (!tc.upstreamDownload || tc.accelPublicBaseURL != "" || tc.accelCustomDomain != "") {
+				for _, respObj := range []any{putResp, postResp} {
+					rawResp, mErr := json.Marshal(respObj)
+					require.NoError(t, mErr)
+					for _, secret := range []string{rawSK, rawBucket, "oss-cn-hangzhou.aliyuncs.com", "oss-accelerate-overseas.aliyuncs.com"} {
+						require.NotContains(t, string(rawResp), secret)
+					}
+				}
+			}
+
+			// 3. 验证 MirrorArtifactToOSS（场景 3 服务器捞回上传 + 场景 4 用户下载）及服务端 PUT OSS V4 签名复算。
+			payload := []byte("fake-mirrored-video-data-for-accel-test")
+			var capturedPutHost, capturedPutPath, capturedPutAuth string
+			svc.SetDownloadHTTPClient(&http.Client{
+				Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"video/mp4"}},
+						Body:       io.NopCloser(bytes.NewReader(payload)),
+					}, nil
+				}),
+			})
+			svc.SetOSSHTTPClient(&http.Client{
+				Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					capturedPutHost = req.URL.Host
+					capturedPutPath = req.URL.Path
+					capturedPutAuth = req.Header.Get("Authorization")
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader("")),
+					}, nil
+				}),
+			})
+
+			mirroredURL, err := svc.MirrorArtifactToOSS(ctx, "https://upstream.example.com/out.mp4", AsyncMediaTypeVideo, "task_accel_01", 0, ".mp4")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantServerPutHost, capturedPutHost)
+			require.True(t, strings.HasPrefix(mirroredURL, tc.wantMirrorPubPref),
+				"got mirrored URL %q, want prefix %q", mirroredURL, tc.wantMirrorPubPref)
+
+			// 独立复算服务端 PUT 请求的 OSS V4 Authorization 签名（host 为实际写入 Host，Region 为真实 cn-hangzhou）。
+			payloadSHA := sha256Hex(payload)
+			serverCanonical := strings.Join([]string{
+				http.MethodPut,
+				"/" + rawBucket + capturedPutPath,
+				"",
+				"content-type:video/mp4\nhost:" + tc.wantServerPutHost + "\nx-oss-content-sha256:" + payloadSHA + "\nx-oss-date:20261219T083000Z\n",
+				"host",
+				payloadSHA,
+			}, "\n")
+			serverSTS := "OSS4-HMAC-SHA256\n20261219T083000Z\n20261219/" + rawRegion + "/oss/aliyun_v4_request\n" + sha256Hex([]byte(serverCanonical))
+			expectedServerSig := hex.EncodeToString(hmacSHA256(deriveOSSV4SigningKey(rawSK, "20261219", rawRegion), []byte(serverSTS)))
+			expectedAuth := "OSS4-HMAC-SHA256 Credential=" + rawAK + "/20261219/" + rawRegion + "/oss/aliyun_v4_request,AdditionalHeaders=host,Signature=" + expectedServerSig
+			require.Equal(t, expectedAuth, capturedPutAuth)
+		})
+	}
+}
+
+func TestAliyunOSSDirect_TestConnectionVerifiesAccelerateEndpointAndSanitizes(t *testing.T) {
+	ctx := t.Context()
+	const (
+		rawAK            = "LTAI5tAccelTestAK01"
+		rawSK            = "AccelTestSecret01"
+		rawBucket        = "accel-conn-bucket-01"
+		rawEndpoint      = "https://oss-cn-hangzhou.aliyuncs.com"
+		rawAccelEndpoint = "https://oss-accelerate-overseas.aliyuncs.com"
+	)
+
+	// 1. 仅开启某一个加速开关时，TestOSSConnection 会依次校验常规端点与加速端点（使用真实 oss_region 签名）。
+	svc, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
+		OSSEnabled:                true,
+		OSSRegion:                 "cn-hangzhou",
+		OSSEndpoint:               rawEndpoint,
+		OSSBucket:                 rawBucket,
+		OSSAccessKeyID:            rawAK,
+		OSSAccessKeySecret:        rawSK,
+		OSSAccelerateEndpoint:     strPtr(rawAccelEndpoint),
+		OSSAccelerateUserDownload: boolPtr(true),
+	})
+
+	var headHosts []string
+	svc.SetOSSHTTPClient(&http.Client{
+		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodHead, req.Method)
+			require.Contains(t, req.Header.Get("Authorization"), "/20261219/cn-hangzhou/oss/aliyun_v4_request")
+			headHosts = append(headHosts, req.URL.Host)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}),
+	})
+
+	res := svc.TestOSSConnection(ctx, nil)
+	require.True(t, res.OK)
+	require.False(t, res.STSVerified)
+	require.True(t, res.AccelerateVerified)
+	require.Equal(t, []string{
+		rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+		rawBucket + ".oss-accelerate-overseas.aliyuncs.com",
+	}, headHosts)
+
+	// 2. 草稿覆盖：清空加速端点时回落默认全球加速端点 https://oss-accelerate.aliyuncs.com。
+	headHosts = nil
+	resDefault := svc.TestOSSConnection(ctx, &UpdateAsyncMediaSettingsInput{
+		OSSRegion:                  "cn-hangzhou",
+		ClearOSSAccelerateEndpoint: boolPtr(true),
+		OSSAccelerateServerFetch:   boolPtr(true),
+	})
+	require.True(t, resDefault.OK)
+	require.True(t, resDefault.AccelerateVerified)
+	require.Equal(t, []string{
+		rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
+		rawBucket + ".oss-accelerate.aliyuncs.com",
+	}, headHosts)
+
+	// 3. 加速端点 HeadBucket 失败且错误中包含敏感信息时必须返回 ok=false, accelerate_verified=false 并彻底脱敏。
+	svc.SetOSSHTTPClient(&http.Client{
+		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == rawBucket+".oss-cn-hangzhou.aliyuncs.com" {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return nil, io.ErrUnexpectedEOF
+		}),
+	})
+	resAccelFail := svc.TestOSSConnection(ctx, nil)
+	require.False(t, resAccelFail.OK)
+	require.False(t, resAccelFail.AccelerateVerified)
+	require.Contains(t, resAccelFail.Message, "accelerate endpoint HeadBucket failed")
+
+	// 含自定义加速端点、Bucket、AK/SK 的错误文案必须脱敏。
+	sanitized := sanitizeOSSErrorMessage(
+		"dial tcp "+rawBucket+"."+strings.TrimPrefix(rawAccelEndpoint, "https://")+" failed with "+rawAK+" "+rawSK,
+		&AsyncMediaConfig{
+			OSSBucket:             rawBucket,
+			OSSAccessKeyID:        rawAK,
+			OSSAccessKeySecret:    rawSK,
+			OSSEndpoint:           rawEndpoint,
+			OSSAccelerateEndpoint: rawAccelEndpoint,
+		},
+	)
+	for _, secret := range []string{rawAK, rawSK, rawBucket, rawAccelEndpoint, "oss-accelerate-overseas.aliyuncs.com"} {
+		require.NotContains(t, sanitized, secret)
+	}
+	require.Contains(t, sanitized, "[REDACTED]")
 }

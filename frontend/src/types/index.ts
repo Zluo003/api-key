@@ -978,6 +978,7 @@ export interface AsyncImagePricing {
   reference_image_price?: number
   price_1k?: number
   price_2k?: number
+  layer_price?: number
   default_price?: number
 }
 

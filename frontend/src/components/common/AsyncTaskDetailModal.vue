@@ -152,19 +152,19 @@
           <div class="rounded-lg bg-gray-50 p-2.5 dark:bg-dark-800">
             <div class="text-gray-500 dark:text-gray-400">{{ t('asyncTasks.detail.holdAmount') }}</div>
             <div class="mt-1 font-mono text-sm font-semibold text-gray-900 dark:text-white">
-              ${{ formatMoney(task.hold_amount) }}
+              ¥{{ formatMoney(task.hold_amount) }}
             </div>
           </div>
           <div class="rounded-lg bg-gray-50 p-2.5 dark:bg-dark-800">
             <div class="text-gray-500 dark:text-gray-400">{{ t('asyncTasks.detail.actualCost') }}</div>
             <div class="mt-1 font-mono text-sm font-semibold text-primary-600 dark:text-primary-400">
-              ${{ formatMoney(task.actual_cost) }}
+              ¥{{ formatMoney(task.actual_cost) }}
             </div>
           </div>
           <div class="rounded-lg bg-gray-50 p-2.5 dark:bg-dark-800">
             <div class="text-gray-500 dark:text-gray-400">{{ t('asyncTasks.detail.unitPrice') }}</div>
             <div class="mt-1 font-mono text-sm font-semibold text-gray-900 dark:text-white">
-              ${{ formatMoney(task.unit_price) }}
+              ¥{{ formatMoney(task.unit_price) }}
             </div>
           </div>
           <div class="rounded-lg bg-gray-50 p-2.5 dark:bg-dark-800">

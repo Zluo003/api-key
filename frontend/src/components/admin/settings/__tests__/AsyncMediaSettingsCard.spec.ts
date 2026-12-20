@@ -53,6 +53,7 @@ function createSampleDTO(overrides: Partial<AsyncMediaSettingsDTO> = {}): AsyncM
     global_artifact_delivery_mode: 'passthrough',
     oss_enabled: true,
     oss_region: 'cn-hangzhou',
+    oss_endpoint: 'https://oss-cn-hangzhou.aliyuncs.com',
     oss_endpoint_masked: 'oss-cn-h***aliyuncs.com',
     oss_endpoint_configured: true,
     oss_bucket_masked: 'my-m***bkt',
@@ -68,6 +69,15 @@ function createSampleDTO(overrides: Partial<AsyncMediaSettingsDTO> = {}): AsyncM
     oss_presign_expiry_seconds: 600,
     oss_max_upload_bytes: 50 * 1024 * 1024,
     oss_require_sts: true,
+    oss_accelerate_endpoint: 'https://oss-accelerate-overseas.aliyuncs.com',
+    oss_accelerate_endpoint_configured: true,
+    oss_accelerate_endpoint_masked: 'oss-acce***aliyuncs.com',
+    oss_accelerate_custom_domain: 'https://accel-media.example.com',
+    oss_accelerate_public_base_url: 'https://accel-cdn.example.com',
+    oss_accelerate_user_upload: true,
+    oss_accelerate_user_download: false,
+    oss_accelerate_upstream_download: true,
+    oss_accelerate_server_fetch: false,
     encryption_key_configured: true,
     ...overrides,
   }
@@ -108,16 +118,67 @@ describe('AsyncMediaSettingsCard', () => {
     mocks.getAsyncMediaSettings.mockResolvedValue(createSampleDTO())
   })
 
-  it('loads masked settings, keeps secret fields blank as password inputs, and displays masked hints', async () => {
+  it('shows endpoints as plain text inputs, keeps credentials blank as password inputs, and displays acceleration state', async () => {
     const wrapper = mountCard()
     await flushPromises()
 
     expect(mocks.getAsyncMediaSettings).toHaveBeenCalledOnce()
-    expect(wrapper.text()).toContain('oss-cn-h***aliyuncs.com')
     expect(wrapper.text()).toContain('my-m***bkt')
 
+    const endpointInput = wrapper.get('[data-testid="async-media-endpoint"]')
+    expect(endpointInput.attributes('type')).toBe('text')
+    expect((endpointInput.element as HTMLInputElement).value).toBe(
+      'https://oss-cn-hangzhou.aliyuncs.com'
+    )
+
+    const accelerateEndpointInput = wrapper.get('[data-testid="async-media-accelerate-endpoint"]')
+    expect(accelerateEndpointInput.attributes('type')).toBe('text')
+    expect((accelerateEndpointInput.element as HTMLInputElement).value).toBe(
+      'https://oss-accelerate-overseas.aliyuncs.com'
+    )
+
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-custom-domain"]')
+          .element as HTMLInputElement
+      ).value
+    ).toBe('https://accel-media.example.com')
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-public-base-url"]')
+          .element as HTMLInputElement
+      ).value
+    ).toBe('https://accel-cdn.example.com')
+
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-user-upload-toggle"]')
+          .element as HTMLInputElement
+      ).checked
+    ).toBe(true)
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-user-download-toggle"]')
+          .element as HTMLInputElement
+      ).checked
+    ).toBe(false)
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-upstream-download-toggle"]')
+          .element as HTMLInputElement
+      ).checked
+    ).toBe(true)
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-server-fetch-toggle"]')
+          .element as HTMLInputElement
+      ).checked
+    ).toBe(false)
+    expect(wrapper.get('[data-testid="async-media-accelerate-status-badge"]').text()).toContain(
+      '2 / 4'
+    )
+
     for (const testId of [
-      'async-media-endpoint',
       'async-media-bucket',
       'async-media-ak',
       'async-media-sk',
@@ -129,6 +190,23 @@ describe('AsyncMediaSettingsCard', () => {
     }
 
     expect(wrapper.find('[data-testid="async-media-encryption-warning"]').exists()).toBe(false)
+  })
+
+  it('falls back to masked accelerate endpoint hint when server omits plaintext endpoint', async () => {
+    mocks.getAsyncMediaSettings.mockResolvedValueOnce(
+      createSampleDTO({
+        oss_accelerate_endpoint: '',
+        oss_accelerate_endpoint_configured: true,
+        oss_accelerate_endpoint_masked: 'oss-acce***aliyuncs.com',
+      })
+    )
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="async-media-accelerate-endpoint-masked"]').text()).toContain(
+      'oss-acce***aliyuncs.com'
+    )
   })
 
   it('shows encryption warning when encryption_key_configured is false', async () => {
@@ -174,23 +252,182 @@ describe('AsyncMediaSettingsCard', () => {
     expect(mocks.updateAsyncMediaSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         global_artifact_delivery_mode: 'oss_mirror',
-        oss_endpoint: '',
+        oss_endpoint: 'https://oss-cn-hangzhou.aliyuncs.com',
         oss_bucket: '',
         oss_access_key_id: '',
         oss_access_key_secret: '',
         oss_sts_role_arn: '',
         clear_oss_sts_role_arn: true,
         oss_max_upload_bytes: 30 * 1024 * 1024,
+        oss_accelerate_endpoint: 'https://oss-accelerate-overseas.aliyuncs.com',
+        clear_oss_accelerate_endpoint: false,
+        oss_accelerate_custom_domain: 'https://accel-media.example.com',
+        oss_accelerate_public_base_url: 'https://accel-cdn.example.com',
+        oss_accelerate_user_upload: true,
+        oss_accelerate_user_download: false,
+        oss_accelerate_upstream_download: true,
+        oss_accelerate_server_fetch: false,
       })
     )
     expect(mocks.showSuccess).toHaveBeenCalledOnce()
   })
 
-  it('tests OSS connectivity and renders sts_verified badge', async () => {
+  it('toggles individual transfer acceleration switches and fills official endpoint presets', async () => {
+    const updatedDTO = createSampleDTO({
+      oss_accelerate_endpoint: 'https://oss-accelerate.aliyuncs.com',
+      oss_accelerate_custom_domain: 'https://fast.example.com',
+      oss_accelerate_public_base_url: 'https://fast-pub.example.com',
+      oss_accelerate_user_upload: false,
+      oss_accelerate_user_download: true,
+      oss_accelerate_upstream_download: false,
+      oss_accelerate_server_fetch: true,
+    })
+    mocks.updateAsyncMediaSettings.mockResolvedValueOnce(updatedDTO)
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    // Toggle all 4 switches independently
+    await wrapper.get('[data-testid="async-media-accelerate-user-upload-toggle"]').setValue(false)
+    await wrapper.get('[data-testid="async-media-accelerate-user-download-toggle"]').setValue(true)
+    await wrapper
+      .get('[data-testid="async-media-accelerate-upstream-download-toggle"]')
+      .setValue(false)
+    await wrapper.get('[data-testid="async-media-accelerate-server-fetch-toggle"]').setValue(true)
+
+    // Test preset buttons (overseas then global; also ensure preset clears checkbox)
+    await wrapper.get('[data-testid="async-media-clear-accelerate-endpoint-checkbox"]').setValue(true)
+    await wrapper.get('[data-testid="async-media-accelerate-preset-overseas"]').trigger('click')
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-endpoint"]').element as HTMLInputElement
+      ).value
+    ).toBe('https://oss-accelerate-overseas.aliyuncs.com')
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-clear-accelerate-endpoint-checkbox"]')
+          .element as HTMLInputElement
+      ).checked
+    ).toBe(false)
+
+    await wrapper.get('[data-testid="async-media-accelerate-preset-global"]').trigger('click')
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-accelerate-endpoint"]').element as HTMLInputElement
+      ).value
+    ).toBe('https://oss-accelerate.aliyuncs.com')
+
+    await wrapper
+      .get('[data-testid="async-media-accelerate-custom-domain"]')
+      .setValue('https://fast.example.com')
+    await wrapper
+      .get('[data-testid="async-media-accelerate-public-base-url"]')
+      .setValue('https://fast-pub.example.com')
+
+    await wrapper.get('[data-testid="async-media-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateAsyncMediaSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        oss_accelerate_endpoint: 'https://oss-accelerate.aliyuncs.com',
+        clear_oss_accelerate_endpoint: false,
+        oss_accelerate_custom_domain: 'https://fast.example.com',
+        oss_accelerate_public_base_url: 'https://fast-pub.example.com',
+        oss_accelerate_user_upload: false,
+        oss_accelerate_user_download: true,
+        oss_accelerate_upstream_download: false,
+        oss_accelerate_server_fetch: true,
+      })
+    )
+  })
+
+  it('sends clear_oss_accelerate_endpoint when clear checkbox is checked or plaintext endpoint is erased', async () => {
+    mocks.updateAsyncMediaSettings.mockResolvedValue(
+      createSampleDTO({
+        oss_accelerate_endpoint: '',
+        oss_accelerate_endpoint_configured: false,
+        oss_accelerate_endpoint_masked: '',
+      })
+    )
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    // Case 1: explicit clear checkbox
+    await wrapper.get('[data-testid="async-media-clear-accelerate-endpoint-checkbox"]').setValue(true)
+    expect(
+      wrapper.get('[data-testid="async-media-accelerate-endpoint"]').attributes('disabled')
+    ).toBeDefined()
+
+    await wrapper.get('[data-testid="async-media-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateAsyncMediaSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        oss_accelerate_endpoint: '',
+        clear_oss_accelerate_endpoint: true,
+      })
+    )
+
+    // Case 2: manually clearing plaintext endpoint input
+    mocks.getAsyncMediaSettings.mockResolvedValueOnce(createSampleDTO())
+    const wrapper2 = mountCard()
+    await flushPromises()
+
+    await wrapper2.get('[data-testid="async-media-accelerate-endpoint"]').setValue('')
+    await wrapper2.get('[data-testid="async-media-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateAsyncMediaSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        oss_accelerate_endpoint: '',
+        clear_oss_accelerate_endpoint: true,
+      })
+    )
+  })
+
+  it('tests OSS connectivity with acceleration payload and renders sts_verified and accelerate_verified badges', async () => {
     mocks.testAsyncMediaOSS.mockResolvedValueOnce({
       ok: true,
       sts_verified: true,
+      accelerate_verified: true,
       message: 'OSS & STS connection healthy',
+    })
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="async-media-accelerate-server-fetch-toggle"]').setValue(true)
+    await wrapper.get('[data-testid="async-media-test-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.testAsyncMediaOSS).toHaveBeenCalledWith(
+      expect.objectContaining({
+        oss_endpoint: 'https://oss-cn-hangzhou.aliyuncs.com',
+        oss_accelerate_endpoint: 'https://oss-accelerate-overseas.aliyuncs.com',
+        clear_oss_accelerate_endpoint: false,
+        oss_accelerate_custom_domain: 'https://accel-media.example.com',
+        oss_accelerate_public_base_url: 'https://accel-cdn.example.com',
+        oss_accelerate_user_upload: true,
+        oss_accelerate_user_download: false,
+        oss_accelerate_upstream_download: true,
+        oss_accelerate_server_fetch: true,
+      })
+    )
+    const resultEl = wrapper.get('[data-testid="async-media-test-result"]')
+    expect(resultEl.text()).toContain('OSS & STS connection healthy')
+    expect(resultEl.text()).toContain('STS 临时凭证验证通过')
+    expect(wrapper.get('[data-testid="async-media-test-accelerate-badge"]').text()).toContain(
+      '传输加速连通性验证通过'
+    )
+  })
+
+  it('hides accelerate_verified badge when accelerate_verified is falsy', async () => {
+    mocks.testAsyncMediaOSS.mockResolvedValueOnce({
+      ok: true,
+      sts_verified: false,
+      accelerate_verified: false,
+      message: 'OSS connection healthy',
     })
 
     const wrapper = mountCard()
@@ -199,9 +436,6 @@ describe('AsyncMediaSettingsCard', () => {
     await wrapper.get('[data-testid="async-media-test-btn"]').trigger('click')
     await flushPromises()
 
-    expect(mocks.testAsyncMediaOSS).toHaveBeenCalledOnce()
-    const resultEl = wrapper.get('[data-testid="async-media-test-result"]')
-    expect(resultEl.text()).toContain('OSS & STS connection healthy')
-    expect(resultEl.text()).toContain('STS 临时凭证验证通过')
+    expect(wrapper.find('[data-testid="async-media-test-accelerate-badge"]').exists()).toBe(false)
   })
 })

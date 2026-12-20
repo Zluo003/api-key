@@ -155,6 +155,7 @@ export interface LiveAsyncImagePricing {
   reference_image_price?: number
   price_1k?: number
   price_2k?: number
+  layer_price?: number
   default_price?: number
 }
 
@@ -2128,23 +2129,30 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
     },
   },
   billingRule: 'image_tier',
-  billingTitle: { zh: '按输入参考图张数 + 每张输出图实际像素分档计费', en: 'Billed by input reference images + actual output pixel tier' },
+  billingTitle: {
+    zh: '按输入参考图张数 + 输出图像素分档 / 图层拆解按每层计费',
+    en: 'Billed by input reference images + output pixel tier or per layer',
+  },
   billingFormula: {
-    zh: '总费用 = (参考图张数 × 参考图单价 + Σ 每张输出图对应像素档位单价) × 分组生效倍率',
-    en: 'cost = (ref_image_count * ref_price + sum(output_pixel_tier_prices)) * effective_group_rate',
+    zh: '普通生图 = (参考图张数 × 参考图单价 + Σ 每张输出图对应像素档位单价) × 分组生效倍率；图层拆解 = (参考图张数 × 参考图单价 + 实际拆出图层数 × 图层拆解单价) × 分组生效倍率（未单独配置图层拆解单价时回落至像素分档）',
+    en: 'Standard: (ref_image_count * ref_price + sum(output_pixel_tier_prices)) * effective_group_rate; Layer mode: (ref_image_count * ref_price + actual_layers * layer_price) * effective_group_rate (falls back to pixel tiers if layer_price is unset)',
   },
   billingDetails: [
     {
-      zh: '输出像素分档（P = 宽 × 高）：P ≤ 2,601,123 px 按 1K / 1.5K 档位计费；2,601,123 < P ≤ 4,624,220 px 按 2K 档位计费（普通生图与图层拆解同价）。',
-      en: 'Output pixel tiers (P = W * H): P <= 2,601,123 px uses 1K/1.5K tier; 2,601,123 < P <= 4,624,220 px uses 2K tier (same rates for standard & layer outputs).',
+      zh: '输出像素分档（P = 宽 × 高）：P ≤ 2,601,123 px 按 1K / 1.5K 档位计费；2,601,123 < P ≤ 4,624,220 px 按 2K 档位计费。',
+      en: 'Output pixel tiers (P = W * H): P <= 2,601,123 px uses 1K/1.5K tier; 2,601,123 < P <= 4,624,220 px uses 2K tier.',
+    },
+    {
+      zh: '图层拆解计费：开启 provider_options.layer: true 时，优先按「实际拆出图层数 × 图层拆解单价（每层/张）」计费；若分组未单独配置图层拆解单价，则回落按每层真实像素分档计费。',
+      en: 'Layer decomposition billing: when provider_options.layer is true, billed as actual output layer count * layer_price (per layer/image); if layer_price is not separately configured in the group, falls back to per-layer pixel tier pricing.',
     },
     {
       zh: '输入参考图按传入张数计费，文本 Prompt 免费。',
       en: 'Input reference images are billed per image; text prompt is free.',
     },
     {
-      zh: '预扣与多退少补：提交时按预期张数与分辨率预扣（图层拆解按 layer_max_count 预扣，未传默认按 8 层），完成后严格按实际返回张数与每层真实像素核算，多余额度自动秒退。',
-      en: 'Pre-held by requested count/resolution (or layer_max_count, default 8 for layers) and reconciled to actual returned images & pixels.',
+      zh: '预扣与多退少补：提交时按预期张数与分辨率预扣（图层拆解按 layer_max_count 预扣，未传默认按 8 层），完成后严格按实际返回张数 / 图层数核算，多余额度自动秒退。',
+      en: 'Pre-held by requested count/resolution (or layer_max_count, default 8 for layers) and reconciled to actual returned images or layers.',
     },
     {
       zh: '任务失败自动 100% 全额退款；成品链接带有效期，请完成后及时保存。',
@@ -2556,7 +2564,10 @@ while True:
     {
       field: 'images[].size',
       type: 'string',
-      description: { zh: '当前图层真实像素尺寸（WxH），计费严格按每层真实像素分档核算', en: 'Actual layer pixel dimensions (WxH) used for tier billing' },
+      description: {
+        zh: '当前图层真实像素尺寸（WxH）；若分组未单独配置图层拆解单价，则回落按每层真实像素分档核算',
+        en: 'Actual layer pixel dimensions (WxH); used as pixel-tier fallback if layer_price is not configured',
+      },
     },
     {
       field: 'images[].layer.z_index',
@@ -2744,10 +2755,12 @@ function parseLiveAsyncPricing(raw: unknown): LiveAsyncPricing | undefined {
     const ref = toFiniteNumber(img.reference_image_price)
     const p1k = toFiniteNumber(img.price_1k)
     const p2k = toFiniteNumber(img.price_2k)
+    const layer = toFiniteNumber(img.layer_price)
     const def = toFiniteNumber(img.default_price)
     if (ref !== undefined) imagePricing.reference_image_price = ref
     if (p1k !== undefined) imagePricing.price_1k = p1k
     if (p2k !== undefined) imagePricing.price_2k = p2k
+    if (layer !== undefined) imagePricing.layer_price = layer
     if (def !== undefined) imagePricing.default_price = def
     result.image = imagePricing
   }
@@ -2871,8 +2884,8 @@ function renderLivePricingMarkdown(
       lines.push('')
       lines.push(
         isEn
-          ? '| Resolution | Without Ref Video (/sec) | With Ref Video (/sec) |'
-          : '| 分辨率 | 无参考视频（/秒） | 含参考视频（/秒） |'
+          ? '| Resolution | Without Ref Video (¥/sec) | With Ref Video (¥/sec) |'
+          : '| 分辨率 | 无参考视频（¥/秒） | 含参考视频（¥/秒） |'
       )
       lines.push('| --- | ---: | ---: |')
       const resKeys = (gp.resolutions?.length ? gp.resolutions : doc.resolutions).filter((r) =>
@@ -2890,8 +2903,8 @@ function renderLivePricingMarkdown(
       const ap = gp.asyncPricing.audio
       lines.push(
         isEn
-          ? '| Tier | Effective Price (/sec, ceil) |'
-          : '| 计费档位 | 实付单价（/秒，向上取整整秒） |'
+          ? '| Tier | Effective Price (¥/sec, ceil) |'
+          : '| 计费档位 | 实付单价（¥/秒，向上取整整秒） |'
       )
       lines.push('| --- | ---: |')
       lines.push(
@@ -2903,7 +2916,7 @@ function renderLivePricingMarkdown(
       lines.push('')
     } else if (doc.mediaType === 'image' && gp.asyncPricing.image) {
       const ip = gp.asyncPricing.image
-      lines.push(isEn ? '| Billing Item | Effective Unit Price |' : '| 计费项 | 实付单价 |')
+      lines.push(isEn ? '| Billing Item | Effective Unit Price (¥) |' : '| 计费项 | 实付单价（¥） |')
       lines.push('| --- | ---: |')
       lines.push(
         `| ${isEn ? 'Reference Image (per input image)' : '输入参考图（每张）'} | ${formatAsyncPrice(ip.reference_image_price, gp.effectiveRate)} |`
@@ -2913,6 +2926,9 @@ function renderLivePricingMarkdown(
       )
       lines.push(
         `| ${isEn ? '2K Output Tier (<= 4,624,220 px)' : '2K 输出档位（≤ 4,624,220 px）'} | ${formatAsyncPrice(ip.price_2k, gp.effectiveRate)} |`
+      )
+      lines.push(
+        `| ${isEn ? 'Layer Decomposition (per layer / image)' : '图层拆解（每层/张）'} | ${formatAsyncPrice(ip.layer_price, gp.effectiveRate)} |`
       )
       lines.push(
         `| ${isEn ? 'Default Output Price' : '默认输出单价'} | ${formatAsyncPrice(ip.default_price, gp.effectiveRate)} |`

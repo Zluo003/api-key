@@ -120,6 +120,14 @@ func TestAsyncMediaSettings_DefaultsAndEncryptionGuard(t *testing.T) {
 		OSSAccessKeySecret:         "SuperSecretKeyValue9999",
 	})
 	require.ErrorIs(t, err, ErrSecretEncryptionKeyNotConfigured)
+
+	// 写入加密存储的 oss_accelerate_endpoint 在未配置静态加密密钥时同样必须被拒绝。
+	accelEp := "https://oss-accelerate-overseas.aliyuncs.com"
+	_, err = svcNoKey.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModePassthrough,
+		OSSAccelerateEndpoint:      &accelEp,
+	})
+	require.ErrorIs(t, err, ErrSecretEncryptionKeyNotConfigured)
 }
 
 func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T) {
@@ -155,6 +163,7 @@ func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T)
 	require.Equal(t, "https://media.example.com", dto.OSSCustomDomain)
 	require.Equal(t, "custom-inputs", dto.OSSUploadPrefix)
 	require.Equal(t, "custom-artifacts", dto.OSSArtifactPrefix)
+	require.Equal(t, rawEndpoint, dto.OSSEndpoint)
 	require.True(t, dto.OSSEndpointConfigured)
 	require.True(t, dto.OSSBucketConfigured)
 	require.True(t, dto.OSSAccessKeyIDConfigured)
@@ -164,11 +173,12 @@ func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T)
 	require.NotEmpty(t, dto.OSSEndpointMasked)
 	require.NotEmpty(t, dto.OSSBucketMasked)
 
-	// 1. 验证管理端 DTO 序列化后严禁泄露任何明文敏感信息。
+	// 1. 验证管理端 DTO 序列化后严禁泄露任何明文密钥/RoleARN/Bucket（仅管理员可见明文 oss_endpoint / oss_accelerate_endpoint）。
 	dtoBytes, err := json.Marshal(dto)
 	require.NoError(t, err)
 	dtoJSON := string(dtoBytes)
-	for _, secret := range []string{rawAK, rawSK, rawRoleARN, rawBucket, "oss-cn-hangzhou.aliyuncs.com"} {
+	require.Contains(t, dtoJSON, `"oss_endpoint":"`+rawEndpoint+`"`)
+	for _, secret := range []string{rawAK, rawSK, rawRoleARN, rawBucket} {
 		require.NotContains(t, dtoJSON, secret, "DTO JSON must not leak %q", secret)
 	}
 
@@ -283,4 +293,204 @@ func TestAsyncMediaSettings_RejectsOver50MBAndInvalidConfig(t *testing.T) {
 		OSSRegion:  "cn-hangzhou",
 	})
 	require.Error(t, err)
+}
+
+func TestAsyncMediaSettings_AccelerateConfigEncryptClearMaskAndCompat(t *testing.T) {
+	ctx := t.Context()
+	svc, repo := newAsyncMediaSettingsFixture(true)
+
+	// 1. 向后兼容：模拟数据库中存在旧版 JSON（无任何 oss_accelerate_* 字段）。
+	legacyStored := `{
+		"global_artifact_delivery_mode": "oss_mirror",
+		"oss_enabled": true,
+		"oss_region": "cn-hangzhou",
+		"oss_endpoint": "cipher::https://oss-cn-hangzhou.aliyuncs.com",
+		"oss_bucket": "cipher::legacy-bucket-01",
+		"oss_access_key_id": "cipher::LTAI5tLegacyAK",
+		"oss_access_key_secret": "cipher::LegacySK123456"
+	}`
+	require.NoError(t, repo.Set(ctx, SettingKeyAsyncMediaConfig, legacyStored))
+	svc.Invalidate()
+
+	legacyDTO, err := svc.GetSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "https://oss-cn-hangzhou.aliyuncs.com", legacyDTO.OSSEndpoint)
+	require.False(t, legacyDTO.OSSAccelerateEndpointConfigured)
+	require.Empty(t, legacyDTO.OSSAccelerateEndpoint)
+	require.Empty(t, legacyDTO.OSSAccelerateEndpointMasked)
+	require.Empty(t, legacyDTO.OSSAccelerateCustomDomain)
+	require.Empty(t, legacyDTO.OSSAcceleratePublicBaseURL)
+	require.False(t, legacyDTO.OSSAccelerateUserUpload)
+	require.False(t, legacyDTO.OSSAccelerateUserDownload)
+	require.False(t, legacyDTO.OSSAccelerateUpstreamDownload)
+	require.False(t, legacyDTO.OSSAccelerateServerFetch)
+
+	// 2. 配置传输加速端点、加速自定义域名、加速公网域名及独立开关。
+	const rawAccelEp = "https://oss-accelerate-overseas.aliyuncs.com"
+	dto, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode:    AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                    true,
+		OSSRegion:                     "cn-hangzhou",
+		OSSAccelerateEndpoint:         strPtr(rawAccelEp + "/"),
+		OSSAccelerateCustomDomain:     strPtr("https://accel-media.example.com/"),
+		OSSAcceleratePublicBaseURL:    strPtr("https://accel-cdn.example.com/media/"),
+		OSSAccelerateUserUpload:       boolPtr(true),
+		OSSAccelerateUserDownload:     boolPtr(false),
+		OSSAccelerateUpstreamDownload: boolPtr(true),
+		OSSAccelerateServerFetch:      boolPtr(false),
+	})
+	require.NoError(t, err)
+	require.Equal(t, rawAccelEp, dto.OSSAccelerateEndpoint)
+	require.True(t, dto.OSSAccelerateEndpointConfigured)
+	require.NotEmpty(t, dto.OSSAccelerateEndpointMasked)
+	require.Equal(t, "https://accel-media.example.com", dto.OSSAccelerateCustomDomain)
+	require.Equal(t, "https://accel-cdn.example.com/media", dto.OSSAcceleratePublicBaseURL)
+	require.True(t, dto.OSSAccelerateUserUpload)
+	require.False(t, dto.OSSAccelerateUserDownload)
+	require.True(t, dto.OSSAccelerateUpstreamDownload)
+	require.False(t, dto.OSSAccelerateServerFetch)
+
+	// 校验落库时 oss_accelerate_endpoint 为加密密文且不影响其他凭证。
+	var stored AsyncMediaConfig
+	require.NoError(t, json.Unmarshal([]byte(repo.rawValue(SettingKeyAsyncMediaConfig)), &stored))
+	require.Equal(t, "cipher::"+rawAccelEp, stored.OSSAccelerateEndpoint)
+	require.Equal(t, "cipher::https://oss-cn-hangzhou.aliyuncs.com", stored.OSSEndpoint)
+	require.Equal(t, "cipher::LTAI5tLegacyAK", stored.OSSAccessKeyID)
+	require.Equal(t, "cipher::LegacySK123456", stored.OSSAccessKeySecret)
+	require.True(t, stored.OSSAccelerateUserUpload)
+	require.False(t, stored.OSSAccelerateUserDownload)
+	require.True(t, stored.OSSAccelerateUpstreamDownload)
+	require.False(t, stored.OSSAccelerateServerFetch)
+
+	// 校验管理端 DTO 仍绝不泄露 AK / SK / Bucket 明文。
+	dtoBytes, err := json.Marshal(dto)
+	require.NoError(t, err)
+	for _, secret := range []string{"LTAI5tLegacyAK", "LegacySK123456", "legacy-bucket-01"} {
+		require.NotContains(t, string(dtoBytes), secret)
+	}
+
+	// 3. 省略加速字段（nil）更新其他字段时，完整保留已存储的加速端点密文与开关。
+	dtoKeep, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSRegion:                  "cn-hangzhou",
+		OSSUploadPrefix:            "inputs-v2",
+	})
+	require.NoError(t, err)
+	require.Equal(t, rawAccelEp, dtoKeep.OSSAccelerateEndpoint)
+	require.True(t, dtoKeep.OSSAccelerateEndpointConfigured)
+	require.Equal(t, "https://accel-media.example.com", dtoKeep.OSSAccelerateCustomDomain)
+	require.Equal(t, "https://accel-cdn.example.com/media", dtoKeep.OSSAcceleratePublicBaseURL)
+	require.True(t, dtoKeep.OSSAccelerateUserUpload)
+	require.True(t, dtoKeep.OSSAccelerateUpstreamDownload)
+
+	// 4. 显式 clear_oss_accelerate_endpoint=true 清空回落默认全球加速端点。
+	dtoCleared, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSRegion:                  "cn-hangzhou",
+		ClearOSSAccelerateEndpoint: boolPtr(true),
+		OSSAccelerateServerFetch:   boolPtr(true),
+	})
+	require.NoError(t, err)
+	require.Empty(t, dtoCleared.OSSAccelerateEndpoint)
+	require.Empty(t, dtoCleared.OSSAccelerateEndpointMasked)
+	require.False(t, dtoCleared.OSSAccelerateEndpointConfigured)
+	require.True(t, dtoCleared.OSSAccelerateServerFetch)
+
+	effCleared, err := svc.GetEffectiveConfig(ctx)
+	require.NoError(t, err)
+	require.Empty(t, effCleared.OSSAccelerateEndpoint)
+	require.Equal(t, DefaultOSSAccelerateEndpoint, resolveOSSAccelerateEndpoint(effCleared))
+
+	// 5. 再次写入自定义加速端点后，通过显式传空串（管理端文本框清空）同样清空回落默认。
+	_, err = svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSRegion:                  "cn-hangzhou",
+		OSSAccelerateEndpoint:      strPtr("https://oss-accelerate.aliyuncs.com"),
+	})
+	require.NoError(t, err)
+	dtoClearedByEmpty, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSRegion:                  "cn-hangzhou",
+		OSSAccelerateEndpoint:      strPtr(""),
+	})
+	require.NoError(t, err)
+	require.Empty(t, dtoClearedByEmpty.OSSAccelerateEndpoint)
+	require.False(t, dtoClearedByEmpty.OSSAccelerateEndpointConfigured)
+
+	// 6. 管理端修改常规 oss_endpoint 传入新值即加密更新并回显。
+	const newEndpoint = "https://oss-cn-shanghai.aliyuncs.com"
+	dtoNewEp, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSRegion:                  "cn-shanghai",
+		OSSEndpoint:                newEndpoint,
+	})
+	require.NoError(t, err)
+	require.Equal(t, newEndpoint, dtoNewEp.OSSEndpoint)
+	var storedNewEp AsyncMediaConfig
+	require.NoError(t, json.Unmarshal([]byte(repo.rawValue(SettingKeyAsyncMediaConfig)), &storedNewEp))
+	require.Equal(t, "cipher::"+newEndpoint, storedNewEp.OSSEndpoint)
+}
+
+func TestAsyncMediaSettings_RejectsInvalidAccelerateURLs(t *testing.T) {
+	ctx := t.Context()
+	svc, _ := newAsyncMediaSettingsFixture(true)
+
+	invalidURLs := []string{
+		"ftp://oss-accelerate.aliyuncs.com",
+		"file:///etc/passwd",
+		"https://user:pass@oss-accelerate.aliyuncs.com",
+		"http://127.0.0.1",
+		"https://localhost",
+		"https://10.0.0.1",
+		"https://172.16.0.10",
+		"https://192.168.1.5",
+		"http://169.254.169.254",
+		"https://[::1]",
+		"https://metadata.google.internal",
+		"https://oss-accelerate.aliyuncs.com?foo=bar",
+		"https://oss-accelerate.aliyuncs.com#frag",
+	}
+
+	for _, bad := range invalidURLs {
+		t.Run("accelerate_endpoint/"+bad, func(t *testing.T) {
+			_, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+				OSSAccelerateEndpoint: strPtr(bad),
+			})
+			require.Error(t, err)
+		})
+		t.Run("accelerate_custom_domain/"+bad, func(t *testing.T) {
+			_, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+				OSSAccelerateCustomDomain: strPtr(bad),
+			})
+			require.Error(t, err)
+		})
+		t.Run("accelerate_public_base_url/"+bad, func(t *testing.T) {
+			_, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+				OSSAcceleratePublicBaseURL: strPtr(bad),
+			})
+			require.Error(t, err)
+		})
+	}
+
+	// oss_accelerate_endpoint 和 oss_accelerate_custom_domain 不允许携带路径；oss_accelerate_public_base_url 允许携带路径前缀。
+	_, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		OSSAccelerateEndpoint: strPtr("https://oss-accelerate.aliyuncs.com/subpath"),
+	})
+	require.Error(t, err)
+
+	_, err = svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		OSSAccelerateCustomDomain: strPtr("https://accel.example.com/subpath"),
+	})
+	require.Error(t, err)
+
+	dto, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		OSSAcceleratePublicBaseURL: strPtr("https://accel-cdn.example.com/media-prefix/"),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "https://accel-cdn.example.com/media-prefix", dto.OSSAcceleratePublicBaseURL)
 }

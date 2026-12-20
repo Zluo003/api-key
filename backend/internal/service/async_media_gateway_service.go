@@ -681,13 +681,28 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 	}
 	rateMultiplier := resolveRateMultiplierWithGroup(group, input.RateMultiplier)
 	imagePricing := ResolveEffectiveAsyncImagePricing(group, account, parsed.Model)
-	if _, priced := LookupImageOutputUnitPrice(imagePricing, parsed.Resolution); !priced {
-		return nil, newAsyncMediaValidationError(
-			"pricing_not_configured",
-			"pricing is not configured for model %q (%s) in this group",
-			parsed.Model,
-			parsed.Resolution,
-		)
+	var unitPrice float64
+	var priced bool
+	if parsed.Layer {
+		unitPrice, priced = LookupImageLayerUnitPrice(imagePricing, parsed.Resolution)
+		if !priced {
+			return nil, newAsyncMediaValidationError(
+				"pricing_not_configured",
+				"pricing is not configured for model %q (layer, %s) in this group",
+				parsed.Model,
+				parsed.Resolution,
+			)
+		}
+	} else {
+		unitPrice, priced = LookupImageOutputUnitPrice(imagePricing, parsed.Resolution)
+		if !priced {
+			return nil, newAsyncMediaValidationError(
+				"pricing_not_configured",
+				"pricing is not configured for model %q (%s) in this group",
+				parsed.Model,
+				parsed.Resolution,
+			)
+		}
 	}
 	holdAmount := EstimateImageHoldCost(
 		imagePricing,
@@ -698,7 +713,6 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 		parsed.LayerMaxCount,
 		rateMultiplier,
 	)
-	unitPrice := ResolveImageOutputUnitPrice(imagePricing, parsed.Resolution)
 
 	taskID := generateAsyncMediaTaskID()
 	held, err := s.reserveBalance(ctx, input.UserID, holdAmount, taskID)
@@ -1192,6 +1206,7 @@ func (s *AsyncMediaGatewayService) calculateCompletedBilling(
 
 	case AsyncMediaTypeImage:
 		fallbackRes := stringFromSummary(task.RequestSummary, "resolution")
+		isLayer := boolFromSummary(task.RequestSummary, "layer")
 		sizes := make([]string, 0, len(upstreamArts))
 		for _, art := range upstreamArts {
 			sz := strings.TrimSpace(art.Size)
@@ -1204,10 +1219,14 @@ func (s *AsyncMediaGatewayService) calculateCompletedBilling(
 			sizes = append(sizes, fallbackRes)
 		}
 		imagePricing := ResolveEffectiveAsyncImagePricing(group, account, task.Model)
-		resCalc := CalculateImageCost(imagePricing, task.InputImageCount, sizes, rate)
+		resCalc := CalculateImageCostWithLayer(imagePricing, task.InputImageCount, sizes, isLayer, rate)
+		unitPrice := ResolveImageOutputUnitPrice(imagePricing, fallbackRes)
+		if isLayer {
+			unitPrice = ResolveImageLayerUnitPrice(imagePricing, fallbackRes)
+		}
 		return completedBillingCalc{
 			billingRule: "image_tier",
-			unitPrice:   ResolveImageOutputUnitPrice(imagePricing, fallbackRes),
+			unitPrice:   unitPrice,
 			baseCost:    resCalc.BaseCost,
 			actualCost:  resCalc.ActualCost,
 			outputSizes: sizes,
@@ -2834,6 +2853,24 @@ func stringFromSummary(summary map[string]any, key string) string {
 		return strings.TrimSpace(s)
 	}
 	return strings.TrimSpace(fmt.Sprint(v))
+}
+
+func boolFromSummary(summary map[string]any, key string) bool {
+	if summary == nil {
+		return false
+	}
+	v, ok := summary[key]
+	if !ok || v == nil {
+		return false
+	}
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		return strings.EqualFold(strings.TrimSpace(b), "true")
+	default:
+		return false
+	}
 }
 
 func cloneArtifacts(in []AsyncMediaArtifact) []AsyncMediaArtifact {

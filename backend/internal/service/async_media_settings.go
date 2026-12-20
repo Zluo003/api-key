@@ -38,6 +38,9 @@ const (
 	MinAsyncMediaPresignExpirySeconds = 60
 	// MaxAsyncMediaPresignExpirySeconds 允许的最长直传预签名有效期（秒）。
 	MaxAsyncMediaPresignExpirySeconds = 1800
+
+	// DefaultOSSAccelerateEndpoint 默认阿里云 OSS 全球传输加速端点。
+	DefaultOSSAccelerateEndpoint = "https://oss-accelerate.aliyuncs.com"
 )
 
 var (
@@ -81,22 +84,29 @@ var (
 // AsyncMediaConfig 是服务端完整配置（落库时敏感字段为 AES-256-GCM 密文；
 // 经 GetEffectiveConfig 返回给服务端内部使用时为明文，严禁直接序列化返回给客户端）。
 type AsyncMediaConfig struct {
-	GlobalArtifactDeliveryMode string `json:"global_artifact_delivery_mode"`
-	OSSEnabled                 bool   `json:"oss_enabled"`
-	OSSRegion                  string `json:"oss_region"`
-	OSSEndpoint                string `json:"oss_endpoint,omitempty"`
-	OSSBucket                  string `json:"oss_bucket,omitempty"`
-	OSSAccessKeyID             string `json:"oss_access_key_id,omitempty"`
-	OSSAccessKeySecret         string `json:"oss_access_key_secret,omitempty"`
-	OSSSTSRoleARN              string `json:"oss_sts_role_arn,omitempty"`
-	OSSSTSEndpoint             string `json:"oss_sts_endpoint,omitempty"`
-	OSSCustomDomain            string `json:"oss_custom_domain,omitempty"`
-	OSSPublicBaseURL           string `json:"oss_public_base_url,omitempty"`
-	OSSUploadPrefix            string `json:"oss_upload_prefix"`
-	OSSArtifactPrefix          string `json:"oss_artifact_prefix"`
-	OSSPresignExpirySeconds    int    `json:"oss_presign_expiry_seconds"`
-	OSSMaxUploadBytes          int64  `json:"oss_max_upload_bytes"`
-	OSSRequireSTS              bool   `json:"oss_require_sts"`
+	GlobalArtifactDeliveryMode    string `json:"global_artifact_delivery_mode"`
+	OSSEnabled                    bool   `json:"oss_enabled"`
+	OSSRegion                     string `json:"oss_region"`
+	OSSEndpoint                   string `json:"oss_endpoint,omitempty"`
+	OSSBucket                     string `json:"oss_bucket,omitempty"`
+	OSSAccessKeyID                string `json:"oss_access_key_id,omitempty"`
+	OSSAccessKeySecret            string `json:"oss_access_key_secret,omitempty"`
+	OSSSTSRoleARN                 string `json:"oss_sts_role_arn,omitempty"`
+	OSSSTSEndpoint                string `json:"oss_sts_endpoint,omitempty"`
+	OSSCustomDomain               string `json:"oss_custom_domain,omitempty"`
+	OSSPublicBaseURL              string `json:"oss_public_base_url,omitempty"`
+	OSSAccelerateEndpoint         string `json:"oss_accelerate_endpoint,omitempty"`
+	OSSAccelerateCustomDomain     string `json:"oss_accelerate_custom_domain,omitempty"`
+	OSSAcceleratePublicBaseURL    string `json:"oss_accelerate_public_base_url,omitempty"`
+	OSSAccelerateUserUpload       bool   `json:"oss_accelerate_user_upload"`
+	OSSAccelerateUserDownload     bool   `json:"oss_accelerate_user_download"`
+	OSSAccelerateUpstreamDownload bool   `json:"oss_accelerate_upstream_download"`
+	OSSAccelerateServerFetch      bool   `json:"oss_accelerate_server_fetch"`
+	OSSUploadPrefix               string `json:"oss_upload_prefix"`
+	OSSArtifactPrefix             string `json:"oss_artifact_prefix"`
+	OSSPresignExpirySeconds       int    `json:"oss_presign_expiry_seconds"`
+	OSSMaxUploadBytes             int64  `json:"oss_max_upload_bytes"`
+	OSSRequireSTS                 bool   `json:"oss_require_sts"`
 }
 
 // Clone 返回配置的深拷贝，防止调用方修改进程内缓存实例。
@@ -158,50 +168,81 @@ func (c *AsyncMediaConfig) OSSActive() bool {
 	return c != nil && c.OSSEnabled && c.IsOSSConfigured()
 }
 
-// AsyncMediaSettingsDTO 是管理端 GET 返回的脱敏视图。
-// 严禁包含任何明文 AccessKeyId / AccessKeySecret / STS RoleARN / 原始 Endpoint / 原始 Bucket。
+// HasAnyOSSAccelerateEnabled 报告是否开启了任意一项阿里云 OSS 传输加速开关。
+func (c *AsyncMediaConfig) HasAnyOSSAccelerateEnabled() bool {
+	if c == nil {
+		return false
+	}
+	return c.OSSAccelerateUserUpload ||
+		c.OSSAccelerateUserDownload ||
+		c.OSSAccelerateUpstreamDownload ||
+		c.OSSAccelerateServerFetch
+}
+
+// AsyncMediaSettingsDTO 是管理端 GET 返回的配置视图。
+// 严禁包含任何明文 AccessKeyId / AccessKeySecret / STS RoleARN / 原始 Bucket；
+// 仅面向管理员返回明文 oss_endpoint 与 oss_accelerate_endpoint 以便核对和编辑，同时保留脱敏与配置态字段兼容。
 type AsyncMediaSettingsDTO struct {
-	GlobalArtifactDeliveryMode   string `json:"global_artifact_delivery_mode"`
-	OSSEnabled                   bool   `json:"oss_enabled"`
-	OSSRegion                    string `json:"oss_region"`
-	OSSEndpointMasked            string `json:"oss_endpoint_masked"`
-	OSSEndpointConfigured        bool   `json:"oss_endpoint_configured"`
-	OSSBucketMasked              string `json:"oss_bucket_masked"`
-	OSSBucketConfigured          bool   `json:"oss_bucket_configured"`
-	OSSAccessKeyIDConfigured     bool   `json:"oss_access_key_id_configured"`
-	OSSAccessKeySecretConfigured bool   `json:"oss_access_key_secret_configured"`
-	OSSSTSRoleARNConfigured      bool   `json:"oss_sts_role_arn_configured"`
-	OSSSTSEndpoint               string `json:"oss_sts_endpoint"`
-	OSSCustomDomain              string `json:"oss_custom_domain"`
-	OSSPublicBaseURL             string `json:"oss_public_base_url"`
-	OSSUploadPrefix              string `json:"oss_upload_prefix"`
-	OSSArtifactPrefix            string `json:"oss_artifact_prefix"`
-	OSSPresignExpirySeconds      int    `json:"oss_presign_expiry_seconds"`
-	OSSMaxUploadBytes            int64  `json:"oss_max_upload_bytes"`
-	OSSRequireSTS                bool   `json:"oss_require_sts"`
-	EncryptionKeyConfigured      bool   `json:"encryption_key_configured"`
+	GlobalArtifactDeliveryMode      string `json:"global_artifact_delivery_mode"`
+	OSSEnabled                      bool   `json:"oss_enabled"`
+	OSSRegion                       string `json:"oss_region"`
+	OSSEndpoint                     string `json:"oss_endpoint"`
+	OSSEndpointMasked               string `json:"oss_endpoint_masked"`
+	OSSEndpointConfigured           bool   `json:"oss_endpoint_configured"`
+	OSSBucketMasked                 string `json:"oss_bucket_masked"`
+	OSSBucketConfigured             bool   `json:"oss_bucket_configured"`
+	OSSAccessKeyIDConfigured        bool   `json:"oss_access_key_id_configured"`
+	OSSAccessKeySecretConfigured    bool   `json:"oss_access_key_secret_configured"`
+	OSSSTSRoleARNConfigured         bool   `json:"oss_sts_role_arn_configured"`
+	OSSSTSEndpoint                  string `json:"oss_sts_endpoint"`
+	OSSCustomDomain                 string `json:"oss_custom_domain"`
+	OSSPublicBaseURL                string `json:"oss_public_base_url"`
+	OSSAccelerateEndpoint           string `json:"oss_accelerate_endpoint"`
+	OSSAccelerateEndpointMasked     string `json:"oss_accelerate_endpoint_masked"`
+	OSSAccelerateEndpointConfigured bool   `json:"oss_accelerate_endpoint_configured"`
+	OSSAccelerateCustomDomain       string `json:"oss_accelerate_custom_domain"`
+	OSSAcceleratePublicBaseURL      string `json:"oss_accelerate_public_base_url"`
+	OSSAccelerateUserUpload         bool   `json:"oss_accelerate_user_upload"`
+	OSSAccelerateUserDownload       bool   `json:"oss_accelerate_user_download"`
+	OSSAccelerateUpstreamDownload   bool   `json:"oss_accelerate_upstream_download"`
+	OSSAccelerateServerFetch        bool   `json:"oss_accelerate_server_fetch"`
+	OSSUploadPrefix                 string `json:"oss_upload_prefix"`
+	OSSArtifactPrefix               string `json:"oss_artifact_prefix"`
+	OSSPresignExpirySeconds         int    `json:"oss_presign_expiry_seconds"`
+	OSSMaxUploadBytes               int64  `json:"oss_max_upload_bytes"`
+	OSSRequireSTS                   bool   `json:"oss_require_sts"`
+	EncryptionKeyConfigured         bool   `json:"encryption_key_configured"`
 }
 
 // UpdateAsyncMediaSettingsInput 是管理端 PUT 更新配置时的入参。
-// 敏感字段传入空字符串表示保留已存储密文；clear_oss_sts_role_arn=true 时清除已配置的 STS RoleARN。
+// 敏感字段传入空字符串表示保留已存储密文；clear_oss_sts_role_arn=true 时清除已配置的 STS RoleARN；
+// oss_accelerate_endpoint 为 nil 时保留原值，显式传空串或 clear_oss_accelerate_endpoint=true 时清空回落默认全球加速端点。
 type UpdateAsyncMediaSettingsInput struct {
-	GlobalArtifactDeliveryMode string `json:"global_artifact_delivery_mode"`
-	OSSEnabled                 bool   `json:"oss_enabled"`
-	OSSRegion                  string `json:"oss_region"`
-	OSSEndpoint                string `json:"oss_endpoint"`
-	OSSBucket                  string `json:"oss_bucket"`
-	OSSAccessKeyID             string `json:"oss_access_key_id"`
-	OSSAccessKeySecret         string `json:"oss_access_key_secret"`
-	OSSSTSRoleARN              string `json:"oss_sts_role_arn"`
-	ClearOSSSTSRoleARN         bool   `json:"clear_oss_sts_role_arn"`
-	OSSSTSEndpoint             string `json:"oss_sts_endpoint"`
-	OSSCustomDomain            string `json:"oss_custom_domain"`
-	OSSPublicBaseURL           string `json:"oss_public_base_url"`
-	OSSUploadPrefix            string `json:"oss_upload_prefix"`
-	OSSArtifactPrefix          string `json:"oss_artifact_prefix"`
-	OSSPresignExpirySeconds    int    `json:"oss_presign_expiry_seconds"`
-	OSSMaxUploadBytes          int64  `json:"oss_max_upload_bytes"`
-	OSSRequireSTS              bool   `json:"oss_require_sts"`
+	GlobalArtifactDeliveryMode    string  `json:"global_artifact_delivery_mode"`
+	OSSEnabled                    bool    `json:"oss_enabled"`
+	OSSRegion                     string  `json:"oss_region"`
+	OSSEndpoint                   string  `json:"oss_endpoint"`
+	OSSBucket                     string  `json:"oss_bucket"`
+	OSSAccessKeyID                string  `json:"oss_access_key_id"`
+	OSSAccessKeySecret            string  `json:"oss_access_key_secret"`
+	OSSSTSRoleARN                 string  `json:"oss_sts_role_arn"`
+	ClearOSSSTSRoleARN            bool    `json:"clear_oss_sts_role_arn"`
+	OSSSTSEndpoint                string  `json:"oss_sts_endpoint"`
+	OSSCustomDomain               string  `json:"oss_custom_domain"`
+	OSSPublicBaseURL              string  `json:"oss_public_base_url"`
+	OSSAccelerateEndpoint         *string `json:"oss_accelerate_endpoint,omitempty"`
+	ClearOSSAccelerateEndpoint    *bool   `json:"clear_oss_accelerate_endpoint,omitempty"`
+	OSSAccelerateCustomDomain     *string `json:"oss_accelerate_custom_domain,omitempty"`
+	OSSAcceleratePublicBaseURL    *string `json:"oss_accelerate_public_base_url,omitempty"`
+	OSSAccelerateUserUpload       *bool   `json:"oss_accelerate_user_upload,omitempty"`
+	OSSAccelerateUserDownload     *bool   `json:"oss_accelerate_user_download,omitempty"`
+	OSSAccelerateUpstreamDownload *bool   `json:"oss_accelerate_upstream_download,omitempty"`
+	OSSAccelerateServerFetch      *bool   `json:"oss_accelerate_server_fetch,omitempty"`
+	OSSUploadPrefix               string  `json:"oss_upload_prefix"`
+	OSSArtifactPrefix             string  `json:"oss_artifact_prefix"`
+	OSSPresignExpirySeconds       int     `json:"oss_presign_expiry_seconds"`
+	OSSMaxUploadBytes             int64   `json:"oss_max_upload_bytes"`
+	OSSRequireSTS                 bool    `json:"oss_require_sts"`
 }
 
 // AsyncMediaSettingsService 读写全局异步产物交付策略与阿里云 OSS 加密配置。
@@ -356,13 +397,17 @@ func (s *AsyncMediaSettingsService) Update(
 	}
 
 	toStore := *plain
-	// 5 个敏感字段分别加密：若本次未提交新明文且已有密文则保留原密文；若提交新明文则强校验静态加密密钥。
-	encryptField := func(incomingPlain, existingCipher string, clear bool) (string, error) {
+	// 6 个加密落库字段分别处理：若本次未提交新明文且已有密文则保留原密文；若与已存明文一致且已有密文则复用原密文；
+	// 若提交新明文则强校验静态加密密钥。
+	encryptField := func(incomingPlain, existingPlain, existingCipher string, clear bool) (string, error) {
 		if clear {
 			return "", nil
 		}
 		trimmed := strings.TrimSpace(incomingPlain)
 		if trimmed == "" {
+			return existingCipher, nil
+		}
+		if existingCipher != "" && trimmed == strings.TrimSpace(existingPlain) {
 			return existingCipher, nil
 		}
 		if !s.EncryptionKeyConfigured() {
@@ -375,28 +420,41 @@ func (s *AsyncMediaSettingsService) Update(
 		return cipherText, nil
 	}
 
-	var prevEndpoint, prevBucket, prevAK, prevSK, prevRoleARN string
+	var prevEndpoint, prevAccelerateEndpoint, prevBucket, prevAK, prevSK, prevRoleARN string
 	if existingRaw != nil {
 		prevEndpoint = existingRaw.OSSEndpoint
+		prevAccelerateEndpoint = existingRaw.OSSAccelerateEndpoint
 		prevBucket = existingRaw.OSSBucket
 		prevAK = existingRaw.OSSAccessKeyID
 		prevSK = existingRaw.OSSAccessKeySecret
 		prevRoleARN = existingRaw.OSSSTSRoleARN
 	}
 
-	if toStore.OSSEndpoint, err = encryptField(normalizeOptionalURL(input.OSSEndpoint), prevEndpoint, false); err != nil {
+	var incomingAccelEndpoint string
+	clearAccelEndpoint := input.ClearOSSAccelerateEndpoint != nil && *input.ClearOSSAccelerateEndpoint
+	if !clearAccelEndpoint && input.OSSAccelerateEndpoint != nil {
+		incomingAccelEndpoint = normalizeOptionalURL(*input.OSSAccelerateEndpoint)
+		if incomingAccelEndpoint == "" {
+			clearAccelEndpoint = true
+		}
+	}
+
+	if toStore.OSSEndpoint, err = encryptField(normalizeOptionalURL(input.OSSEndpoint), existingDecrypted.OSSEndpoint, prevEndpoint, false); err != nil {
 		return nil, err
 	}
-	if toStore.OSSBucket, err = encryptField(strings.ToLower(strings.TrimSpace(input.OSSBucket)), prevBucket, false); err != nil {
+	if toStore.OSSAccelerateEndpoint, err = encryptField(incomingAccelEndpoint, existingDecrypted.OSSAccelerateEndpoint, prevAccelerateEndpoint, clearAccelEndpoint); err != nil {
 		return nil, err
 	}
-	if toStore.OSSAccessKeyID, err = encryptField(input.OSSAccessKeyID, prevAK, false); err != nil {
+	if toStore.OSSBucket, err = encryptField(strings.ToLower(strings.TrimSpace(input.OSSBucket)), existingDecrypted.OSSBucket, prevBucket, false); err != nil {
 		return nil, err
 	}
-	if toStore.OSSAccessKeySecret, err = encryptField(input.OSSAccessKeySecret, prevSK, false); err != nil {
+	if toStore.OSSAccessKeyID, err = encryptField(input.OSSAccessKeyID, existingDecrypted.OSSAccessKeyID, prevAK, false); err != nil {
 		return nil, err
 	}
-	if toStore.OSSSTSRoleARN, err = encryptField(input.OSSSTSRoleARN, prevRoleARN, input.ClearOSSSTSRoleARN); err != nil {
+	if toStore.OSSAccessKeySecret, err = encryptField(input.OSSAccessKeySecret, existingDecrypted.OSSAccessKeySecret, prevSK, false); err != nil {
+		return nil, err
+	}
+	if toStore.OSSSTSRoleARN, err = encryptField(input.OSSSTSRoleARN, existingDecrypted.OSSSTSRoleARN, prevRoleARN, input.ClearOSSSTSRoleARN); err != nil {
 		return nil, err
 	}
 
@@ -456,6 +514,9 @@ func (s *AsyncMediaSettingsService) decryptStoredConfig(stored *AsyncMediaConfig
 	if out.OSSEndpoint, err = decryptField("oss_endpoint", stored.OSSEndpoint); err != nil {
 		return nil, err
 	}
+	if out.OSSAccelerateEndpoint, err = decryptField("oss_accelerate_endpoint", stored.OSSAccelerateEndpoint); err != nil {
+		return nil, err
+	}
 	if out.OSSBucket, err = decryptField("oss_bucket", stored.OSSBucket); err != nil {
 		return nil, err
 	}
@@ -476,25 +537,35 @@ func (s *AsyncMediaSettingsService) toDTO(cfg *AsyncMediaConfig) *AsyncMediaSett
 		cfg = defaultAsyncMediaConfig()
 	}
 	return &AsyncMediaSettingsDTO{
-		GlobalArtifactDeliveryMode:   cfg.GlobalArtifactDeliveryMode,
-		OSSEnabled:                   cfg.OSSEnabled,
-		OSSRegion:                    cfg.OSSRegion,
-		OSSEndpointMasked:            maskOSSEndpoint(cfg.OSSEndpoint),
-		OSSEndpointConfigured:        strings.TrimSpace(cfg.OSSEndpoint) != "",
-		OSSBucketMasked:              maskOSSBucket(cfg.OSSBucket),
-		OSSBucketConfigured:          strings.TrimSpace(cfg.OSSBucket) != "",
-		OSSAccessKeyIDConfigured:     strings.TrimSpace(cfg.OSSAccessKeyID) != "",
-		OSSAccessKeySecretConfigured: strings.TrimSpace(cfg.OSSAccessKeySecret) != "",
-		OSSSTSRoleARNConfigured:      strings.TrimSpace(cfg.OSSSTSRoleARN) != "",
-		OSSSTSEndpoint:               cfg.OSSSTSEndpoint,
-		OSSCustomDomain:              cfg.OSSCustomDomain,
-		OSSPublicBaseURL:             cfg.OSSPublicBaseURL,
-		OSSUploadPrefix:              cfg.OSSUploadPrefix,
-		OSSArtifactPrefix:            cfg.OSSArtifactPrefix,
-		OSSPresignExpirySeconds:      cfg.EffectivePresignExpirySeconds(),
-		OSSMaxUploadBytes:            cfg.EffectiveMaxUploadBytes(),
-		OSSRequireSTS:                cfg.OSSRequireSTS,
-		EncryptionKeyConfigured:      s.EncryptionKeyConfigured(),
+		GlobalArtifactDeliveryMode:      cfg.GlobalArtifactDeliveryMode,
+		OSSEnabled:                      cfg.OSSEnabled,
+		OSSRegion:                       cfg.OSSRegion,
+		OSSEndpoint:                     cfg.OSSEndpoint,
+		OSSEndpointMasked:               maskOSSEndpoint(cfg.OSSEndpoint),
+		OSSEndpointConfigured:           strings.TrimSpace(cfg.OSSEndpoint) != "",
+		OSSBucketMasked:                 maskOSSBucket(cfg.OSSBucket),
+		OSSBucketConfigured:             strings.TrimSpace(cfg.OSSBucket) != "",
+		OSSAccessKeyIDConfigured:        strings.TrimSpace(cfg.OSSAccessKeyID) != "",
+		OSSAccessKeySecretConfigured:    strings.TrimSpace(cfg.OSSAccessKeySecret) != "",
+		OSSSTSRoleARNConfigured:         strings.TrimSpace(cfg.OSSSTSRoleARN) != "",
+		OSSSTSEndpoint:                  cfg.OSSSTSEndpoint,
+		OSSCustomDomain:                 cfg.OSSCustomDomain,
+		OSSPublicBaseURL:                cfg.OSSPublicBaseURL,
+		OSSAccelerateEndpoint:           cfg.OSSAccelerateEndpoint,
+		OSSAccelerateEndpointMasked:     maskOSSEndpoint(cfg.OSSAccelerateEndpoint),
+		OSSAccelerateEndpointConfigured: strings.TrimSpace(cfg.OSSAccelerateEndpoint) != "",
+		OSSAccelerateCustomDomain:       cfg.OSSAccelerateCustomDomain,
+		OSSAcceleratePublicBaseURL:      cfg.OSSAcceleratePublicBaseURL,
+		OSSAccelerateUserUpload:         cfg.OSSAccelerateUserUpload,
+		OSSAccelerateUserDownload:       cfg.OSSAccelerateUserDownload,
+		OSSAccelerateUpstreamDownload:   cfg.OSSAccelerateUpstreamDownload,
+		OSSAccelerateServerFetch:        cfg.OSSAccelerateServerFetch,
+		OSSUploadPrefix:                 cfg.OSSUploadPrefix,
+		OSSArtifactPrefix:               cfg.OSSArtifactPrefix,
+		OSSPresignExpirySeconds:         cfg.EffectivePresignExpirySeconds(),
+		OSSMaxUploadBytes:               cfg.EffectiveMaxUploadBytes(),
+		OSSRequireSTS:                   cfg.OSSRequireSTS,
+		EncryptionKeyConfigured:         s.EncryptionKeyConfigured(),
 	}
 }
 
@@ -580,22 +651,29 @@ func mergeAsyncMediaDraft(existing *AsyncMediaConfig, input *UpdateAsyncMediaSet
 	}
 
 	out := &AsyncMediaConfig{
-		GlobalArtifactDeliveryMode: mode,
-		OSSEnabled:                 input.OSSEnabled,
-		OSSRegion:                  normalizeOSSRegion(input.OSSRegion),
-		OSSEndpoint:                existing.OSSEndpoint,
-		OSSBucket:                  existing.OSSBucket,
-		OSSAccessKeyID:             existing.OSSAccessKeyID,
-		OSSAccessKeySecret:         existing.OSSAccessKeySecret,
-		OSSSTSRoleARN:              existing.OSSSTSRoleARN,
-		OSSSTSEndpoint:             normalizeOptionalURL(input.OSSSTSEndpoint),
-		OSSCustomDomain:            normalizeOptionalURL(input.OSSCustomDomain),
-		OSSPublicBaseURL:           normalizeOptionalURL(input.OSSPublicBaseURL),
-		OSSUploadPrefix:            uploadPrefix,
-		OSSArtifactPrefix:          artifactPrefix,
-		OSSPresignExpirySeconds:    expiry,
-		OSSMaxUploadBytes:          maxUploadBytes,
-		OSSRequireSTS:              input.OSSRequireSTS,
+		GlobalArtifactDeliveryMode:    mode,
+		OSSEnabled:                    input.OSSEnabled,
+		OSSRegion:                     normalizeOSSRegion(input.OSSRegion),
+		OSSEndpoint:                   existing.OSSEndpoint,
+		OSSBucket:                     existing.OSSBucket,
+		OSSAccessKeyID:                existing.OSSAccessKeyID,
+		OSSAccessKeySecret:            existing.OSSAccessKeySecret,
+		OSSSTSRoleARN:                 existing.OSSSTSRoleARN,
+		OSSSTSEndpoint:                normalizeOptionalURL(input.OSSSTSEndpoint),
+		OSSCustomDomain:               normalizeOptionalURL(input.OSSCustomDomain),
+		OSSPublicBaseURL:              normalizeOptionalURL(input.OSSPublicBaseURL),
+		OSSAccelerateEndpoint:         existing.OSSAccelerateEndpoint,
+		OSSAccelerateCustomDomain:     existing.OSSAccelerateCustomDomain,
+		OSSAcceleratePublicBaseURL:    existing.OSSAcceleratePublicBaseURL,
+		OSSAccelerateUserUpload:       existing.OSSAccelerateUserUpload,
+		OSSAccelerateUserDownload:     existing.OSSAccelerateUserDownload,
+		OSSAccelerateUpstreamDownload: existing.OSSAccelerateUpstreamDownload,
+		OSSAccelerateServerFetch:      existing.OSSAccelerateServerFetch,
+		OSSUploadPrefix:               uploadPrefix,
+		OSSArtifactPrefix:             artifactPrefix,
+		OSSPresignExpirySeconds:       expiry,
+		OSSMaxUploadBytes:             maxUploadBytes,
+		OSSRequireSTS:                 input.OSSRequireSTS,
 	}
 
 	if v := normalizeOptionalURL(input.OSSEndpoint); v != "" {
@@ -614,6 +692,30 @@ func mergeAsyncMediaDraft(existing *AsyncMediaConfig, input *UpdateAsyncMediaSet
 		out.OSSSTSRoleARN = ""
 	} else if v := strings.TrimSpace(input.OSSSTSRoleARN); v != "" {
 		out.OSSSTSRoleARN = v
+	}
+
+	if input.ClearOSSAccelerateEndpoint != nil && *input.ClearOSSAccelerateEndpoint {
+		out.OSSAccelerateEndpoint = ""
+	} else if input.OSSAccelerateEndpoint != nil {
+		out.OSSAccelerateEndpoint = normalizeOptionalURL(*input.OSSAccelerateEndpoint)
+	}
+	if input.OSSAccelerateCustomDomain != nil {
+		out.OSSAccelerateCustomDomain = normalizeOptionalURL(*input.OSSAccelerateCustomDomain)
+	}
+	if input.OSSAcceleratePublicBaseURL != nil {
+		out.OSSAcceleratePublicBaseURL = normalizeOptionalURL(*input.OSSAcceleratePublicBaseURL)
+	}
+	if input.OSSAccelerateUserUpload != nil {
+		out.OSSAccelerateUserUpload = *input.OSSAccelerateUserUpload
+	}
+	if input.OSSAccelerateUserDownload != nil {
+		out.OSSAccelerateUserDownload = *input.OSSAccelerateUserDownload
+	}
+	if input.OSSAccelerateUpstreamDownload != nil {
+		out.OSSAccelerateUpstreamDownload = *input.OSSAccelerateUpstreamDownload
+	}
+	if input.OSSAccelerateServerFetch != nil {
+		out.OSSAccelerateServerFetch = *input.OSSAccelerateServerFetch
 	}
 
 	return out, nil
@@ -671,6 +773,21 @@ func validateAsyncMediaConfig(cfg *AsyncMediaConfig) error {
 			return infraerrors.BadRequest("ASYNC_MEDIA_INVALID_CONFIG", "invalid oss_public_base_url: "+err.Error())
 		}
 	}
+	if cfg.OSSAccelerateEndpoint != "" {
+		if err := validateHTTPBaseURL(cfg.OSSAccelerateEndpoint, false); err != nil {
+			return infraerrors.BadRequest("ASYNC_MEDIA_INVALID_CONFIG", "invalid oss_accelerate_endpoint: "+err.Error())
+		}
+	}
+	if cfg.OSSAccelerateCustomDomain != "" {
+		if err := validateHTTPBaseURL(cfg.OSSAccelerateCustomDomain, false); err != nil {
+			return infraerrors.BadRequest("ASYNC_MEDIA_INVALID_CONFIG", "invalid oss_accelerate_custom_domain: "+err.Error())
+		}
+	}
+	if cfg.OSSAcceleratePublicBaseURL != "" {
+		if err := validateHTTPBaseURL(cfg.OSSAcceleratePublicBaseURL, true); err != nil {
+			return infraerrors.BadRequest("ASYNC_MEDIA_INVALID_CONFIG", "invalid oss_accelerate_public_base_url: "+err.Error())
+		}
+	}
 	if cfg.OSSSTSRoleARN != "" && !strings.HasPrefix(cfg.OSSSTSRoleARN, "acs:ram::") {
 		return infraerrors.BadRequest("ASYNC_MEDIA_INVALID_CONFIG", "invalid oss_sts_role_arn: must start with acs:ram::")
 	}
@@ -711,8 +828,12 @@ func validateHTTPBaseURL(raw string, allowPath bool) error {
 	if scheme != "https" && scheme != "http" {
 		return fmt.Errorf("scheme must be http or https")
 	}
-	if strings.TrimSpace(parsed.Host) == "" {
+	host := strings.TrimSpace(parsed.Hostname())
+	if strings.TrimSpace(parsed.Host) == "" || host == "" {
 		return fmt.Errorf("host is required")
+	}
+	if isBlockedImageDownloadHost(host) {
+		return fmt.Errorf("private, loopback, or metadata host is not allowed")
 	}
 	if parsed.User != nil {
 		return fmt.Errorf("userinfo is not allowed in URL")

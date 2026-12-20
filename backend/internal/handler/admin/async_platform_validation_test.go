@@ -171,6 +171,46 @@ func TestGroupHandler_CreateAsyncPlatformsAccepted(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	})
+
+	t.Run("accepts_and_validates_image_layer_price_on_create", func(t *testing.T) {
+		stub := newStubAdminService()
+		handler := NewGroupHandler(stub, nil, nil)
+		router := gin.New()
+		router.POST("/groups", handler.Create)
+
+		goodBody := `{
+			"name":"image-layer",
+			"platform":"async_image",
+			"rate_multiplier":1.0,
+			"async_pricing_config":{
+				"image_model_prices":{
+					"seedream-5.5":{"price_1k":0.10,"price_2k":0.20,"layer_price":0.04}
+				}
+			}
+		}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/groups", bytes.NewBufferString(goodBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"layer_price":0.04`)
+
+		badBody := `{
+			"name":"image-layer-bad",
+			"platform":"async_image",
+			"rate_multiplier":1.0,
+			"async_pricing_config":{
+				"image_model_prices":{
+					"seedream-5.5":{"layer_price":-0.01}
+				}
+			}
+		}`
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/groups", bytes.NewBufferString(badBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
 }
 
 func TestAccountHandler_CreateAsyncDeliveryModeOnly(t *testing.T) {

@@ -21,6 +21,7 @@ export interface AsyncMediaSettingsDTO {
   global_artifact_delivery_mode: GlobalArtifactDeliveryMode
   oss_enabled: boolean
   oss_region: string
+  oss_endpoint: string
   oss_endpoint_masked: string
   oss_endpoint_configured: boolean
   oss_bucket_masked: string
@@ -36,6 +37,15 @@ export interface AsyncMediaSettingsDTO {
   oss_presign_expiry_seconds: number
   oss_max_upload_bytes: number
   oss_require_sts: boolean
+  oss_accelerate_endpoint: string
+  oss_accelerate_endpoint_configured: boolean
+  oss_accelerate_endpoint_masked: string
+  oss_accelerate_custom_domain: string
+  oss_accelerate_public_base_url: string
+  oss_accelerate_user_upload: boolean
+  oss_accelerate_user_download: boolean
+  oss_accelerate_upstream_download: boolean
+  oss_accelerate_server_fetch: boolean
   encryption_key_configured: boolean
 }
 
@@ -57,11 +67,20 @@ export interface UpdateAsyncMediaSettingsPayload {
   oss_presign_expiry_seconds: number
   oss_max_upload_bytes: number
   oss_require_sts: boolean
+  oss_accelerate_endpoint?: string
+  clear_oss_accelerate_endpoint?: boolean
+  oss_accelerate_custom_domain?: string
+  oss_accelerate_public_base_url?: string
+  oss_accelerate_user_upload?: boolean
+  oss_accelerate_user_download?: boolean
+  oss_accelerate_upstream_download?: boolean
+  oss_accelerate_server_fetch?: boolean
 }
 
 export interface TestAsyncMediaOSSResponse {
   ok: boolean
   sts_verified: boolean
+  accelerate_verified?: boolean
   message: string
 }
 

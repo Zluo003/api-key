@@ -50,10 +50,10 @@ export default {
       audioRuleCeil: 'Billed per ceiling integer second of output audio',
       columns: {
         resolution: 'Resolution',
-        withoutVideo: 'Without Ref Video (/sec)',
-        withVideo: 'With Ref Video (/sec)',
+        withoutVideo: 'Without Ref Video (¥/sec)',
+        withVideo: 'With Ref Video (¥/sec)',
         audioTier: 'Audio Pricing Tier',
-        unitPrice: 'Effective Price',
+        unitPrice: 'Effective Price (¥)',
         imageItem: 'Image Billing Item',
       },
       audioWithoutVideo: 'Without Ref Video (text-reading / no video_urls)',
@@ -61,6 +61,7 @@ export default {
       imageRefPrice: 'Reference Image (per image)',
       image1kPrice: '1K / 1.5K Tier (<= 2,601,123 px)',
       image2kPrice: '2K Tier (<= 4,624,220 px)',
+      imageLayerPrice: 'Layer Decomposition (per layer / image)',
       imageDefaultPrice: 'Default Output Price',
     },
 

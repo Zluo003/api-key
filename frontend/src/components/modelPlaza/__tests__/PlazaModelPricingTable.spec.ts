@@ -104,9 +104,10 @@ describe('PlazaModelPricingTable', () => {
     }
     const wrapper = mountTable([model], 0.5)
     try {
-      expect(wrapper.text()).toContain('(12h $1.00)')
-      expect(wrapper.text()).toContain('(12h $4.00)')
+      expect(wrapper.text()).toContain('(12h ¥1.00)')
+      expect(wrapper.text()).not.toContain('(12h ¥4.00)')
       expect(wrapper.text()).not.toContain('(1h')
+      expect(wrapper.text()).not.toContain('$')
     } finally {
       wrapper.unmount()
     }
@@ -130,7 +131,7 @@ describe('PlazaModelPricingTable', () => {
       videoRateMultiplier: tc.multiplier
     })
     try {
-      expect(wrapper.text()).toContain(`$${(2 * tc.expected).toFixed(2)}`)
+      expect(wrapper.text()).toContain(`¥${(2 * tc.expected).toFixed(2)}`)
       const rateCell = wrapper.findAll('tbody tr td').at(-1)!
       if (tc.enabled) expect(rateCell.text()).toBe(`${tc.expected}x`)
       else expect(rateCell.text()).toContain(`${tc.expected}x`)
@@ -151,18 +152,18 @@ describe('PlazaModelPricingTable', () => {
       videoRateIndependent: true, videoRateMultiplier: 0.5
     })
     expect(wrapper.text()).toContain('720p')
-    expect(wrapper.text()).toContain('$1.00')
+    expect(wrapper.text()).toContain('¥1.00')
     wrapper.unmount()
   })
 
-  it('倍率为 1 时展示渠道单价原值($/1M),价格保底 2 位小数', () => {
+  it('倍率为 1 时展示渠道单价原值(¥/1M),价格保底 2 位小数', () => {
     const wrapper = mountTable([tokenModel()], 1)
     const text = wrapper.text()
-    expect(text).toContain('$3.00')
-    expect(text).toContain('$15.00')
+    expect(text).toContain('¥3.00')
+    expect(text).toContain('¥15.00')
     // 缓存写 / 读(超过 2 位小数原样保留)
-    expect(text).toContain('$3.75')
-    expect(text).toContain('$0.30')
+    expect(text).toContain('¥3.75')
+    expect(text).toContain('¥0.30')
     // 倍率列
     expect(text).toContain('1x')
   })
@@ -190,15 +191,17 @@ describe('PlazaModelPricingTable', () => {
     expect(wrapper.findAll('[data-reasoning-effort]').map(badge => badge.attributes('data-reasoning-effort'))).toEqual(['low'])
   })
 
-  it('倍率 ≠ 1 时价格列为折后实付价,官方价列保持原价', () => {
+  it('倍率 ≠ 1 时仅展示折后实付价(¥)，不再展示官方价列', () => {
     const wrapper = mountTable([tokenModel()], 0.5)
     const text = wrapper.text()
     // 实付 = 3 × 0.5 / 15 × 0.5
-    expect(text).toContain('$1.50')
-    expect(text).toContain('$7.50')
-    // 官方价原值仍在(官方列不乘倍率)
-    expect(text).toContain('$3.00')
-    expect(text).toContain('$15.00')
+    expect(text).toContain('¥1.50')
+    expect(text).toContain('¥7.50')
+    // 官方价列已彻底移除
+    expect(text).not.toContain('¥3.00')
+    expect(text).not.toContain('¥15.00')
+    expect(text).not.toContain('modelPlaza.table.officialPrice')
+    expect(text).not.toContain('$')
     expect(text).toContain('0.5x')
   })
 
@@ -206,8 +209,8 @@ describe('PlazaModelPricingTable', () => {
     const wrapper = mountTable([tokenModel()], 1, 0.8)
     const text = wrapper.text()
     // 实付按 0.8:3 × 0.8 = 2.4
-    expect(text).toContain('$2.40')
-    expect(text).toContain('$12.00')
+    expect(text).toContain('¥2.40')
+    expect(text).toContain('¥12.00')
     // 倍率列:原倍率划线 + 专属倍率
     const struck = wrapper.find('td .line-through')
     expect(struck.exists()).toBe(true)
@@ -304,26 +307,23 @@ describe('PlazaModelPricingTable', () => {
     expect(names[2]).toContain('gpt-image-2')
   })
 
-  it('两级表头:实付区与官方区各拆输入/输出/缓存列', () => {
+  it('两级表头:仅展示模型、实付售价(输入/输出/缓存)与折扣倍率共 5 列，彻底移除官方价格列', () => {
     const wrapper = mountTable([tokenModel()], 1)
     const text = wrapper.text()
     expect(text).toContain('modelPlaza.table.paidPrice')
-    expect(text).toContain('modelPlaza.table.officialPrice')
-    // token 行:模型 + 实付 3 列 + 官方 3 列 + 倍率
-    expect(wrapper.findAll('tbody td')).toHaveLength(8)
+    expect(text).toContain('modelPlaza.table.unitPerMillion')
+    expect(text).not.toContain('modelPlaza.table.officialPrice')
+    expect(text).not.toContain('$')
+    // token 行:模型 + 实付 3 列 + 倍率 = 5 列
+    expect(wrapper.findAll('tbody td')).toHaveLength(5)
   })
 
-  it('官方价包含 1h 缓存写入价;official_pricing 为 null 时官方三列显示 -', () => {
+  it('即使后端返回 official_pricing（含 1h 缓存价），表格也不渲染官方价格列', () => {
     const withOfficial = mountTable([tokenModel()], 1)
-    expect(withOfficial.text()).toContain('$6.00')
-    expect(withOfficial.text()).toContain('(1h')
-
-    const withoutOfficial = mountTable([tokenModel({ official_pricing: null })], 1)
-    const cells = withoutOfficial.findAll('tbody td')
-    // 官方 输入/输出/缓存 三列均为 -
-    expect(cells[4].text().trim()).toBe('-')
-    expect(cells[5].text().trim()).toBe('-')
-    expect(cells[6].text().trim()).toBe('-')
+    expect(withOfficial.text()).not.toContain('¥6.00')
+    expect(withOfficial.text()).not.toContain('(1h')
+    expect(withOfficial.text()).not.toContain('modelPlaza.table.officialPrice')
+    expect(withOfficial.findAll('tbody td')).toHaveLength(5)
   })
 
   it('实付价分别展示自定义 5m 与 1h 缓存写入价', () => {
@@ -331,12 +331,12 @@ describe('PlazaModelPricingTable', () => {
     model.pricing!.cache_write_1h_price = 7e-6
 
     const wrapper = mountTable([model], 1)
-    expect(wrapper.text()).toContain('$3.75')
-    expect(wrapper.text()).toContain('$7.00')
+    expect(wrapper.text()).toContain('¥3.75')
+    expect(wrapper.text()).toContain('¥7.00')
     expect(wrapper.text()).toContain('(1h')
   })
 
-  it('per_request 模型按单次价 × 倍率展示,官方价列显示 -', () => {
+  it('per_request 模型按单次价 × 倍率展示(¥)，不展示官方价列', () => {
     const model = tokenModel({
       name: 'search-tool',
       pricing: {
@@ -355,10 +355,12 @@ describe('PlazaModelPricingTable', () => {
     const wrapper = mountTable([model], 0.5)
     const text = wrapper.text()
     // 0.04 × 0.5 = 0.02,scale=1
-    expect(text).toContain('$0.02')
+    expect(text).toContain('¥0.02')
     expect(text).toContain('modelPlaza.table.perRequest')
     // 单位后缀跟在价格后(按次 → / 次)
     expect(text).toContain('modelPlaza.table.perUnitRequest')
+    expect(text).not.toContain('modelPlaza.table.officialPrice')
+    expect(text).not.toContain('$')
   })
 
   it('token 模型阶梯定价内联进输入/输出列,按倍率折算', () => {
@@ -402,9 +404,9 @@ describe('PlazaModelPricingTable', () => {
     expect(text).toContain('≤200K')
     expect(text).toContain('>200K')
     // 折后:输入 1.5 / 3,输出 7.5 / 15
-    expect(text).toContain('$1.50')
-    expect(text).toContain('$7.50')
-    expect(text).toContain('$15.00')
+    expect(text).toContain('¥1.50')
+    expect(text).toContain('¥7.50')
+    expect(text).toContain('¥15.00')
   })
 
   it('仅配置区间倍率时按基础价格展示 input/output/cache 各档价格', () => {
@@ -439,19 +441,19 @@ describe('PlazaModelPricingTable', () => {
     })
 
     const text = mountTable([model], 1).text()
-    expect(text).toContain('$20.00')
-    expect(text).toContain('$75.00')
-    expect(text).toContain('$25.00')
-    expect(text).toContain('$4.00')
+    expect(text).toContain('¥20.00')
+    expect(text).toContain('¥75.00')
+    expect(text).toContain('¥25.00')
+    expect(text).toContain('¥4.00')
     model.pricing!.intervals.unshift({
       ...model.pricing!.intervals[0], min_tokens: 0, max_tokens: 272000,
       tier_label: '<=272K', cache_write_multiplier: null, cache_read_multiplier: null
     })
     const cells = mountTable([model], 1).findAll('tbody td')
-    expect(cells[3].text()).toContain('$12.50')
-    expect(cells[3].text()).toContain('$2.00')
-    expect(cells[3].text()).toContain('$25.00')
-    expect(cells[3].text()).toContain('$4.00')
+    expect(cells[3].text()).toContain('¥12.50')
+    expect(cells[3].text()).toContain('¥2.00')
+    expect(cells[3].text()).toContain('¥25.00')
+    expect(cells[3].text()).toContain('¥4.00')
   })
 
   it('生图独立倍率开启时,按图价格 × 独立倍率,不乘分组倍率;倍率列展示独立倍率', () => {
@@ -487,8 +489,8 @@ describe('PlazaModelPricingTable', () => {
     })
     const text = wrapper.text()
     // 0.02 × 1(独立倍率),而非 0.02 × 0.1
-    expect(text).toContain('$0.02')
-    expect(text).not.toContain('$0.002')
+    expect(text).toContain('¥0.02')
+    expect(text).not.toContain('¥0.002')
     // 倍率列展示独立倍率 1x,而非分组倍率 0.1x
     const rateCell = wrapper.findAll('tbody tr td').at(-1)!
     expect(rateCell.text()).toBe('1x')
@@ -512,7 +514,7 @@ describe('PlazaModelPricingTable', () => {
     })
     const wrapper = mountTable([model], 0.1, null, { imageRateIndependent: false })
     const text = wrapper.text()
-    expect(text).toContain('$0.02')
+    expect(text).toContain('¥0.02')
     const rateCell = wrapper.findAll('tbody tr td').at(-1)!
     expect(rateCell.text()).toBe('0.1x')
   })
@@ -558,14 +560,98 @@ describe('PlazaModelPricingTable', () => {
     const wrapper = mountTable([model], 0.1)
     const text = wrapper.text()
     expect(text).toContain('modelPlaza.table.perImage')
-    // 芯片:1K $0.001 / 2K $0.002,单位后缀内嵌(按图 → / 张)
+    // 芯片:1K ¥0.001 / 2K ¥0.002,单位后缀内嵌(按图 → / 张)
     expect(text).toContain('1K')
-    expect(text).toContain('$0.001')
+    expect(text).toContain('¥0.001')
     expect(text).toContain('2K')
-    expect(text).toContain('$0.002')
+    expect(text).toContain('¥0.002')
     expect(text).toContain('modelPlaza.table.perUnitImage')
     // 旧 bug:image_output_price × 0.1 = 0.000003 被当按次价
-    expect(text).not.toContain('$0.000003')
+    expect(text).not.toContain('¥0.000003')
+  })
+
+  it('纯同步生图分组使用专用 3 列表格：表头显示 ¥ / 张，无 / 1M token、无输入/输出/缓存、无官方价格', () => {
+    const img1 = tokenModel({
+      name: 'gpt-image-1.5',
+      platform: 'openai',
+      pricing: {
+        billing_mode: 'image',
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: null,
+        intervals: [
+          {
+            min_tokens: 0,
+            max_tokens: null,
+            tier_label: '1K',
+            input_price: null,
+            output_price: null,
+            cache_write_price: null,
+            cache_read_price: null,
+            per_request_price: 0.04
+          },
+          {
+            min_tokens: 0,
+            max_tokens: null,
+            tier_label: '2K',
+            input_price: null,
+            output_price: null,
+            cache_write_price: null,
+            cache_read_price: null,
+            per_request_price: 0.08
+          },
+          {
+            min_tokens: 0,
+            max_tokens: null,
+            tier_label: '4K',
+            input_price: null,
+            output_price: null,
+            cache_write_price: null,
+            cache_read_price: null,
+            per_request_price: 0.16
+          }
+        ]
+      }
+    })
+    const img2 = tokenModel({
+      name: 'gemini-image-flash',
+      platform: 'gemini',
+      pricing: {
+        billing_mode: 'image',
+        input_price: null,
+        output_price: null,
+        cache_write_price: null,
+        cache_read_price: null,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: 0.1,
+        intervals: []
+      }
+    })
+    const wrapper = mountTable([img1, img2], 0.5)
+    expect(wrapper.find('[data-testid="plaza-sync-image-table"]').exists()).toBe(true)
+    const headerText = wrapper.find('thead').text()
+    expect(headerText).toContain('modelPlaza.table.paidPrice')
+    expect(headerText).toContain('modelPlaza.table.unitPerImage')
+    expect(headerText).not.toContain('modelPlaza.table.unitPerMillion')
+    expect(headerText).not.toContain('modelPlaza.table.input')
+    expect(headerText).not.toContain('modelPlaza.table.output')
+    expect(headerText).not.toContain('modelPlaza.table.cache')
+    expect(headerText).not.toContain('modelPlaza.table.officialPrice')
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].findAll('td')).toHaveLength(3)
+    expect(wrapper.text()).toContain('¥0.02')
+    expect(wrapper.text()).toContain('¥0.04')
+    expect(wrapper.text()).toContain('¥0.08')
+    expect(wrapper.text()).toContain('¥0.05')
+    expect(wrapper.text()).not.toContain('$')
+    wrapper.unmount()
   })
 
   it('Composite 分组中相同模型名按具体平台分别展示徽章', () => {
@@ -656,10 +742,10 @@ describe('PlazaModelPricingTable 长上下文阶梯', () => {
     expect(rows).toHaveLength(2)
     // 写 6.25 × 0.5 / 读 0.5 × 0.5;高档 12.5 × 0.5 / 1 × 0.5
     expect(rows[0].text()).toContain('modelPlaza.table.cacheWriteShort')
-    expect(rows[0].text()).toContain('$3.125')
-    expect(rows[0].text()).toContain('$0.25')
-    expect(rows[1].text()).toContain('$6.25')
-    expect(rows[1].text()).toContain('$0.50')
+    expect(rows[0].text()).toContain('¥3.125')
+    expect(rows[0].text()).toContain('¥0.25')
+    expect(rows[1].text()).toContain('¥6.25')
+    expect(rows[1].text()).toContain('¥0.50')
     // 输入列带标签,输出/缓存列只按行对齐不重复标签
     expect(cells[1].text()).toContain('≤272K')
     expect(cells[1].text()).toContain('>272K')
@@ -669,19 +755,15 @@ describe('PlazaModelPricingTable 长上下文阶梯', () => {
     expect(cells[2].findAll('.leading-5')).toHaveLength(2)
   })
 
-  it('官方三列按 official_pricing.intervals 分档且不乘倍率,不内联 1h', () => {
+  it('长上下文阶梯模型不渲染官方价格列，仅保留 5 列且全部售价以 ¥ 展示', () => {
     const wrapper = mountTable([ladderModel()], 0.5)
     const cells = wrapper.findAll('tbody td')
-    expect(cells[4].text()).toContain('≤272K')
-    expect(cells[4].text()).toContain('$5.00')
-    expect(cells[4].text()).toContain('>272K')
-    expect(cells[4].text()).toContain('$10.00')
-    expect(cells[5].text()).toContain('$30.00')
-    expect(cells[5].text()).toContain('$45.00')
-    expect(cells[6].text()).toContain('$6.25')
-    expect(cells[6].text()).toContain('$12.50')
-    expect(cells[6].text()).toContain('$1.00')
-    expect(cells[6].text()).not.toContain('(1h')
+    expect(cells).toHaveLength(5)
+    expect(wrapper.text()).not.toContain('modelPlaza.table.officialPrice')
+    expect(wrapper.text()).not.toContain('¥30.00')
+    expect(wrapper.text()).not.toContain('¥45.00')
+    expect(wrapper.text()).not.toContain('$')
+    expect(cells[4].text()).toContain('0.5x')
   })
 
   it('整单计价的档位标签带 tooltip;边际计价在模型名旁加徽章并换用边际说明', () => {
@@ -713,13 +795,14 @@ describe('PlazaModelPricingTable 长上下文阶梯', () => {
     expect(rows.map((r) => r.text().split(/\s+/)[0])).toEqual(['≤100K', '≤200K', '≤1M', '>1M'])
   })
 
-  it('官方无 intervals 字段(旧响应)时官方列保持平价,实付无阶梯时缓存列保持两行', () => {
+  it('实付无阶梯时缓存列保持写入/读取两行，且不展示官方 1h 价格', () => {
     const wrapper = mountTable([tokenModel()], 1)
     const cells = wrapper.findAll('tbody td')
+    expect(cells).toHaveLength(5)
     expect(cells[3].text()).toContain('modelPlaza.table.cacheWrite')
     expect(cells[3].text()).toContain('modelPlaza.table.cacheRead')
     expect(cells[3].findAll('.leading-5')).toHaveLength(0)
-    expect(cells[6].text()).toContain('(1h')
+    expect(wrapper.text()).not.toContain('(1h')
   })
 })
 
@@ -745,30 +828,31 @@ describe('PlazaModelPricingTable 分时计价', () => {
 
     // 标准行:输入 3 × 0.8
     const baseCells = trs[0].findAll('td')
+    expect(baseCells).toHaveLength(5)
     expect(baseCells[0].text()).toBe('deepseek-chat')
-    expect(baseCells[1].text()).toContain('$2.40')
-    expect(baseCells[7].text()).toContain('0.8x')
+    expect(baseCells[1].text()).toContain('¥2.40')
+    expect(baseCells[4].text()).toContain('0.8x')
 
     // 夜间时段行:输入 3 × 0.8 × 0.5,倍率 0.4x,标注时段不含时区
     const nightCells = trs[1].findAll('td')
+    expect(nightCells).toHaveLength(5)
     expect(nightCells[0].text()).toContain('deepseek-chat')
     expect(nightCells[0].text()).toContain('00:30–08:30')
     expect(nightCells[0].text()).not.toContain('Asia/Shanghai')
     // 时区只放在 tooltip 里(i18n mock 不做插值,这里只断言挂了说明)
     expect(nightCells[0].find('[title="modelPlaza.table.timePricingRowHint"]').exists()).toBe(true)
-    expect(nightCells[1].text()).toContain('$1.20')
-    expect(nightCells[2].text()).toContain('$6.00')
-    expect(nightCells[3].text()).toContain('$1.50')
-    expect(nightCells[7].text()).toContain('0.4x')
+    expect(nightCells[1].text()).toContain('¥1.20')
+    expect(nightCells[2].text()).toContain('¥6.00')
+    expect(nightCells[3].text()).toContain('¥1.50')
+    expect(nightCells[4].text()).toContain('0.4x')
+    expect(trs[1].text()).not.toContain('¥3.00')
 
     // 晚高峰行:3 × 0.8 × 1.2 = 2.88,倍率 0.96x
     const peakCells = trs[2].findAll('td')
+    expect(peakCells).toHaveLength(5)
     expect(peakCells[0].text()).toContain('18:00–22:00')
-    expect(peakCells[1].text()).toContain('$2.88')
-    expect(peakCells[7].text()).toContain('0.96x')
-
-    // 官方列不受时段影响
-    expect(nightCells[4].text()).toContain('$3.00')
+    expect(peakCells[1].text()).toContain('¥2.88')
+    expect(peakCells[4].text()).toContain('0.96x')
   })
 
   it('仅工作日生效时时段行带工作日前缀,tooltip 换用周末回落文案', () => {
@@ -800,8 +884,8 @@ describe('PlazaModelPricingTable 分时计价', () => {
     const title = nightCells[0].find('[title*="modelPlaza.table.timePricingRowHint"]').attributes('title')
     expect(title).toContain('modelPlaza.table.timePricingRowHintPeak')
     // 行内数字仍是 基础倍率 × 时段倍率(0.8 × 0.5),高峰只进披露不进价格
-    expect(nightCells[1].text()).toContain('$1.20')
-    expect(nightCells[7].text()).toContain('0.4x')
+    expect(nightCells[1].text()).toContain('¥1.20')
+    expect(nightCells[4].text()).toContain('0.4x')
   })
 
   it('分组未启用高峰(peakWindow 缺省)时 tooltip 不含高峰披露', () => {
@@ -921,13 +1005,13 @@ describe('PlazaModelPricingTable 异步多模态定价与文档跳转', () => {
     expect(sRow.find('[data-testid="async-account-count"]').exists()).toBe(false)
     expect(sRow.text()).not.toContain('modelPlaza.table.accountCountBadge')
 
-    // 分辨率单价 × 0.5（4k 含视频输入回落到基础价 0.3 × 0.5 = $0.15）
-    expect(sRow.get('[data-video-resolution="720p"]').text()).toContain('$0.05')
-    expect(sRow.get('[data-video-resolution="720p"]').text()).toContain('$0.075')
-    expect(sRow.get('[data-video-resolution="1080p"]').text()).toContain('$0.10')
-    expect(sRow.get('[data-video-resolution="1080p"]').text()).toContain('$0.15')
-    expect(sRow.get('[data-video-resolution="4k"]').text()).toContain('$0.25')
-    expect(sRow.get('[data-video-resolution="4k"]').text()).toContain('$0.15')
+    // 分辨率单价 × 0.5（4k 含视频输入回落到基础价 0.3 × 0.5 = ¥0.15）
+    expect(sRow.get('[data-video-resolution="720p"]').text()).toContain('¥0.05')
+    expect(sRow.get('[data-video-resolution="720p"]').text()).toContain('¥0.075')
+    expect(sRow.get('[data-video-resolution="1080p"]').text()).toContain('¥0.10')
+    expect(sRow.get('[data-video-resolution="1080p"]').text()).toContain('¥0.15')
+    expect(sRow.get('[data-video-resolution="4k"]').text()).toContain('¥0.25')
+    expect(sRow.get('[data-video-resolution="4k"]').text()).toContain('¥0.15')
 
     // 原倍率划线 + 专属倍率展示
     expect(sRow.get('.line-through').text()).toBe('1x')
@@ -938,8 +1022,8 @@ describe('PlazaModelPricingTable 异步多模态定价与文档跳转', () => {
     expect(hRow.get('[data-testid="async-duration-rule"]').text()).toBe(
       'modelPlaza.table.durationRuleOutputPlusInput'
     )
-    expect(hRow.get('[data-video-resolution="720p"]').text()).toContain('$0.04')
-    expect(hRow.get('[data-video-resolution="720p"]').text()).toContain('$0.06')
+    expect(hRow.get('[data-video-resolution="720p"]').text()).toContain('¥0.04')
+    expect(hRow.get('[data-video-resolution="720p"]').text()).toContain('¥0.06')
 
     // 接口文档跳转链接
     const docLinks = wrapper.findAllComponents(RouterLinkStub)
@@ -995,16 +1079,16 @@ describe('PlazaModelPricingTable 异步多模态定价与文档跳转', () => {
     expect(wrapper.text()).toContain('modelPlaza.table.audioCeilHint')
     expect(wrapper.text()).toContain('modelPlaza.table.withoutRefVideo')
     expect(wrapper.text()).toContain('modelPlaza.table.withRefVideo')
-    // 0.02 × 1.5 = $0.03, 0.04 × 1.5 = $0.06
-    expect(wrapper.text()).toContain('$0.03')
-    expect(wrapper.text()).toContain('$0.06')
+    // 0.02 × 1.5 = ¥0.03, 0.04 × 1.5 = ¥0.06
+    expect(wrapper.text()).toContain('¥0.03')
+    expect(wrapper.text()).toContain('¥0.06')
     expect(wrapper.text()).toContain('1.5x')
     expect(wrapper.findComponent(RouterLinkStub).props('to')).toBe('/api-docs/seed-audio-1.5')
     wrapper.unmount()
   })
 
-  it('异步图片：展示参考图/1K/2K/默认单价（含 0 元显式免费档），乘生效倍率且不走生图独立倍率', () => {
-    const image: PlazaModel = {
+  it('异步图片：展示参考图/1K/2K/默认单价与图层拆解单价（含 0 元显式免费档），乘生效倍率且未配图层拆解时省略不占位', () => {
+    const imageWithoutLayer: PlazaModel = {
       name: 'seedream-5.5',
       platform: 'async_image',
       pricing: null,
@@ -1023,19 +1107,61 @@ describe('PlazaModelPricingTable 异步多模态定价与文档跳转', () => {
       }
     }
 
-    const wrapper = mountAsyncTable([image], 0.5, null, {
+    const wrapperNoLayer = mountAsyncTable([imageWithoutLayer], 0.5, null, {
       platform: 'async_image',
       imageRateIndependent: true,
       imageRateMultiplier: 9
     })
-    expect(wrapper.find('[data-testid="plaza-async-table"]').exists()).toBe(true)
-    expect(wrapper.get('[data-image-tier="reference"]').text()).toContain('$0.00')
-    expect(wrapper.get('[data-image-tier="1k"]').text()).toContain('$0.02')
-    expect(wrapper.get('[data-image-tier="2k"]').text()).toContain('$0.04')
-    expect(wrapper.get('[data-image-tier="default"]').text()).toContain('$0.03')
-    expect(wrapper.text()).toContain('0.5x')
-    expect(wrapper.findComponent(RouterLinkStub).props('to')).toBe('/api-docs/seedream-5.5')
-    wrapper.unmount()
+    expect(wrapperNoLayer.find('[data-testid="plaza-async-table"]').exists()).toBe(true)
+    expect(wrapperNoLayer.get('[data-image-tier="reference"]').text()).toContain('¥0.00')
+    expect(wrapperNoLayer.get('[data-image-tier="1k"]').text()).toContain('¥0.02')
+    expect(wrapperNoLayer.get('[data-image-tier="2k"]').text()).toContain('¥0.04')
+    expect(wrapperNoLayer.get('[data-image-tier="default"]').text()).toContain('¥0.03')
+    // 未配置 layer_price 时省略不占位
+    expect(wrapperNoLayer.find('[data-image-tier="layer"]').exists()).toBe(false)
+    expect(wrapperNoLayer.text()).toContain('0.5x')
+    expect(wrapperNoLayer.findComponent(RouterLinkStub).props('to')).toBe('/api-docs/seedream-5.5')
+    wrapperNoLayer.unmount()
+
+    // 配置了 layer_price（乘 effectiveRate=0.5 折算）时展示「图层拆解：¥0.03 / 层」
+    const imageWithLayer: PlazaModel = {
+      ...imageWithoutLayer,
+      async_pricing: {
+        image: {
+          reference_image_price: 0,
+          price_1k: 0.04,
+          price_2k: 0.08,
+          layer_price: 0.06,
+          default_price: 0.05
+        }
+      }
+    }
+    const wrapperWithLayer = mountAsyncTable([imageWithLayer], 0.5, null, {
+      platform: 'async_image'
+    })
+    const layerCell = wrapperWithLayer.get('[data-image-tier="layer"]')
+    expect(layerCell.text()).toContain('modelPlaza.table.imageLayerPrice')
+    expect(layerCell.text()).toContain('¥0.03')
+    expect(layerCell.text()).toContain('modelPlaza.table.perUnitLayer')
+    wrapperWithLayer.unmount()
+
+    // 仅配置 layer_price: 0 也算已定价（不展示暂未定价）
+    const imageOnlyFreeLayer: PlazaModel = {
+      ...imageWithoutLayer,
+      pricing_configured: undefined,
+      async_pricing: {
+        image: {
+          layer_price: 0
+        }
+      }
+    }
+    const wrapperFreeLayer = mountAsyncTable([imageOnlyFreeLayer], 1.2, null, {
+      platform: 'async_image'
+    })
+    expect(wrapperFreeLayer.find('[data-testid="async-not-priced"]').exists()).toBe(false)
+    expect(wrapperFreeLayer.get('[data-image-tier="layer"]').text()).toContain('¥0.00')
+    expect(wrapperFreeLayer.get('[data-image-tier="layer"]').text()).toContain('modelPlaza.table.perUnitLayer')
+    wrapperFreeLayer.unmount()
   })
 
   it('混合 Composite 分组同时兼容标准 token 模型与异步模型渲染', () => {
@@ -1061,15 +1187,22 @@ describe('PlazaModelPricingTable 异步多模态定价与文档跳转', () => {
     }
 
     const wrapper = mountAsyncTable([video, llm], 0.8, null, { platform: 'composite' })
-    // 混合分组沿用标准 8 列表格
+    // 混合分组沿用标准 5 列表格（移除官方价格列）
     expect(wrapper.find('[data-testid="plaza-async-table"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="plaza-standard-table"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('modelPlaza.table.officialPrice')
+    expect(wrapper.text()).not.toContain('$')
     const rows = wrapper.findAll('tbody tr')
     expect(rows).toHaveLength(2)
+    // token 行 5 列（模型 + 输入/输出/缓存 + 倍率）；异步行 3 个 td（模型 + colspan=3 实付 + 倍率）对齐 5 列
+    expect(rows[0].findAll('td')).toHaveLength(5)
+    expect(rows[1].findAll('td')).toHaveLength(3)
     // token 模型在前，异步模型在后
     expect(rows[0].text()).toContain('claude-sonnet')
-    expect(rows[0].text()).toContain('$2.40')
+    expect(rows[0].text()).toContain('¥2.40')
     expect(rows[1].text()).toContain('seedance-2.6-flash')
-    expect(rows[1].text()).toContain('$0.08')
+    expect(rows[1].text()).toContain('4~15s')
+    expect(rows[1].text()).toContain('¥0.08')
     // 即使后端未传 has_doc，11 款内置异步模型仍提供文档跳转
     expect(rows[1].findComponent(RouterLinkStub).props('to')).toBe('/api-docs/seedance-2.6-flash')
     wrapper.unmount()

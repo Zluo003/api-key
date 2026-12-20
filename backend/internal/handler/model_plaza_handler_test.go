@@ -612,3 +612,103 @@ func TestModelPlazaHandler_PublicVsExclusivePermissionsAndZeroAccountCount(t *te
 	require.InDelta(t, 0.5, byName["vip-exclusive-video"]["user_rate_multiplier"].(float64), 1e-9)
 	require.Equal(t, true, byName["vip-exclusive-openai"]["is_exclusive"])
 }
+
+func TestModelPlazaHandler_AsyncImageLayerPriceExposed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	groups := []service.Group{
+		{
+			ID: 10, Name: "image-layer-priced", Platform: service.PlatformAsyncImage, RateMultiplier: 1.0,
+			AsyncPricingConfig: &service.AsyncGroupPricingConfig{
+				ImageModelPrices: map[string]*service.AsyncImagePricing{
+					"seedream-5.5": {
+						ReferenceImagePrice: service.AsyncPricePtr(0.01),
+						Price1K:             service.AsyncPricePtr(0.10),
+						Price2K:             service.AsyncPricePtr(0.20),
+						LayerPrice:          service.AsyncPricePtr(0.04),
+					},
+				},
+			},
+		},
+		{
+			ID: 11, Name: "image-layer-free", Platform: service.PlatformAsyncImage, RateMultiplier: 1.0,
+			AsyncPricingConfig: &service.AsyncGroupPricingConfig{
+				ImageModelPrices: map[string]*service.AsyncImagePricing{
+					"seedream-5.5": {
+						LayerPrice: service.AsyncPricePtr(0.0),
+					},
+				},
+			},
+		},
+	}
+
+	accRepo := plazaAuthAccountRepo{
+		byGroup: map[int64][]service.Account{
+			10: {{ID: 101, Platform: service.PlatformAsyncImage, Status: service.StatusActive, Schedulable: true}},
+			11: {{ID: 102, Platform: service.PlatformAsyncImage, Status: service.StatusActive, Schedulable: true}},
+		},
+	}
+
+	h := NewModelPlazaHandler(
+		service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaAuthGroupRepo{groups: groups}, accRepo, nil, nil, nil),
+		nil,
+		service.NewSettingService(plazaVarySettingRepo{}, &config.Config{}),
+	)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+	h.Get(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var env struct {
+		Data struct {
+			Groups []struct {
+				Name   string `json:"name"`
+				Models []struct {
+					Name              string `json:"name"`
+					PricingConfigured *bool  `json:"pricing_configured"`
+					AsyncPricing      *struct {
+						Image *struct {
+							ReferenceImagePrice *float64 `json:"reference_image_price"`
+							Price1K             *float64 `json:"price_1k"`
+							Price2K             *float64 `json:"price_2k"`
+							DefaultPrice        *float64 `json:"default_price"`
+							LayerPrice          *float64 `json:"layer_price"`
+						} `json:"image"`
+					} `json:"async_pricing"`
+				} `json:"models"`
+			} `json:"groups"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+	require.Len(t, env.Data.Groups, 2)
+
+	byName := make(map[string]int, len(env.Data.Groups))
+	for i, g := range env.Data.Groups {
+		byName[g.Name] = i
+	}
+
+	gPriced := env.Data.Groups[byName["image-layer-priced"]]
+	require.Len(t, gPriced.Models, 1)
+	mPriced := gPriced.Models[0]
+	require.Equal(t, "seedream-5.5", mPriced.Name)
+	require.NotNil(t, mPriced.PricingConfigured)
+	require.True(t, *mPriced.PricingConfigured)
+	require.NotNil(t, mPriced.AsyncPricing)
+	require.NotNil(t, mPriced.AsyncPricing.Image)
+	require.NotNil(t, mPriced.AsyncPricing.Image.LayerPrice)
+	require.InDelta(t, 0.04, *mPriced.AsyncPricing.Image.LayerPrice, 1e-9)
+	require.InDelta(t, 0.10, *mPriced.AsyncPricing.Image.Price1K, 1e-9)
+	require.Nil(t, mPriced.AsyncPricing.Image.DefaultPrice)
+
+	gFree := env.Data.Groups[byName["image-layer-free"]]
+	require.Len(t, gFree.Models, 1)
+	mFree := gFree.Models[0]
+	require.NotNil(t, mFree.PricingConfigured)
+	require.True(t, *mFree.PricingConfigured)
+	require.NotNil(t, mFree.AsyncPricing)
+	require.NotNil(t, mFree.AsyncPricing.Image)
+	require.NotNil(t, mFree.AsyncPricing.Image.LayerPrice)
+	require.InDelta(t, 0.0, *mFree.AsyncPricing.Image.LayerPrice, 1e-9)
+}

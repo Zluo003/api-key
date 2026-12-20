@@ -78,11 +78,24 @@ describe('AdminPaymentPlansView', () => {
           for_sale: true,
           features: [],
         },
+        {
+          id: 3,
+          name: 'USD plan',
+          group_id: 1,
+          price: 25,
+          original_price: 0,
+          currency: 'USD',
+          validity_days: 30,
+          validity_unit: 'day',
+          sort_order: 0,
+          for_sale: true,
+          features: [],
+        },
       ],
     })
   })
 
-  it('uses the configured currency symbol and keeps legacy prices in USD', async () => {
+  it('uses the configured currency symbol and defaults legacy prices to CNY', async () => {
     const wrapper = mount(AdminPaymentPlansView, {
       global: {
         plugins: [createPinia()],
@@ -101,6 +114,7 @@ describe('AdminPaymentPlansView', () => {
 
     expect(wrapper.text()).toContain('¥499.00CNY')
     expect(wrapper.text()).toContain('¥599.00')
-    expect(wrapper.text()).toContain('$10.00')
+    expect(wrapper.text()).toContain('¥10.00')
+    expect(wrapper.text()).toContain('$25.00USD')
   })
 })

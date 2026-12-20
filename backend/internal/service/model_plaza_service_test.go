@@ -699,6 +699,7 @@ func TestListPlazaGroups_AsyncGroupsModelsPricingAllowlistAndAccountFiltering(t 
 						Price1K:             AsyncPricePtr(0.10),
 						Price2K:             AsyncPricePtr(0.20),
 						DefaultPrice:        AsyncPricePtr(0.25),
+						LayerPrice:          AsyncPricePtr(0.04),
 					},
 				},
 			},
@@ -791,6 +792,50 @@ func TestListPlazaGroups_AsyncGroupsModelsPricingAllowlistAndAccountFiltering(t 
 	require.InDelta(t, 0.10, *img.AsyncPricing.Image.Price1K, 1e-9)
 	require.InDelta(t, 0.20, *img.AsyncPricing.Image.Price2K, 1e-9)
 	require.InDelta(t, 0.25, *img.AsyncPricing.Image.DefaultPrice, 1e-9)
+	require.NotNil(t, img.AsyncPricing.Image.LayerPrice)
+	require.InDelta(t, 0.04, *img.AsyncPricing.Image.LayerPrice, 1e-9)
+}
+
+func TestListPlazaGroups_AsyncImageLayerPriceOnlyConfigured(t *testing.T) {
+	accRepo := &stubPlazaAccountRepo{
+		byGroup: map[int64][]Account{
+			201: {
+				{ID: 1, Platform: PlatformAsyncImage, Status: StatusActive, Schedulable: true},
+			},
+		},
+	}
+	groups := []Group{
+		{
+			ID: 201, Name: "image-layer-only", Platform: PlatformAsyncImage, RateMultiplier: 1.0,
+			AsyncPricingConfig: &AsyncGroupPricingConfig{
+				ImageModelPrices: map[string]*AsyncImagePricing{
+					"seedream-5.5": {
+						LayerPrice: AsyncPricePtr(0.0),
+					},
+				},
+			},
+		},
+	}
+
+	svc := NewModelPlazaService(
+		&mockChannelRepository{listAllFn: func(context.Context) ([]Channel, error) { return nil, nil }},
+		&stubGroupRepoForAvailable{activeGroups: groups},
+		accRepo,
+		nil, nil, nil,
+	)
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	img := out[0].Models[0]
+	require.Equal(t, "seedream-5.5", img.Name)
+	require.NotNil(t, img.PricingConfigured)
+	require.True(t, *img.PricingConfigured, "仅配置显式 0 元 layer_price 也应视为已配价")
+	require.NotNil(t, img.AsyncPricing)
+	require.NotNil(t, img.AsyncPricing.Image)
+	require.NotNil(t, img.AsyncPricing.Image.LayerPrice)
+	require.InDelta(t, 0.0, *img.AsyncPricing.Image.LayerPrice, 1e-9)
 }
 
 func TestListPlazaGroups_OrdinaryChannelModelsRespectGroupAllowlist(t *testing.T) {

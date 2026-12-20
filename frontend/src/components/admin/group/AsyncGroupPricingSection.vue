@@ -689,6 +689,24 @@
                 @input="emitCurrentConfig"
               />
             </div>
+            <div class="sm:col-span-2">
+              <label class="input-label text-xs">
+                {{ t('admin.groups.asyncPricing.image.layerPrice') }}
+              </label>
+              <input
+                v-model="row.layerPrice"
+                type="number"
+                min="0"
+                step="0.0001"
+                class="input py-1.5 font-mono text-xs"
+                :data-testid="`async-group-image-model-${row.model}-layer`"
+                :placeholder="t('admin.groups.asyncPricing.modelOverrides.enterPrice')"
+                @input="emitCurrentConfig"
+              />
+              <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                {{ t('admin.groups.asyncPricing.image.layerPriceHint') }}
+              </p>
+            </div>
           </div>
         </div>
       </div>
@@ -971,6 +989,23 @@
               @input="emitCurrentConfig"
             />
           </div>
+          <div class="sm:col-span-2">
+            <label class="input-label text-xs">
+              {{ t('admin.groups.asyncPricing.image.layerPrice') }}
+            </label>
+            <input
+              v-model="legacyImageGlobal.layerPrice"
+              type="number"
+              min="0"
+              step="0.0001"
+              class="input py-1.5 font-mono text-xs"
+              data-testid="async-group-legacy-image-layer"
+              @input="emitCurrentConfig"
+            />
+            <p class="mt-1 text-[11px] text-amber-800/80 dark:text-amber-300/80">
+              {{ t('admin.groups.asyncPricing.image.layerPriceHint') }}
+            </p>
+          </div>
         </div>
       </div>
     </div>
@@ -1045,6 +1080,7 @@ interface ImageModelRow extends SyncRowMeta {
   reference: NumericInput
   price1k: NumericInput
   price2k: NumericInput
+  layerPrice: NumericInput
   defaultPrice: NumericInput
 }
 
@@ -1152,11 +1188,13 @@ const legacyImageGlobal = reactive<{
   reference: NumericInput
   price1k: NumericInput
   price2k: NumericInput
+  layerPrice: NumericInput
   defaultPrice: NumericInput
 }>({
   reference: '',
   price1k: '',
   price2k: '',
+  layerPrice: '',
   defaultPrice: ''
 })
 
@@ -1264,8 +1302,9 @@ function getImageRowStatus(row: ImageModelRow): RowPricingStatus {
   const hasRef = parseOptionalNonNegativeNumber(row.reference) !== undefined
   const has1k = parseOptionalNonNegativeNumber(row.price1k) !== undefined
   const has2k = parseOptionalNonNegativeNumber(row.price2k) !== undefined
+  const hasLayer = parseOptionalNonNegativeNumber(row.layerPrice) !== undefined
   const hasDefault = parseOptionalNonNegativeNumber(row.defaultPrice) !== undefined
-  if (!hasRef && !has1k && !has2k && !hasDefault) return 'unconfigured'
+  if (!hasRef && !has1k && !has2k && !hasLayer && !hasDefault) return 'unconfigured'
   if (hasDefault || (has1k && has2k)) return 'configured'
   return 'partial'
 }
@@ -1332,6 +1371,7 @@ function resetLegacyGlobalState(): void {
   legacyImageGlobal.reference = ''
   legacyImageGlobal.price1k = ''
   legacyImageGlobal.price2k = ''
+  legacyImageGlobal.layerPrice = ''
   legacyImageGlobal.defaultPrice = ''
 }
 
@@ -1432,17 +1472,20 @@ function hydrateState(
   const legacyRef = parseOptionalNonNegativeNumber(ip?.reference_image_price)
   const legacy1k = parseOptionalNonNegativeNumber(ip?.price_1k)
   const legacy2k = parseOptionalNonNegativeNumber(ip?.price_2k)
+  const legacyLayer = parseOptionalNonNegativeNumber(ip?.layer_price)
   const legacyDefault = parseOptionalNonNegativeNumber(ip?.default_price)
   if (
     legacyRef !== undefined ||
     legacy1k !== undefined ||
     legacy2k !== undefined ||
+    legacyLayer !== undefined ||
     legacyDefault !== undefined
   ) {
     hasLegacyGlobalPricing.value = true
     legacyImageGlobal.reference = legacyRef !== undefined ? legacyRef : ''
     legacyImageGlobal.price1k = legacy1k !== undefined ? legacy1k : ''
     legacyImageGlobal.price2k = legacy2k !== undefined ? legacy2k : ''
+    legacyImageGlobal.layerPrice = legacyLayer !== undefined ? legacyLayer : ''
     legacyImageGlobal.defaultPrice = legacyDefault !== undefined ? legacyDefault : ''
   }
 
@@ -1453,6 +1496,7 @@ function hydrateState(
       const refVal = parseOptionalNonNegativeNumber(mp?.reference_image_price)
       const p1k = parseOptionalNonNegativeNumber(mp?.price_1k)
       const p2k = parseOptionalNonNegativeNumber(mp?.price_2k)
+      const layerVal = parseOptionalNonNegativeNumber(mp?.layer_price)
       const defVal = parseOptionalNonNegativeNumber(mp?.default_price)
       return {
         key: nextRowKey(),
@@ -1460,6 +1504,7 @@ function hydrateState(
         reference: refVal !== undefined ? refVal : '',
         price1k: p1k !== undefined ? p1k : '',
         price2k: p2k !== undefined ? p2k : '',
+        layerPrice: layerVal !== undefined ? layerVal : '',
         defaultPrice: defVal !== undefined ? defVal : '',
         synced: false,
         accountCount: 0,
@@ -1611,6 +1656,7 @@ function reconcileSyncedModels(): void {
         reference: '',
         price1k: '',
         price2k: '',
+        layerPrice: '',
         defaultPrice: '',
         synced: true,
         accountCount: item.account_count,
@@ -1724,17 +1770,20 @@ function buildConfigFromState(): AsyncGroupPricingConfig {
     const legacyRef = parseOptionalNonNegativeNumber(legacyImageGlobal.reference)
     const legacy1k = parseOptionalNonNegativeNumber(legacyImageGlobal.price1k)
     const legacy2k = parseOptionalNonNegativeNumber(legacyImageGlobal.price2k)
+    const legacyLayer = parseOptionalNonNegativeNumber(legacyImageGlobal.layerPrice)
     const legacyDef = parseOptionalNonNegativeNumber(legacyImageGlobal.defaultPrice)
     if (
       legacyRef !== undefined ||
       legacy1k !== undefined ||
       legacy2k !== undefined ||
+      legacyLayer !== undefined ||
       legacyDef !== undefined
     ) {
       legacyImagePricing = {}
       if (legacyRef !== undefined) legacyImagePricing.reference_image_price = legacyRef
       if (legacy1k !== undefined) legacyImagePricing.price_1k = legacy1k
       if (legacy2k !== undefined) legacyImagePricing.price_2k = legacy2k
+      if (legacyLayer !== undefined) legacyImagePricing.layer_price = legacyLayer
       if (legacyDef !== undefined) legacyImagePricing.default_price = legacyDef
     }
   }
@@ -1747,10 +1796,12 @@ function buildConfigFromState(): AsyncGroupPricingConfig {
     const rowRef = parseOptionalNonNegativeNumber(row.reference)
     const row1k = parseOptionalNonNegativeNumber(row.price1k)
     const row2k = parseOptionalNonNegativeNumber(row.price2k)
+    const rowLayer = parseOptionalNonNegativeNumber(row.layerPrice)
     const rowDef = parseOptionalNonNegativeNumber(row.defaultPrice)
     if (rowRef !== undefined) entry.reference_image_price = rowRef
     if (row1k !== undefined) entry.price_1k = row1k
     if (row2k !== undefined) entry.price_2k = row2k
+    if (rowLayer !== undefined) entry.layer_price = rowLayer
     if (rowDef !== undefined) entry.default_price = rowDef
     if (Object.keys(entry).length > 0) {
       modelPrices[modelKey] = entry
@@ -1801,6 +1852,7 @@ function clearImageModelPricing(row: ImageModelRow): void {
   row.reference = ''
   row.price1k = ''
   row.price2k = ''
+  row.layerPrice = ''
   row.defaultPrice = ''
   emitCurrentConfig()
 }
@@ -1852,6 +1904,7 @@ function addModelOverride(rawName: string): boolean {
       reference: '',
       price1k: '',
       price2k: '',
+      layerPrice: '',
       defaultPrice: '',
       synced: false,
       accountCount: 0,
@@ -1957,6 +2010,7 @@ function validate(): boolean {
     (!isValidOptionalNonNegativeValue(legacyImageGlobal.reference) ||
       !isValidOptionalNonNegativeValue(legacyImageGlobal.price1k) ||
       !isValidOptionalNonNegativeValue(legacyImageGlobal.price2k) ||
+      !isValidOptionalNonNegativeValue(legacyImageGlobal.layerPrice) ||
       !isValidOptionalNonNegativeValue(legacyImageGlobal.defaultPrice))
   ) {
     return false
@@ -1966,6 +2020,7 @@ function validate(): boolean {
       !isValidOptionalNonNegativeValue(row.reference) ||
       !isValidOptionalNonNegativeValue(row.price1k) ||
       !isValidOptionalNonNegativeValue(row.price2k) ||
+      !isValidOptionalNonNegativeValue(row.layerPrice) ||
       !isValidOptionalNonNegativeValue(row.defaultPrice)
     ) {
       return false

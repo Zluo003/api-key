@@ -215,4 +215,22 @@ describe('CC Switch usage script', () => {
       expect(usageUrlFor(endpoint)).toBe('https://api.example.com/v1/usage')
     }
   })
+
+  it('defaults extracted balance unit to CNY when response omits unit', () => {
+    const script = CC_SWITCH_USAGE_SCRIPT.split('{{baseUrl}}').join('https://api.example.com').split('{{apiKey}}').join('sk-test')
+    // eslint-disable-next-line no-new-func
+    const config = new Function(`return ${script}`)() as {
+      extractor: (response: Record<string, unknown>) => { isValid: boolean; remaining: unknown; unit: string }
+    }
+    expect(config.extractor({ balance: 42.5 })).toEqual({
+      isValid: true,
+      remaining: 42.5,
+      unit: 'CNY'
+    })
+    expect(config.extractor({ remaining: 10, unit: 'USD' })).toEqual({
+      isValid: true,
+      remaining: 10,
+      unit: 'USD'
+    })
+  })
 })

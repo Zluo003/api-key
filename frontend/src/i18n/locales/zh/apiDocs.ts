@@ -50,10 +50,10 @@ export default {
       audioRuleCeil: '按输出音频时长向上取整整秒结算',
       columns: {
         resolution: '分辨率',
-        withoutVideo: '无参考视频（/秒）',
-        withVideo: '含参考视频（/秒）',
+        withoutVideo: '无参考视频（¥/秒）',
+        withVideo: '含参考视频（¥/秒）',
         audioTier: '音频计费档位',
-        unitPrice: '实付单价',
+        unitPrice: '实付单价（¥）',
         imageItem: '图片计费项',
       },
       audioWithoutVideo: '无参考视频（text-reading / 无 video_urls）',
@@ -61,6 +61,7 @@ export default {
       imageRefPrice: '输入参考图（每张）',
       image1kPrice: '1K / 1.5K 档（≤ 2,601,123 px）',
       image2kPrice: '2K 档（≤ 4,624,220 px）',
+      imageLayerPrice: '图层拆解（每层/张）',
       imageDefaultPrice: '默认输出单价',
     },
 

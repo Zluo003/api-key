@@ -204,10 +204,10 @@
           <template #cell-billing="{ row }">
             <div class="space-y-0.5 text-xs">
               <div class="font-mono font-semibold text-gray-900 dark:text-white">
-                {{ t('asyncTasks.table.actualPrefix') }} ${{ formatMoney(row.actual_cost) }}
+                {{ t('asyncTasks.table.actualPrefix') }} ¥{{ formatMoney(row.actual_cost) }}
               </div>
               <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
-                <span class="font-mono">{{ t('asyncTasks.table.holdPrefix') }} ${{ formatMoney(row.hold_amount) }}</span>
+                <span class="font-mono">{{ t('asyncTasks.table.holdPrefix') }} ¥{{ formatMoney(row.hold_amount) }}</span>
                 <span v-if="row.billing_seconds > 0" class="font-mono">
                   · {{ t('asyncTasks.table.secondsUnit', { seconds: row.billing_seconds }) }}
                 </span>

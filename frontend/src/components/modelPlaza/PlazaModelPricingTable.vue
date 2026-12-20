@@ -200,7 +200,7 @@
               </div>
             </div>
 
-            <!-- 异步图片：参考图 / 1K / 2K / 默认单价 -->
+            <!-- 异步图片：参考图 / 1K / 2K / 默认单价 / 图层拆解 -->
             <div v-else-if="asyncMediaType(m) === 'image'" class="flex flex-wrap items-center gap-2 text-xs">
               <div
                 v-for="item in asyncImagePriceItems(m)"
@@ -213,7 +213,7 @@
                   <template v-if="item.price != null">
                     {{ paidAsyncPrice(item.price)
                     }}<span class="ml-0.5 font-sans text-[11px] font-normal text-gray-400 dark:text-dark-400">{{
-                      t('modelPlaza.table.perUnitImage')
+                      item.unitSuffix
                     }}</span>
                   </template>
                   <span v-else class="font-normal text-gray-400 dark:text-dark-500">-</span>
@@ -251,17 +251,149 @@
       </tbody>
     </table>
 
-    <!-- 标准 LLM / Token / Image / Per-Request（含混合 Composite 分组）价目表 -->
-    <table v-else class="w-full min-w-[1000px] table-auto border-collapse text-sm tabular-nums">
+    <!-- 纯同步生图分组专用价目表（全组为按图片计费，表头直接标 ¥ / 张，不渲染无意义的输入/输出/缓存列头） -->
+    <table
+      v-else-if="isPureSyncImageGroup"
+      class="w-full min-w-[640px] table-auto border-collapse text-sm tabular-nums"
+      data-testid="plaza-sync-image-table"
+    >
       <colgroup>
-        <col class="w-[25%]" />
-        <col class="w-[11%]" />
-        <col class="w-[9%]" />
+        <col class="w-[34%]" />
+        <col class="w-[52%]" />
         <col class="w-[14%]" />
-        <col class="w-[11%]" />
-        <col class="w-[8%]" />
-        <col class="w-[14%]" />
-        <col class="w-[8%]" />
+      </colgroup>
+      <thead>
+        <tr
+          class="border-b border-gray-200 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:border-dark-700 dark:text-dark-400"
+        >
+          <th class="border-r border-gray-100 py-2.5 pl-5 pr-4 text-left align-middle dark:border-dark-700/60">
+            {{ t('modelPlaza.table.model') }}
+          </th>
+          <th class="pz-bg px-4 py-2.5 text-left align-middle">
+            <span class="pz-title font-semibold">{{ t('modelPlaza.table.paidPrice') }}</span>
+            <span class="pz-unit ml-1.5 normal-case font-normal">{{ t('modelPlaza.table.unitPerImage') }}</span>
+          </th>
+          <th class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle dark:border-dark-700/60">
+            {{ t('modelPlaza.table.rate') }}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="{ model: m, period, key } in rows"
+          :key="key"
+          class="border-b border-gray-100 transition-colors last:border-b-0 hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/50"
+        >
+          <td class="border-r border-gray-100 py-2.5 pl-5 pr-4 align-middle dark:border-dark-700/60">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="inline-flex min-w-0 items-center gap-1">
+                <span class="min-w-0 break-words font-medium text-gray-900 dark:text-white">{{ m.name }}</span>
+                <button
+                  type="button"
+                  class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-dark-300 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                  :title="t('modelPlaza.table.copyModelId', { model: m.name })"
+                  :aria-label="t('modelPlaza.table.copyModelId', { model: m.name })"
+                  @click="copyToClipboard(m.name)"
+                >
+                  <Icon name="copy" size="sm" aria-hidden="true" />
+                </button>
+              </span>
+              <span
+                v-if="period"
+                class="inline-flex items-center whitespace-nowrap rounded-md bg-gray-100 px-1 py-0.5 font-mono text-[10px] font-medium text-gray-500 dark:bg-dark-700/70 dark:text-dark-300"
+                :title="timePricingRowHint(m)"
+              >
+                <span v-if="m.time_pricing?.weekdays_only" class="mr-1 font-sans">{{
+                  t('modelPlaza.table.timePricingWeekdays')
+                }}</span>
+                {{ formatTimeWindow(period) }}
+              </span>
+              <span
+                v-if="platform && m.platform !== platform"
+                :class="[
+                  'inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium',
+                  platformBadgeLightClass(m.platform)
+                ]"
+              >
+                {{ displayPlatformLabel(m.platform) }}
+              </span>
+              <span
+                class="rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700/70 dark:text-dark-300"
+              >
+                {{ billingModeLabel(m) }}
+              </span>
+              <router-link
+                v-if="!period && hasModelDoc(m)"
+                :to="modelDocPath(m)"
+                class="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-primary-200 bg-primary-50/70 px-1.5 py-0.5 text-[10px] font-medium text-primary-700 transition-colors hover:bg-primary-100 dark:border-primary-500/30 dark:bg-primary-900/20 dark:text-primary-300 dark:hover:bg-primary-900/40"
+                :title="t('modelPlaza.table.apiDocsTitle', { model: m.name })"
+                data-testid="model-doc-link"
+              >
+                <Icon name="book" size="xs" class="h-3 w-3" aria-hidden="true" />
+                <span>{{ t('modelPlaza.table.apiDocs') }}</span>
+              </router-link>
+            </div>
+          </td>
+          <td class="pz-cell px-4 py-2.5 align-middle">
+            <div
+              v-if="requestIntervals(m).length"
+              class="flex flex-wrap items-center gap-1.5"
+            >
+              <span
+                v-for="(iv, idx) in requestIntervals(m)"
+                :key="idx"
+                class="inline-flex items-center gap-1 rounded-md bg-white/80 px-2 py-0.5 font-mono text-xs text-gray-800 ring-1 ring-gray-200/70 dark:bg-dark-800/70 dark:text-gray-200 dark:ring-dark-700"
+              >
+                <span class="font-sans text-gray-400 dark:text-dark-400">{{ tierLabel(iv) }}</span>
+                <span class="font-semibold text-gray-900 dark:text-gray-50">{{
+                  paidRequestPrice(m, iv.per_request_price)
+                }}</span><span class="font-sans text-gray-400 dark:text-dark-400">{{ perUnitSuffix(m) }}</span>
+              </span>
+            </div>
+            <template v-else-if="m.pricing?.per_request_price != null">
+              <span class="font-mono font-semibold text-gray-900 dark:text-gray-50">
+                {{ paidRequestPrice(m, m.pricing.per_request_price) }}
+              </span>
+              <span class="ml-1 text-xs text-gray-400 dark:text-dark-400">{{ perUnitSuffix(m) }}</span>
+            </template>
+            <span v-else class="text-gray-400 dark:text-dark-500">-</span>
+          </td>
+          <td
+            class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle font-mono text-xs dark:border-dark-700/60"
+          >
+            <span
+              v-if="period"
+              class="font-bold text-primary-600 dark:text-primary-400"
+              :title="t('modelPlaza.table.timePricingRateHint', { rate: effectiveRate, multiplier: period.multiplier })"
+              >{{ periodRate(period) }}x</span
+            >
+            <span
+              v-else-if="usesIndependentMediaRate(m)"
+              class="font-bold text-gray-700 dark:text-gray-300"
+              >{{ requestRate(m) }}x</span
+            >
+            <template v-else-if="hasCustomRate">
+              <span class="mr-1 text-gray-400 line-through dark:text-dark-500">{{ rateMultiplier }}x</span>
+              <span class="font-bold text-primary-600 dark:text-primary-400">{{ effectiveRate }}x</span>
+            </template>
+            <span v-else class="font-bold text-gray-700 dark:text-gray-300">{{ effectiveRate }}x</span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <!-- 标准 LLM / Token / Image / Per-Request（含混合 Composite 分组）价目表 -->
+    <table
+      v-else
+      class="w-full min-w-[680px] table-auto border-collapse text-sm tabular-nums"
+      data-testid="plaza-standard-table"
+    >
+      <colgroup>
+        <col class="w-[34%]" />
+        <col class="w-[16%]" />
+        <col class="w-[15%]" />
+        <col class="w-[23%]" />
+        <col class="w-[12%]" />
       </colgroup>
       <thead>
         <tr
@@ -280,15 +412,6 @@
             </div>
           </th>
           <th
-            colspan="3"
-            class="border-l border-gray-100 pt-2 text-center dark:border-dark-700/60"
-          >
-            <div class="border-b border-gray-200 pb-2 text-gray-400 dark:border-dark-600 dark:text-dark-500">
-              {{ t('modelPlaza.table.officialPrice') }}
-              <span class="ml-1 normal-case font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.unitPerMillion') }}</span>
-            </div>
-          </th>
-          <th
             rowspan="2"
             class="border-l border-gray-100 py-2.5 pl-3 pr-5 text-right align-middle dark:border-dark-700/60"
           >
@@ -301,11 +424,6 @@
           <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.input') }}</th>
           <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
           <th class="pz-bg px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
-          <th class="border-l border-gray-100 px-3 py-2 font-medium dark:border-dark-700/60">
-            {{ t('modelPlaza.table.input') }}
-          </th>
-          <th class="px-3 py-2 font-medium">{{ t('modelPlaza.table.output') }}</th>
-          <th class="px-3 py-2 font-medium">{{ t('modelPlaza.table.cache') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -354,6 +472,22 @@
                 class="rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700/70 dark:text-dark-300"
               >
                 {{ asyncBillingModeLabel(m) }}
+              </span>
+              <span
+                v-if="isAsyncModel(m) && m.duration_range"
+                class="rounded-md bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:bg-sky-900/25 dark:text-sky-300"
+              >
+                {{ m.duration_range }}
+              </span>
+              <span
+                v-if="isAsyncModel(m) && videoDurationRule(m)"
+                class="rounded-md bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-900/25 dark:text-teal-300"
+              >
+                {{
+                  videoDurationRule(m) === 'output_plus_input'
+                    ? t('modelPlaza.table.durationRuleOutputPlusInput')
+                    : t('modelPlaza.table.durationRuleOutputOnly')
+                }}
               </span>
               <span
                 v-else-if="billingMode(m) !== BILLING_MODE_TOKEN"
@@ -440,24 +574,12 @@
                 <span
                   v-for="item in asyncImagePriceItems(m)"
                   :key="item.key"
+                  :data-image-tier="item.key"
                   class="inline-flex items-center gap-1 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-800 dark:bg-dark-700/60 dark:text-gray-200"
                 >
                   <span class="font-sans text-gray-400 dark:text-dark-400">{{ item.label }}</span>
-                  {{ item.price != null ? `${paidAsyncPrice(item.price)}${t('modelPlaza.table.perUnitImage')}` : '-' }}
+                  {{ item.price != null ? `${paidAsyncPrice(item.price)} ${item.unitSuffix}` : '-' }}
                 </span>
-              </div>
-            </td>
-            <td colspan="3" class="border-l border-gray-100 px-3 py-2.5 align-middle text-xs text-gray-500 dark:border-dark-700/60 dark:text-dark-400">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span v-if="m.duration_range" class="font-mono">{{ m.duration_range }}</span>
-                <span v-if="videoDurationRule(m)">
-                  {{
-                    videoDurationRule(m) === 'output_plus_input'
-                      ? t('modelPlaza.table.durationRuleOutputPlusInput')
-                      : t('modelPlaza.table.durationRuleOutputOnly')
-                  }}
-                </span>
-                <span v-if="!m.duration_range && !videoDurationRule(m)">-</span>
               </div>
             </td>
           </template>
@@ -561,84 +683,6 @@
                 </span>
                 <span class="ml-1 text-xs text-gray-400 dark:text-dark-500">{{ perUnitSuffix(m) }}</span>
               </template>
-              <span v-else class="text-gray-400 dark:text-dark-500">-</span>
-            </td>
-          </template>
-
-          <!-- 官方价格(非异步模型:参考价,不乘倍率;官方有阶梯时每档一行) -->
-          <template v-if="!isAsyncModel(m)">
-            <td
-              class="border-l border-gray-100 px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:border-dark-700/60 dark:text-dark-400"
-            >
-              <template v-if="officialIntervals(m).length">
-                <div
-                  v-for="(iv, idx) in officialIntervals(m)"
-                  :key="idx"
-                  class="whitespace-nowrap leading-5"
-                >
-                  <span class="mr-1 font-sans text-gray-400 dark:text-dark-500" :title="t('modelPlaza.table.tierHint')">{{ tierLabel(iv) }}</span>
-                  {{ official(iv.input_price) }}
-                </div>
-              </template>
-              <template v-else>{{ official(m.official_pricing?.input_price) }}</template>
-            </td>
-            <td class="px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:text-dark-400">
-              <template v-if="officialIntervals(m).length">
-                <div
-                  v-for="(iv, idx) in officialIntervals(m)"
-                  :key="idx"
-                  class="whitespace-nowrap leading-5"
-                  :title="t('modelPlaza.table.tierHint')"
-                >
-                  {{ official(iv.output_price) }}
-                </div>
-              </template>
-              <template v-else>{{ official(m.official_pricing?.output_price) }}</template>
-            </td>
-            <td class="px-3 py-2.5 align-middle">
-              <template v-if="hasTierCachePricing(officialIntervals(m))">
-                <div
-                  v-for="(iv, idx) in officialIntervals(m)"
-                  :key="idx"
-                  class="whitespace-nowrap font-mono text-xs leading-5 text-gray-500 dark:text-dark-400"
-                  :title="t('modelPlaza.table.tierHint')"
-                >
-                  <template v-if="iv.cache_write_price != null || iv.cache_write_1h_price != null || iv.cache_write_12h_price != null || iv.cache_read_price != null">
-                    <span class="font-sans text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheWriteShort') }}</span>
-                    {{ official(iv.cache_write_price) }}
-                    <template v-if="iv.cache_write_1h_price != null"
-                      ><span class="font-sans text-gray-400 dark:text-dark-500"> (1h </span>{{ official(iv.cache_write_1h_price)
-                      }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
-                    ><template v-if="iv.cache_write_12h_price != null"
-                      ><span class="font-sans text-gray-400 dark:text-dark-500"> (12h </span>{{ official(iv.cache_write_12h_price)
-                      }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
-                    >
-                    <span class="ml-1 font-sans text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheReadShort') }}</span>
-                    {{ official(iv.cache_read_price) }}
-                  </template>
-                  <span v-else class="text-gray-400 dark:text-dark-500">-</span>
-                </div>
-              </template>
-              <div
-                v-else-if="m.official_pricing && hasOfficialCache(m.official_pricing)"
-                class="space-y-0.5 font-mono text-xs text-gray-500 dark:text-dark-400"
-              >
-                <div>
-                  <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheWrite') }}</span>
-                  {{ official(m.official_pricing.cache_write_price)
-                  }}<template v-if="m.official_pricing.cache_write_1h_price != null"
-                    ><span class="font-sans text-gray-400 dark:text-dark-500"> (1h </span>{{ official(m.official_pricing.cache_write_1h_price)
-                    }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
-                  ><template v-if="m.official_pricing.cache_write_12h_price != null"
-                    ><span class="font-sans text-gray-400 dark:text-dark-500"> (12h </span>{{ official(m.official_pricing.cache_write_12h_price)
-                    }}<span class="font-sans text-gray-400 dark:text-dark-500">)</span></template
-                  >
-                </div>
-                <div>
-                  <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheRead') }}</span>
-                  {{ official(m.official_pricing.cache_read_price) }}
-                </div>
-              </div>
               <span v-else class="text-gray-400 dark:text-dark-500">-</span>
             </td>
           </template>
@@ -789,6 +833,12 @@ const isPureAsyncGroup = computed(
   () => props.models.length > 0 && props.models.every((m) => isAsyncModel(m))
 )
 
+const isPureSyncImageGroup = computed(
+  () =>
+    props.models.length > 0 &&
+    props.models.every((m) => !isAsyncModel(m) && billingMode(m) === BILLING_MODE_IMAGE)
+)
+
 const pureAsyncUnitLabel = computed(() => {
   if (!isPureAsyncGroup.value) return ''
   const types = new Set(props.models.map((m) => asyncMediaType(m)).filter(Boolean))
@@ -904,32 +954,47 @@ interface AsyncImagePriceItem {
   key: string
   label: string
   price: number | null
+  unitSuffix: string
 }
 
 function asyncImagePriceItems(m: PlazaModel): AsyncImagePriceItem[] {
   const ip = m.async_pricing?.image
-  return [
+  const perImage = t('modelPlaza.table.perUnitImage')
+  const items: AsyncImagePriceItem[] = [
     {
       key: 'reference',
       label: t('modelPlaza.table.imageReferencePrice'),
-      price: isFinitePrice(ip?.reference_image_price) ? ip.reference_image_price : null
+      price: isFinitePrice(ip?.reference_image_price) ? ip.reference_image_price : null,
+      unitSuffix: perImage
     },
     {
       key: '1k',
       label: t('modelPlaza.table.imageTier1k'),
-      price: isFinitePrice(ip?.price_1k) ? ip.price_1k : null
+      price: isFinitePrice(ip?.price_1k) ? ip.price_1k : null,
+      unitSuffix: perImage
     },
     {
       key: '2k',
       label: t('modelPlaza.table.imageTier2k'),
-      price: isFinitePrice(ip?.price_2k) ? ip.price_2k : null
+      price: isFinitePrice(ip?.price_2k) ? ip.price_2k : null,
+      unitSuffix: perImage
     },
     {
       key: 'default',
       label: t('modelPlaza.table.imageDefaultPrice'),
-      price: isFinitePrice(ip?.default_price) ? ip.default_price : null
+      price: isFinitePrice(ip?.default_price) ? ip.default_price : null,
+      unitSuffix: perImage
     }
   ]
+  if (isFinitePrice(ip?.layer_price)) {
+    items.push({
+      key: 'layer',
+      label: t('modelPlaza.table.imageLayerPrice'),
+      price: ip.layer_price,
+      unitSuffix: t('modelPlaza.table.perUnitLayer')
+    })
+  }
+  return items
 }
 
 function hasConfiguredAsyncPrice(m: PlazaModel): boolean {
@@ -951,6 +1016,7 @@ function hasConfiguredAsyncPrice(m: PlazaModel): boolean {
       isFinitePrice(ip?.reference_image_price) ||
       isFinitePrice(ip?.price_1k) ||
       isFinitePrice(ip?.price_2k) ||
+      isFinitePrice(ip?.layer_price) ||
       isFinitePrice(ip?.default_price)
     )
   }
@@ -1005,7 +1071,7 @@ function billingModeLabel(m: PlazaModel): string {
 /** 价格统一保底 2 位小数,更长的有效小数原样保留。 */
 const MIN_DECIMALS = 2
 
-/** 异步单价乘生效倍率(user_rate_multiplier ?? group.rate_multiplier)。 */
+/** 异步单价乘生效倍率(user_rate_multiplier ?? group.rate_multiplier)，按人民币 ¥ 展示。 */
 function paidAsyncPrice(value: number | null | undefined): string {
   if (!isFinitePrice(value)) return '-'
   return formatScaled(value * effectiveRate.value, 1, MIN_DECIMALS)
@@ -1035,7 +1101,7 @@ function periodRate(period: PlazaTimePricingPeriod): number {
   return Math.round(effectiveRate.value * period.multiplier * 1000) / 1000
 }
 
-/** 实付价 = 渠道单价 × 生效倍率(时段行再乘时段倍率),按 $/1M token 展示。 */
+/** 实付价 = 渠道单价 × 生效倍率(时段行再乘时段倍率),按 ¥/1M token 展示。 */
 function paidPerMillion(value: number | null | undefined, period: PlazaTimePricingPeriod | null = null): string {
   if (value == null) return '-'
   const rate = period ? periodRate(period) : effectiveRate.value
@@ -1067,12 +1133,6 @@ function paidRequestPrice(m: PlazaModel, value: number | null | undefined): stri
   return formatScaled(value * requestRate(m), 1, MIN_DECIMALS)
 }
 
-/** 官方参考价不乘倍率。 */
-function official(value: number | null | undefined): string {
-  if (value == null) return '-'
-  return formatScaled(value, PER_MILLION, MIN_DECIMALS)
-}
-
 /** 非 token 计费的单位后缀:按图片 → “/ 张”,按次 → “/ 次”。 */
 function perUnitSuffix(m: PlazaModel): string {
   return billingMode(m) === BILLING_MODE_IMAGE
@@ -1082,10 +1142,6 @@ function perUnitSuffix(m: PlazaModel): string {
 
 function hasCachePricing(m: PlazaModel): boolean {
   return m.pricing?.cache_write_price != null || m.pricing?.cache_write_1h_price != null || m.pricing?.cache_write_12h_price != null || m.pricing?.cache_read_price != null
-}
-
-function hasOfficialCache(o: NonNullable<PlazaModel['official_pricing']>): boolean {
-  return o.cache_write_price != null || o.cache_read_price != null || o.cache_write_1h_price != null || o.cache_write_12h_price != null
 }
 
 /** 分时倍率时段(后端只给出倍率 ≠ 1 的时段,已升序)。 */
@@ -1122,14 +1178,9 @@ function sortByContext(intervals: UserPricingInterval[]): UserPricingInterval[] 
   return [...intervals].sort((a, b) => a.min_tokens - b.min_tokens)
 }
 
-/** token 模式的阶梯定价(内联进输入/输出/缓存列)。 */
+/** token 模式的阶梯定价(内联进输入/输出列)。 */
 function tokenIntervals(m: PlazaModel): UserPricingInterval[] {
   return sortByContext(m.pricing?.intervals ?? []).map(iv => resolveIntervalPrices(iv, m.pricing!))
-}
-
-/** 官方阶梯(后端按目录规则合成,不受分组开关影响)。 */
-function officialIntervals(m: PlazaModel): UserPricingInterval[] {
-  return sortByContext(m.official_pricing?.intervals ?? [])
 }
 
 /** 任一档带缓存价才按档渲染缓存列;否则沿用平价的写入/读取两行。 */

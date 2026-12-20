@@ -41,11 +41,45 @@ func TestUsageUnrestrictedIncludesWeeklyWindowStart(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var response struct {
+		Unit         string `json:"unit"`
 		Subscription struct {
 			WeeklyWindowStart *time.Time `json:"weekly_window_start"`
 		} `json:"subscription"`
 	}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Equal(t, "CNY", response.Unit)
 	require.NotNil(t, response.Subscription.WeeklyWindowStart)
 	require.True(t, weeklyWindowStart.Equal(*response.Subscription.WeeklyWindowStart))
+}
+
+func TestUsageQuotaLimitedUsesCNYUnit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/usage", nil)
+
+	handler := &GatewayHandler{}
+	handler.usageQuotaLimited(
+		c,
+		context.Background(),
+		&service.APIKey{
+			Status:    service.StatusAPIKeyActive,
+			Quota:     100,
+			QuotaUsed: 25,
+		},
+		nil,
+		nil,
+		nil,
+	)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response struct {
+		Unit  string `json:"unit"`
+		Quota struct {
+			Unit string `json:"unit"`
+		} `json:"quota"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Equal(t, "CNY", response.Unit)
+	require.Equal(t, "CNY", response.Quota.Unit)
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -186,7 +187,142 @@ func TestAsyncImagePricingAndBilling(t *testing.T) {
 	require.InDelta(t, 0.27, cost.BaseCost, 1e-8)
 	require.InDelta(t, 0.405, cost.ActualCost, 1e-8)
 
-	// Layer hold estimation defaults to 8 layers when layerMaxCount == 0
+	// Layer hold estimation defaults to 8 layers when layerMaxCount == 0 (legacy fallback without layer_price)
 	hold := EstimateImageHoldCost(pricing, 1, "1K", 1, true, 0, 1.0)
 	require.InDelta(t, 0.01+8*0.05, hold, 1e-8)
+}
+
+func TestAsyncImageLayerPricingValidationAndBilling(t *testing.T) {
+	t.Run("account_config_normalizes_and_validates_layer_price", func(t *testing.T) {
+		extra, err := NormalizeAsyncAccountExtra(PlatformAsyncImage, map[string]any{
+			"async_config": map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+				"image_pricing": map[string]any{
+					"reference_image_price": 0.01,
+					"price_1k":              0.05,
+					"price_2k":              0.12,
+					"default_price":         0.08,
+					"layer_price":           0.03,
+				},
+			},
+		})
+		require.NoError(t, err)
+		cfg, err := ParseAndNormalizeAsyncAccountConfig(PlatformAsyncImage, extra[AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.NotNil(t, cfg.ImagePricing)
+		require.NotNil(t, cfg.ImagePricing.LayerPrice)
+		require.InDelta(t, 0.03, *cfg.ImagePricing.LayerPrice, 1e-9)
+
+		// Explicit 0 is allowed and preserved
+		zeroExtra, err := NormalizeAsyncAccountExtra(PlatformAsyncImage, map[string]any{
+			"async_config": map[string]any{
+				"image_pricing": map[string]any{
+					"layer_price": 0,
+				},
+			},
+		})
+		require.NoError(t, err)
+		zeroCfg, err := ParseAndNormalizeAsyncAccountConfig(PlatformAsyncImage, zeroExtra[AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.NotNil(t, zeroCfg.ImagePricing)
+		require.NotNil(t, zeroCfg.ImagePricing.LayerPrice)
+		require.InDelta(t, 0.0, *zeroCfg.ImagePricing.LayerPrice, 1e-9)
+
+		// Negative layer_price rejected
+		_, err = NormalizeAsyncAccountExtra(PlatformAsyncImage, map[string]any{
+			"async_config": map[string]any{
+				"image_pricing": map[string]any{
+					"layer_price": -0.01,
+				},
+			},
+		})
+		require.Error(t, err)
+
+		// NaN / Inf layer_price rejected
+		err = normalizeAndValidateAsyncImagePricing(&AsyncImagePricing{LayerPrice: float64Ptr(math.NaN())})
+		require.Error(t, err)
+		err = normalizeAndValidateAsyncImagePricing(&AsyncImagePricing{LayerPrice: float64Ptr(math.Inf(1))})
+		require.Error(t, err)
+	})
+
+	t.Run("lookup_layer_unit_price_priority_and_fallback", func(t *testing.T) {
+		// Nil pricing -> unconfigured
+		_, ok := LookupImageLayerUnitPrice(nil, "1K")
+		require.False(t, ok)
+
+		// LayerPrice only (no pixel tiers)
+		layerOnly := &AsyncImagePricing{LayerPrice: float64Ptr(0.04)}
+		unit, ok := LookupImageLayerUnitPrice(layerOnly, "2K")
+		require.True(t, ok)
+		require.InDelta(t, 0.04, unit, 1e-9)
+		_, okNormal := LookupImageOutputUnitPrice(layerOnly, "2K")
+		require.False(t, okNormal, "standard image output must not use layer_price")
+
+		// LayerPrice takes strict precedence over price_1k/price_2k/default_price (including explicit 0)
+		explicitZeroLayer := &AsyncImagePricing{
+			Price1K:      float64Ptr(0.05),
+			Price2K:      float64Ptr(0.12),
+			DefaultPrice: float64Ptr(0.08),
+			LayerPrice:   float64Ptr(0.0),
+		}
+		unit, ok = LookupImageLayerUnitPrice(explicitZeroLayer, "2K")
+		require.True(t, ok)
+		require.InDelta(t, 0.0, unit, 1e-9)
+
+		// Both pixel tiers and non-zero layer_price configured
+		both := &AsyncImagePricing{
+			ReferenceImagePrice: float64Ptr(0.01),
+			Price1K:             float64Ptr(0.05),
+			Price2K:             float64Ptr(0.12),
+			DefaultPrice:        float64Ptr(0.08),
+			LayerPrice:          float64Ptr(0.03),
+		}
+		unit, ok = LookupImageLayerUnitPrice(both, "2048x2048")
+		require.True(t, ok)
+		require.InDelta(t, 0.03, unit, 1e-9)
+		// Standard generation still uses pixel tiers
+		normal2k, ok := LookupImageOutputUnitPrice(both, "2048x2048")
+		require.True(t, ok)
+		require.InDelta(t, 0.12, normal2k, 1e-9)
+
+		// Legacy fallback when LayerPrice is nil
+		legacy := &AsyncImagePricing{Price1K: float64Ptr(0.05)}
+		unit, ok = LookupImageLayerUnitPrice(legacy, "1K")
+		require.True(t, ok)
+		require.InDelta(t, 0.05, unit, 1e-9)
+		_, ok = LookupImageLayerUnitPrice(legacy, "2K")
+		require.False(t, ok)
+	})
+
+	t.Run("hold_and_settlement_billing_with_layer_price", func(t *testing.T) {
+		pricing := &AsyncImagePricing{
+			ReferenceImagePrice: float64Ptr(0.01),
+			Price1K:             float64Ptr(0.10),
+			Price2K:             float64Ptr(0.20),
+			DefaultPrice:        float64Ptr(0.30),
+			LayerPrice:          float64Ptr(0.03),
+		}
+
+		// Layer hold with omitted layer_max_count defaults to 8 layers: (1*0.01 + 8*0.03) * 1.5 = 0.375
+		holdDefault := EstimateImageHoldCost(pricing, 1, "2K", 1, true, 0, 1.5)
+		require.InDelta(t, 0.375, holdDefault, 1e-8)
+
+		// Layer hold with explicit layer_max_count=5: (1*0.01 + 5*0.03) * 1.0 = 0.16
+		holdExplicit := EstimateImageHoldCost(pricing, 1, "2K", 1, true, 5, 1.0)
+		require.InDelta(t, 0.16, holdExplicit, 1e-8)
+
+		// Layer settlement uses actual layer count * layer_price regardless of per-layer dimensions
+		settled := CalculateImageCostWithLayer(pricing, 1, []string{"1024x1024", "2048x2048", "4096x2160"}, true, 1.5)
+		require.Equal(t, 3, settled.OutputCount)
+		require.InDelta(t, 0.01, settled.InputCost, 1e-8)
+		require.InDelta(t, 0.09, settled.OutputCost, 1e-8)
+		require.InDelta(t, 0.10, settled.BaseCost, 1e-8)
+		require.InDelta(t, 0.15, settled.ActualCost, 1e-8)
+
+		// Non-layer hold & settlement still use pixel tiers (unaffected by layer_price)
+		normalHold := EstimateImageHoldCost(pricing, 1, "2K", 2, false, 0, 1.0)
+		require.InDelta(t, 0.01+2*0.20, normalHold, 1e-8)
+		normalSettled := CalculateImageCost(pricing, 1, []string{"1024x1024", "2048x2048"}, 1.0)
+		require.InDelta(t, 0.01+0.10+0.20, normalSettled.ActualCost, 1e-8)
+	})
 }
