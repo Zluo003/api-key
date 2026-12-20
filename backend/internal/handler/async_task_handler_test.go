@@ -56,9 +56,14 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	settingsSvc := service.NewAsyncMediaSettingsService(settingRepo, &stubEncryptor{}, settingsCfg)
 	ossSvc := service.NewAliyunOSSDirectService(settingsSvc)
 
-	// 模拟 OSS HeadBucket 成功，便于 test-oss 返回 OK=true
+	// 模拟 OSS GetBucketLocation (GET /?location) 成功，便于 test-oss 返回 OK=true
 	ossTestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RawQuery != "location" || r.Header.Get("x-oss-content-sha256") != "UNSIGNED-PAYLOAD" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><LocationConstraint>oss-cn-hangzhou</LocationConstraint>`))
 	}))
 	defer ossTestSrv.Close()
 	ossSvc.SetOSSHTTPClient(&http.Client{
@@ -205,7 +210,8 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	putBody := rec.Body.String()
 	require.NotContains(t, putBody, "AdminSuperSecret001", "管理端响应严禁回显 AK Secret 明文")
 	require.NotContains(t, putBody, "LTAI5tAdminKey001", "管理端响应严禁回显 AK ID 明文")
-	require.NotContains(t, putBody, "admin-oss-bucket", "管理端响应严禁回显 Bucket 明文")
+	require.Contains(t, putBody, `"oss_bucket":"admin-oss-bucket"`)
+	require.Contains(t, putBody, `"oss_bucket_configured":true`)
 	require.Contains(t, putBody, `"oss_access_key_secret_configured":true`)
 	require.Contains(t, putBody, `"oss_endpoint":"https://oss-cn-hangzhou.aliyuncs.com"`)
 	require.Contains(t, putBody, `"oss_accelerate_endpoint":"https://oss-accelerate-overseas.aliyuncs.com"`)
@@ -224,6 +230,7 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	getBody := rec.Body.String()
 	require.Contains(t, getBody, `"global_artifact_delivery_mode":"oss_mirror"`)
 	require.Contains(t, getBody, `"oss_endpoint":"https://oss-cn-hangzhou.aliyuncs.com"`)
+	require.Contains(t, getBody, `"oss_bucket":"admin-oss-bucket"`)
 	require.Contains(t, getBody, `"oss_accelerate_endpoint":"https://oss-accelerate-overseas.aliyuncs.com"`)
 	require.Contains(t, getBody, `"oss_accelerate_user_upload":true`)
 	require.Contains(t, getBody, `"oss_accelerate_upstream_download":true`)

@@ -162,7 +162,7 @@
               </p>
             </div>
 
-            <!-- Bucket (Encrypted / Masked) -->
+            <!-- Bucket (Plain Text in Admin Settings) -->
             <div>
               <div class="mb-1 flex items-center justify-between gap-2">
                 <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.bucket') }}</label>
@@ -176,17 +176,20 @@
               </div>
               <input
                 v-model="form.oss_bucket"
-                type="password"
-                autocomplete="new-password"
+                type="text"
                 class="input font-mono text-sm"
                 data-testid="async-media-bucket"
                 :placeholder="
-                  meta.oss_bucket_configured
+                  meta.oss_bucket_configured && !form.oss_bucket && !meta.oss_bucket_initial
                     ? t('admin.settings.asyncMedia.secretPlaceholderConfigured')
                     : t('admin.settings.asyncMedia.bucketPlaceholder')
                 "
               />
-              <p v-if="meta.oss_bucket_configured && meta.oss_bucket_masked" class="mt-1 font-mono text-[11px] text-gray-500 dark:text-gray-400">
+              <p
+                v-if="!form.oss_bucket && meta.oss_bucket_configured && meta.oss_bucket_masked"
+                data-testid="async-media-bucket-masked"
+                class="mt-1 font-mono text-[11px] text-gray-500 dark:text-gray-400"
+              >
                 {{ t('admin.settings.asyncMedia.bucketMaskedHint', { masked: meta.oss_bucket_masked }) }}
               </p>
             </div>
@@ -445,107 +448,74 @@
               </div>
             </div>
 
-            <!-- Acceleration Endpoint & Custom Domains -->
-            <div class="grid grid-cols-1 gap-4 border-t border-gray-200/80 pt-4 dark:border-dark-700 md:grid-cols-2">
-              <!-- Transfer Acceleration Endpoint -->
-              <div class="md:col-span-2">
-                <div class="mb-1 flex items-center justify-between gap-2">
-                  <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.accelerateEndpoint') }}</label>
-                  <span :class="statusBadgeClass(meta.oss_accelerate_endpoint_configured)">
-                    {{
-                      meta.oss_accelerate_endpoint_configured
-                        ? t('admin.settings.asyncMedia.configuredBadge')
-                        : t('admin.settings.asyncMedia.unconfiguredBadge')
-                    }}
-                  </span>
-                </div>
-                <input
-                  v-model="form.oss_accelerate_endpoint"
-                  type="text"
-                  class="input font-mono text-sm"
-                  data-testid="async-media-accelerate-endpoint"
-                  :disabled="form.clear_oss_accelerate_endpoint"
-                  :placeholder="
-                    meta.oss_accelerate_endpoint_configured && !form.oss_accelerate_endpoint && !meta.oss_accelerate_endpoint_initial
-                      ? t('admin.settings.asyncMedia.accelerateEndpointPlaceholderConfigured')
-                      : t('admin.settings.asyncMedia.accelerateEndpointPlaceholder')
-                  "
-                />
-                <p
-                  v-if="!form.oss_accelerate_endpoint && meta.oss_accelerate_endpoint_configured && meta.oss_accelerate_endpoint_masked"
-                  data-testid="async-media-accelerate-endpoint-masked"
-                  class="mt-1 font-mono text-[11px] text-gray-500 dark:text-gray-400"
+            <!-- Transfer Acceleration Endpoint -->
+            <div class="border-t border-gray-200/80 pt-4 dark:border-dark-700">
+              <div class="mb-1 flex items-center justify-between gap-2">
+                <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.accelerateEndpoint') }}</label>
+                <span :class="statusBadgeClass(meta.oss_accelerate_endpoint_configured)">
+                  {{
+                    meta.oss_accelerate_endpoint_configured
+                      ? t('admin.settings.asyncMedia.configuredBadge')
+                      : t('admin.settings.asyncMedia.unconfiguredBadge')
+                  }}
+                </span>
+              </div>
+              <input
+                v-model="form.oss_accelerate_endpoint"
+                type="text"
+                class="input font-mono text-sm"
+                data-testid="async-media-accelerate-endpoint"
+                :disabled="form.clear_oss_accelerate_endpoint"
+                :placeholder="
+                  meta.oss_accelerate_endpoint_configured && !form.oss_accelerate_endpoint && !meta.oss_accelerate_endpoint_initial
+                    ? t('admin.settings.asyncMedia.accelerateEndpointPlaceholderConfigured')
+                    : t('admin.settings.asyncMedia.accelerateEndpointPlaceholder')
+                "
+              />
+              <p
+                v-if="!form.oss_accelerate_endpoint && meta.oss_accelerate_endpoint_configured && meta.oss_accelerate_endpoint_masked"
+                data-testid="async-media-accelerate-endpoint-masked"
+                class="mt-1 font-mono text-[11px] text-gray-500 dark:text-gray-400"
+              >
+                {{ t('admin.settings.asyncMedia.accelerateEndpointMaskedHint', { masked: meta.oss_accelerate_endpoint_masked }) }}
+              </p>
+              <div class="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="async-media-accelerate-preset-global"
+                  :class="presetButtonClass(OSS_ACCELERATE_GLOBAL_ENDPOINT)"
+                  @click="applyAccelerateEndpointPreset(OSS_ACCELERATE_GLOBAL_ENDPOINT)"
                 >
-                  {{ t('admin.settings.asyncMedia.accelerateEndpointMaskedHint', { masked: meta.oss_accelerate_endpoint_masked }) }}
-                </p>
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="async-media-accelerate-preset-global"
-                    :class="presetButtonClass(OSS_ACCELERATE_GLOBAL_ENDPOINT)"
-                    @click="applyAccelerateEndpointPreset(OSS_ACCELERATE_GLOBAL_ENDPOINT)"
-                  >
-                    <Icon name="globe" size="xs" />
-                    <span>{{ t('admin.settings.asyncMedia.acceleratePresetGlobal') }}</span>
-                    <span class="font-mono text-[11px] opacity-75">{{ OSS_ACCELERATE_GLOBAL_ENDPOINT }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="async-media-accelerate-preset-overseas"
-                    :class="presetButtonClass(OSS_ACCELERATE_OVERSEAS_ENDPOINT)"
-                    @click="applyAccelerateEndpointPreset(OSS_ACCELERATE_OVERSEAS_ENDPOINT)"
-                  >
-                    <Icon name="globe" size="xs" />
-                    <span>{{ t('admin.settings.asyncMedia.acceleratePresetOverseas') }}</span>
-                    <span class="font-mono text-[11px] opacity-75">{{ OSS_ACCELERATE_OVERSEAS_ENDPOINT }}</span>
-                  </button>
-                </div>
-                <p class="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">
-                  {{ t('admin.settings.asyncMedia.accelerateEndpointHint') }}
-                </p>
-                <label
-                  v-if="meta.oss_accelerate_endpoint_configured"
-                  class="mt-1.5 inline-flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400"
+                  <Icon name="globe" size="xs" />
+                  <span>{{ t('admin.settings.asyncMedia.acceleratePresetGlobal') }}</span>
+                  <span class="font-mono text-[11px] opacity-75">{{ OSS_ACCELERATE_GLOBAL_ENDPOINT }}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="async-media-accelerate-preset-overseas"
+                  :class="presetButtonClass(OSS_ACCELERATE_OVERSEAS_ENDPOINT)"
+                  @click="applyAccelerateEndpointPreset(OSS_ACCELERATE_OVERSEAS_ENDPOINT)"
                 >
-                  <input
-                    v-model="form.clear_oss_accelerate_endpoint"
-                    type="checkbox"
-                    data-testid="async-media-clear-accelerate-endpoint-checkbox"
-                    class="rounded border-gray-300 text-red-600 focus:ring-red-500"
-                  />
-                  <span>{{ t('admin.settings.asyncMedia.clearAccelerateEndpoint') }}</span>
-                </label>
+                  <Icon name="globe" size="xs" />
+                  <span>{{ t('admin.settings.asyncMedia.acceleratePresetOverseas') }}</span>
+                  <span class="font-mono text-[11px] opacity-75">{{ OSS_ACCELERATE_OVERSEAS_ENDPOINT }}</span>
+                </button>
               </div>
-
-              <!-- Accelerated Custom Domain (CNAME) -->
-              <div>
-                <label class="input-label">{{ t('admin.settings.asyncMedia.accelerateCustomDomain') }}</label>
+              <p class="mt-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                {{ t('admin.settings.asyncMedia.accelerateEndpointHint') }}
+              </p>
+              <label
+                v-if="meta.oss_accelerate_endpoint_configured"
+                class="mt-1.5 inline-flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400"
+              >
                 <input
-                  v-model="form.oss_accelerate_custom_domain"
-                  type="url"
-                  class="input font-mono text-sm"
-                  data-testid="async-media-accelerate-custom-domain"
-                  :placeholder="t('admin.settings.asyncMedia.accelerateCustomDomainPlaceholder')"
+                  v-model="form.clear_oss_accelerate_endpoint"
+                  type="checkbox"
+                  data-testid="async-media-clear-accelerate-endpoint-checkbox"
+                  class="rounded border-gray-300 text-red-600 focus:ring-red-500"
                 />
-                <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                  {{ t('admin.settings.asyncMedia.accelerateCustomDomainHint') }}
-                </p>
-              </div>
-
-              <!-- Accelerated Public Base URL -->
-              <div>
-                <label class="input-label">{{ t('admin.settings.asyncMedia.acceleratePublicBaseUrl') }}</label>
-                <input
-                  v-model="form.oss_accelerate_public_base_url"
-                  type="url"
-                  class="input font-mono text-sm"
-                  data-testid="async-media-accelerate-public-base-url"
-                  :placeholder="t('admin.settings.asyncMedia.acceleratePublicBaseUrlPlaceholder')"
-                />
-                <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-                  {{ t('admin.settings.asyncMedia.acceleratePublicBaseUrlHint') }}
-                </p>
-              </div>
+                <span>{{ t('admin.settings.asyncMedia.clearAccelerateEndpoint') }}</span>
+              </label>
             </div>
 
             <!-- Console Prerequisite Tip -->
@@ -675,6 +645,7 @@ const meta = reactive({
   oss_endpoint_initial: '',
   oss_endpoint_masked: '',
   oss_endpoint_configured: false,
+  oss_bucket_initial: '',
   oss_bucket_masked: '',
   oss_bucket_configured: false,
   oss_access_key_id_configured: false,
@@ -705,8 +676,6 @@ const form = reactive({
   oss_require_sts: false,
   oss_accelerate_endpoint: '',
   clear_oss_accelerate_endpoint: false,
-  oss_accelerate_custom_domain: '',
-  oss_accelerate_public_base_url: '',
   oss_accelerate_user_upload: false,
   oss_accelerate_user_download: false,
   oss_accelerate_upstream_download: false,
@@ -797,6 +766,7 @@ function applyDTO(dto: AsyncMediaSettingsDTO) {
   form.oss_enabled = Boolean(dto.oss_enabled)
   form.oss_region = dto.oss_region || ''
   form.oss_endpoint = dto.oss_endpoint || ''
+  form.oss_bucket = dto.oss_bucket || ''
   form.oss_sts_endpoint = dto.oss_sts_endpoint || ''
   form.oss_custom_domain = dto.oss_custom_domain || ''
   form.oss_public_base_url = dto.oss_public_base_url || ''
@@ -806,15 +776,12 @@ function applyDTO(dto: AsyncMediaSettingsDTO) {
   form.oss_require_sts = Boolean(dto.oss_require_sts)
   form.oss_accelerate_endpoint = dto.oss_accelerate_endpoint || ''
   form.clear_oss_accelerate_endpoint = false
-  form.oss_accelerate_custom_domain = dto.oss_accelerate_custom_domain || ''
-  form.oss_accelerate_public_base_url = dto.oss_accelerate_public_base_url || ''
   form.oss_accelerate_user_upload = Boolean(dto.oss_accelerate_user_upload)
   form.oss_accelerate_user_download = Boolean(dto.oss_accelerate_user_download)
   form.oss_accelerate_upstream_download = Boolean(dto.oss_accelerate_upstream_download)
   form.oss_accelerate_server_fetch = Boolean(dto.oss_accelerate_server_fetch)
 
   // Always keep secret inputs blank after load/save so empty preserves stored ciphertext.
-  form.oss_bucket = ''
   form.oss_access_key_id = ''
   form.oss_access_key_secret = ''
   form.oss_sts_role_arn = ''
@@ -827,6 +794,7 @@ function applyDTO(dto: AsyncMediaSettingsDTO) {
   meta.oss_endpoint_initial = dto.oss_endpoint || ''
   meta.oss_endpoint_masked = dto.oss_endpoint_masked || ''
   meta.oss_endpoint_configured = Boolean(dto.oss_endpoint_configured)
+  meta.oss_bucket_initial = dto.oss_bucket || ''
   meta.oss_bucket_masked = dto.oss_bucket_masked || ''
   meta.oss_bucket_configured = Boolean(dto.oss_bucket_configured)
   meta.oss_access_key_id_configured = Boolean(dto.oss_access_key_id_configured)
@@ -880,8 +848,6 @@ function buildPayload(): UpdateAsyncMediaSettingsPayload {
     oss_require_sts: form.oss_require_sts,
     oss_accelerate_endpoint: shouldClearAccelerateEndpoint ? '' : trimmedAccelerateEndpoint,
     clear_oss_accelerate_endpoint: shouldClearAccelerateEndpoint,
-    oss_accelerate_custom_domain: form.oss_accelerate_custom_domain.trim(),
-    oss_accelerate_public_base_url: form.oss_accelerate_public_base_url.trim(),
     oss_accelerate_user_upload: form.oss_accelerate_user_upload,
     oss_accelerate_user_download: form.oss_accelerate_user_download,
     oss_accelerate_upstream_download: form.oss_accelerate_upstream_download,

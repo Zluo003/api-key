@@ -8,11 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -20,11 +23,25 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 var (
 	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
+
+	errChecksumDownload = errors.New("failed to download checksums")
+
+	allowedUpdateDownloadHosts = []string{
+		allowedDownloadHost,
+		allowedAssetHost,
+		allowedReleaseAssetHost,
+	}
+
+	reUpdateURLUserInfo    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/"'<>]+@)`)
+	reUpdateURLQueryString = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>?#]+)\?[^\s"'<>#]*`)
+	reUpdateBearerToken    = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',;]+`)
+	reUpdateGitHubToken    = regexp.MustCompile(`\b(?:gh[pousr]_[0-9A-Za-z_]{10,}|github_pat_[0-9A-Za-z_]{10,})\b`)
 )
 
 const (
@@ -33,11 +50,15 @@ const (
 	githubRepo     = "Zluo003/api-key"
 
 	// Security: allowed download domains for updates
-	allowedDownloadHost = "github.com"
-	allowedAssetHost    = "objects.githubusercontent.com"
+	allowedDownloadHost     = "github.com"
+	allowedAssetHost        = "objects.githubusercontent.com"
+	allowedReleaseAssetHost = "release-assets.githubusercontent.com"
 
 	// Security: max download size (500MB)
 	maxDownloadSize = 500 * 1024 * 1024
+
+	// Security: cap user-facing error details to keep responses bounded and clean
+	maxUpdateErrorDetailLen = 300
 
 	// Rollback: expose at most the 3 most recent versions older than current
 	maxRollbackVersions = 3
@@ -65,6 +86,7 @@ type UpdateService struct {
 	githubClient   GitHubReleaseClient
 	currentVersion string
 	buildType      string // "source" for manual builds, "release" for CI builds
+	resolveExePath func() (string, error)
 }
 
 // NewUpdateService creates a new UpdateService
@@ -165,11 +187,24 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 func (s *UpdateService) PerformUpdate(ctx context.Context) error {
 	info, err := s.CheckUpdate(ctx, true)
 	if err != nil {
-		return err
+		return wrapUpdateCheckError(err)
+	}
+	if info == nil {
+		return infraerrors.ServiceUnavailable("UPDATE_RELEASE_INFO_MISSING", "release information is unavailable; please retry update check")
 	}
 
 	if !info.HasUpdate {
+		if info.ReleaseInfo == nil && strings.TrimSpace(info.Warning) != "" {
+			return infraerrors.ServiceUnavailable(
+				"UPDATE_FETCH_RELEASE_FAILED",
+				fmt.Sprintf("failed to fetch latest release: %s", sanitizeUpdateErrorDetail(info.Warning)),
+			)
+		}
 		return ErrNoUpdateAvailable
+	}
+
+	if info.ReleaseInfo == nil {
+		return infraerrors.ServiceUnavailable("UPDATE_RELEASE_INFO_MISSING", "release metadata is missing; cannot locate update package")
 	}
 
 	return s.applyReleaseAssets(ctx, info.ReleaseInfo.Assets)
@@ -194,27 +229,35 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 	}
 
 	if downloadURL == "" {
-		return fmt.Errorf("no compatible release found for %s/%s", runtime.GOOS, runtime.GOARCH)
+		return infraerrors.NotFound(
+			"UPDATE_ASSET_NOT_FOUND",
+			fmt.Sprintf("no compatible release found for %s/%s", runtime.GOOS, runtime.GOARCH),
+		)
 	}
 
 	// SECURITY: Validate download URL is from trusted domain
 	if err := validateDownloadURL(downloadURL); err != nil {
-		return fmt.Errorf("invalid download URL: %w", err)
+		return infraerrors.Forbidden(
+			"UPDATE_UNTRUSTED_DOWNLOAD_URL",
+			fmt.Sprintf("invalid download URL: %s", sanitizeUpdateErrorDetail(err.Error())),
+		).WithCause(err)
 	}
 	if checksumURL != "" {
 		if err := validateDownloadURL(checksumURL); err != nil {
-			return fmt.Errorf("invalid checksum URL: %w", err)
+			return infraerrors.Forbidden(
+				"UPDATE_UNTRUSTED_CHECKSUM_URL",
+				fmt.Sprintf("invalid checksum URL: %s", sanitizeUpdateErrorDetail(err.Error())),
+			).WithCause(err)
 		}
 	}
 
 	// Get current executable path
-	exePath, err := os.Executable()
+	exePath, err := s.executablePath()
 	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
-	}
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return fmt.Errorf("failed to resolve symlinks: %w", err)
+		return infraerrors.InternalServer(
+			"UPDATE_EXECUTABLE_PATH_FAILED",
+			fmt.Sprintf("failed to resolve executable path: %s", sanitizeUpdateErrorDetail(err.Error())),
+		).WithCause(err)
 	}
 
 	exeDir := filepath.Dir(exePath)
@@ -223,32 +266,47 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 	// This ensures os.Rename is atomic (same filesystem)
 	tempDir, err := os.MkdirTemp(exeDir, ".sub2api-update-*")
 	if err != nil {
-		return fmt.Errorf("failed to create temp dir: %w", err)
+		return wrapUpdateFilesystemError(
+			"UPDATE_DIR_NOT_WRITABLE",
+			"UPDATE_TEMP_DIR_FAILED",
+			fmt.Sprintf("failed to create temp dir in %s", exeDir),
+			exeDir,
+			err,
+		)
 	}
 	defer func() { _ = os.RemoveAll(tempDir) }()
 
 	// Download archive
-	archivePath := filepath.Join(tempDir, filepath.Base(downloadURL))
+	archivePath := filepath.Join(tempDir, archiveFilenameFromURL(downloadURL))
 	if err := s.downloadFile(ctx, downloadURL, archivePath); err != nil {
-		return fmt.Errorf("download failed: %w", err)
+		return wrapUpdateDownloadError("download", err)
 	}
 
 	// Verify checksum if available
 	if checksumURL != "" {
 		if err := s.verifyChecksum(ctx, archivePath, checksumURL); err != nil {
-			return fmt.Errorf("checksum verification failed: %w", err)
+			return wrapUpdateChecksumError(err)
 		}
 	}
 
 	// Extract binary from archive
 	newBinaryPath := filepath.Join(tempDir, "sub2api")
 	if err := s.extractBinary(archivePath, newBinaryPath); err != nil {
-		return fmt.Errorf("extraction failed: %w", err)
+		return infraerrors.InternalServer(
+			"UPDATE_EXTRACT_FAILED",
+			fmt.Sprintf("extraction failed: %s", sanitizeUpdateErrorDetail(err.Error())),
+		).WithCause(err)
 	}
 
 	// Set executable permission before replacement
 	if err := os.Chmod(newBinaryPath, 0755); err != nil {
-		return fmt.Errorf("chmod failed: %w", err)
+		return wrapUpdateFilesystemError(
+			"UPDATE_PERMISSION_DENIED",
+			"UPDATE_CHMOD_FAILED",
+			"chmod failed",
+			exeDir,
+			err,
+		)
 	}
 
 	// Atomic replacement using rename pattern:
@@ -262,16 +320,35 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 
 	// Step 1: Move current binary to backup
 	if err := os.Rename(exePath, backupPath); err != nil {
-		return fmt.Errorf("backup failed: %w", err)
+		return wrapUpdateFilesystemError(
+			"UPDATE_DIR_NOT_WRITABLE",
+			"UPDATE_BACKUP_FAILED",
+			"backup failed",
+			exeDir,
+			err,
+		)
 	}
 
 	// Step 2: Move new binary to target location (atomic, same filesystem)
 	if err := os.Rename(newBinaryPath, exePath); err != nil {
 		// Restore backup on failure
 		if restoreErr := os.Rename(backupPath, exePath); restoreErr != nil {
-			return fmt.Errorf("replace failed and restore failed: %w (restore error: %v)", err, restoreErr)
+			return infraerrors.InternalServer(
+				"UPDATE_REPLACE_AND_RESTORE_FAILED",
+				fmt.Sprintf(
+					"replace failed and restore failed: %s (restore error: %s)",
+					sanitizeUpdateErrorDetail(err.Error()),
+					sanitizeUpdateErrorDetail(restoreErr.Error()),
+				),
+			).WithCause(err)
 		}
-		return fmt.Errorf("replace failed (restored backup): %w", err)
+		return wrapUpdateFilesystemError(
+			"UPDATE_DIR_NOT_WRITABLE",
+			"UPDATE_REPLACE_FAILED",
+			"replace failed (restored backup)",
+			exeDir,
+			err,
+		)
 	}
 
 	// Success - backup file is kept for rollback capability
@@ -281,23 +358,37 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 
 // Rollback restores the previous version
 func (s *UpdateService) Rollback() error {
-	exePath, err := os.Executable()
+	exePath, err := s.executablePath()
 	if err != nil {
-		return fmt.Errorf("failed to get executable path: %w", err)
-	}
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return fmt.Errorf("failed to resolve symlinks: %w", err)
+		return infraerrors.InternalServer(
+			"ROLLBACK_EXECUTABLE_PATH_FAILED",
+			fmt.Sprintf("failed to resolve executable path: %s", sanitizeUpdateErrorDetail(err.Error())),
+		).WithCause(err)
 	}
 
 	backupFile := exePath + ".backup"
-	if _, err := os.Stat(backupFile); os.IsNotExist(err) {
-		return fmt.Errorf("no backup found")
+	if _, err := os.Stat(backupFile); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return infraerrors.NotFound("ROLLBACK_BACKUP_NOT_FOUND", "no backup found; rollback requires a previous in-place update")
+		}
+		return wrapUpdateFilesystemError(
+			"ROLLBACK_PERMISSION_DENIED",
+			"ROLLBACK_STAT_FAILED",
+			"failed to inspect backup file",
+			filepath.Dir(exePath),
+			err,
+		)
 	}
 
 	// Replace current with backup
 	if err := os.Rename(backupFile, exePath); err != nil {
-		return fmt.Errorf("rollback failed: %w", err)
+		return wrapUpdateFilesystemError(
+			"ROLLBACK_DIR_NOT_WRITABLE",
+			"ROLLBACK_FAILED",
+			"rollback failed",
+			filepath.Dir(exePath),
+			err,
+		)
 	}
 
 	return nil
@@ -334,7 +425,10 @@ func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) e
 
 	releases, err := s.fetchRollbackCandidates(ctx)
 	if err != nil {
-		return err
+		return infraerrors.ServiceUnavailable(
+			"UPDATE_FETCH_RELEASES_FAILED",
+			fmt.Sprintf("failed to fetch release list: %s", sanitizeUpdateErrorDetail(err.Error())),
+		).WithCause(err)
 	}
 
 	var match *GitHubRelease
@@ -404,6 +498,9 @@ func (s *UpdateService) fetchLatestRelease(ctx context.Context) (*UpdateInfo, er
 	if err != nil {
 		return nil, err
 	}
+	if release == nil {
+		return nil, fmt.Errorf("empty release response from GitHub")
+	}
 
 	latestVersion := strings.TrimPrefix(release.TagName, "v")
 
@@ -455,24 +552,163 @@ func validateDownloadURL(rawURL string) error {
 		return fmt.Errorf("only HTTPS URLs are allowed")
 	}
 
+	// Reject embedded credentials in download URLs
+	if parsedURL.User != nil {
+		return fmt.Errorf("download URL must not contain credentials")
+	}
+
 	// Check against allowed hosts
-	host := parsedURL.Host
-	// GitHub release URLs can be from github.com or objects.githubusercontent.com
-	if host != allowedDownloadHost &&
-		!strings.HasSuffix(host, "."+allowedDownloadHost) &&
-		host != allowedAssetHost &&
-		!strings.HasSuffix(host, "."+allowedAssetHost) {
+	host := strings.ToLower(parsedURL.Host)
+	// GitHub release URLs can be from github.com, objects.githubusercontent.com, or release-assets.githubusercontent.com
+	if !isAllowedDownloadHost(host) {
 		return fmt.Errorf("download from untrusted host: %s", host)
 	}
 
 	return nil
 }
 
+func isAllowedDownloadHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	for _, allowed := range allowedUpdateDownloadHosts {
+		if host == allowed || strings.HasSuffix(host, "."+allowed) {
+			return true
+		}
+	}
+	return false
+}
+
+func archiveFilenameFromURL(rawURL string) string {
+	if parsed, err := url.Parse(rawURL); err == nil && parsed.Path != "" {
+		base := filepath.Base(parsed.Path)
+		if base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	base := filepath.Base(rawURL)
+	if base == "" || base == "." || base == "/" {
+		return "sub2api-update-archive"
+	}
+	return base
+}
+
+func (s *UpdateService) executablePath() (string, error) {
+	if s.resolveExePath != nil {
+		return s.resolveExePath()
+	}
+	return defaultResolveExecutablePath()
+}
+
+func defaultResolveExecutablePath() (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("failed to get executable path: %w", err)
+	}
+	exePath, err = filepath.EvalSymlinks(exePath)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve symlinks: %w", err)
+	}
+	return exePath, nil
+}
+
+func wrapUpdateCheckError(err error) error {
+	var appErr *infraerrors.ApplicationError
+	if errors.As(err, &appErr) {
+		return err
+	}
+	return infraerrors.ServiceUnavailable(
+		"UPDATE_CHECK_FAILED",
+		fmt.Sprintf("failed to check for updates: %s", sanitizeUpdateErrorDetail(err.Error())),
+	).WithCause(err)
+}
+
+func wrapUpdateFilesystemError(permReason, fallbackReason, action, targetDir string, err error) *infraerrors.ApplicationError {
+	detail := sanitizeUpdateErrorDetail(err.Error())
+	if errors.Is(err, os.ErrPermission) {
+		return infraerrors.Forbidden(
+			permReason,
+			fmt.Sprintf("%s (permission denied; ensure service user has write permission to %s): %s", action, targetDir, detail),
+		).WithCause(err)
+	}
+	return infraerrors.InternalServer(
+		fallbackReason,
+		fmt.Sprintf("%s: %s", action, detail),
+	).WithCause(err)
+}
+
+func isTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func wrapUpdateDownloadError(stage string, err error) *infraerrors.ApplicationError {
+	detail := sanitizeUpdateErrorDetail(err.Error())
+	if isTimeoutError(err) {
+		return infraerrors.GatewayTimeout(
+			"UPDATE_DOWNLOAD_TIMEOUT",
+			fmt.Sprintf("%s timed out: %s", stage, detail),
+		).WithCause(err)
+	}
+	return infraerrors.ServiceUnavailable(
+		"UPDATE_DOWNLOAD_FAILED",
+		fmt.Sprintf("%s failed: %s", stage, detail),
+	).WithCause(err)
+}
+
+func wrapUpdateChecksumError(err error) *infraerrors.ApplicationError {
+	if errors.Is(err, errChecksumDownload) {
+		return wrapUpdateDownloadError("checksum download", err)
+	}
+	return infraerrors.InternalServer(
+		"UPDATE_CHECKSUM_FAILED",
+		fmt.Sprintf("checksum verification failed: %s", sanitizeUpdateErrorDetail(err.Error())),
+	).WithCause(err)
+}
+
+// sanitizeUpdateErrorDetail strips credentials, presigned query strings, and tokens
+// from error details before exposing them in admin-facing ApplicationError messages.
+func sanitizeUpdateErrorDetail(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "unknown error"
+	}
+	cleaned = reUpdateURLUserInfo.ReplaceAllString(cleaned, "${1}***@")
+	cleaned = reUpdateURLQueryString.ReplaceAllString(cleaned, "$1")
+	cleaned = reUpdateBearerToken.ReplaceAllString(cleaned, "Bearer ***")
+	cleaned = reUpdateGitHubToken.ReplaceAllString(cleaned, "gh***")
+	cleaned = logredact.RedactText(
+		cleaned,
+		"token",
+		"secret",
+		"api_key",
+		"apikey",
+		"proxy",
+		"authorization",
+		"sig",
+		"signature",
+		"jwt",
+		"credential",
+		"x-amz-signature",
+		"x-amz-credential",
+		"x-amz-security-token",
+	)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	runes := []rune(cleaned)
+	if len(runes) > maxUpdateErrorDetailLen {
+		return string(runes[:maxUpdateErrorDetailLen]) + "..."
+	}
+	return cleaned
+}
+
 func (s *UpdateService) verifyChecksum(ctx context.Context, filePath, checksumURL string) error {
 	// Download checksums file
 	checksumData, err := s.githubClient.FetchChecksumFile(ctx, checksumURL)
 	if err != nil {
-		return fmt.Errorf("failed to download checksums: %w", err)
+		return fmt.Errorf("%w: %w", errChecksumDownload, err)
 	}
 
 	// Calculate file hash

@@ -24,6 +24,7 @@ export interface AsyncMediaSettingsDTO {
   oss_endpoint: string
   oss_endpoint_masked: string
   oss_endpoint_configured: boolean
+  oss_bucket?: string
   oss_bucket_masked: string
   oss_bucket_configured: boolean
   oss_access_key_id_configured: boolean

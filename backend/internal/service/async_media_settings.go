@@ -180,8 +180,8 @@ func (c *AsyncMediaConfig) HasAnyOSSAccelerateEnabled() bool {
 }
 
 // AsyncMediaSettingsDTO 是管理端 GET 返回的配置视图。
-// 严禁包含任何明文 AccessKeyId / AccessKeySecret / STS RoleARN / 原始 Bucket；
-// 仅面向管理员返回明文 oss_endpoint 与 oss_accelerate_endpoint 以便核对和编辑，同时保留脱敏与配置态字段兼容。
+// 严禁包含任何明文 AccessKeyId / AccessKeySecret / STS RoleARN；
+// 仅面向管理员返回明文 oss_endpoint、oss_accelerate_endpoint 与 oss_bucket 以便核对和编辑，同时保留脱敏与配置态字段兼容。
 type AsyncMediaSettingsDTO struct {
 	GlobalArtifactDeliveryMode      string `json:"global_artifact_delivery_mode"`
 	OSSEnabled                      bool   `json:"oss_enabled"`
@@ -189,6 +189,7 @@ type AsyncMediaSettingsDTO struct {
 	OSSEndpoint                     string `json:"oss_endpoint"`
 	OSSEndpointMasked               string `json:"oss_endpoint_masked"`
 	OSSEndpointConfigured           bool   `json:"oss_endpoint_configured"`
+	OSSBucket                       string `json:"oss_bucket"`
 	OSSBucketMasked                 string `json:"oss_bucket_masked"`
 	OSSBucketConfigured             bool   `json:"oss_bucket_configured"`
 	OSSAccessKeyIDConfigured        bool   `json:"oss_access_key_id_configured"`
@@ -543,6 +544,7 @@ func (s *AsyncMediaSettingsService) toDTO(cfg *AsyncMediaConfig) *AsyncMediaSett
 		OSSEndpoint:                     cfg.OSSEndpoint,
 		OSSEndpointMasked:               maskOSSEndpoint(cfg.OSSEndpoint),
 		OSSEndpointConfigured:           strings.TrimSpace(cfg.OSSEndpoint) != "",
+		OSSBucket:                       cfg.OSSBucket,
 		OSSBucketMasked:                 maskOSSBucket(cfg.OSSBucket),
 		OSSBucketConfigured:             strings.TrimSpace(cfg.OSSBucket) != "",
 		OSSAccessKeyIDConfigured:        strings.TrimSpace(cfg.OSSAccessKeyID) != "",
@@ -867,7 +869,7 @@ func normalizeOSSKeyPrefix(raw, fallback string) (string, error) {
 	return p, nil
 }
 
-// maskOSSBucket 对 Bucket 名称脱敏，严禁在管理端 GET 中返回明文 Bucket。
+// maskOSSBucket 对 Bucket 名称脱敏，用于脱敏兼容字段展示。
 func maskOSSBucket(bucket string) string {
 	b := strings.TrimSpace(bucket)
 	if b == "" {

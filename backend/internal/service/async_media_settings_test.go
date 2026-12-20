@@ -164,6 +164,7 @@ func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T)
 	require.Equal(t, "custom-inputs", dto.OSSUploadPrefix)
 	require.Equal(t, "custom-artifacts", dto.OSSArtifactPrefix)
 	require.Equal(t, rawEndpoint, dto.OSSEndpoint)
+	require.Equal(t, rawBucket, dto.OSSBucket)
 	require.True(t, dto.OSSEndpointConfigured)
 	require.True(t, dto.OSSBucketConfigured)
 	require.True(t, dto.OSSAccessKeyIDConfigured)
@@ -173,12 +174,13 @@ func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T)
 	require.NotEmpty(t, dto.OSSEndpointMasked)
 	require.NotEmpty(t, dto.OSSBucketMasked)
 
-	// 1. 验证管理端 DTO 序列化后严禁泄露任何明文密钥/RoleARN/Bucket（仅管理员可见明文 oss_endpoint / oss_accelerate_endpoint）。
+	// 1. 验证管理端 DTO 序列化后严禁泄露任何明文密钥/RoleARN（仅管理员可见明文 oss_endpoint / oss_accelerate_endpoint / oss_bucket）。
 	dtoBytes, err := json.Marshal(dto)
 	require.NoError(t, err)
 	dtoJSON := string(dtoBytes)
 	require.Contains(t, dtoJSON, `"oss_endpoint":"`+rawEndpoint+`"`)
-	for _, secret := range []string{rawAK, rawSK, rawRoleARN, rawBucket} {
+	require.Contains(t, dtoJSON, `"oss_bucket":"`+rawBucket+`"`)
+	for _, secret := range []string{rawAK, rawSK, rawRoleARN} {
 		require.NotContains(t, dtoJSON, secret, "DTO JSON must not leak %q", secret)
 	}
 
@@ -217,6 +219,7 @@ func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T)
 		ClearOSSSTSRoleARN:         true,
 	})
 	require.NoError(t, err)
+	require.Equal(t, rawBucket, dto2.OSSBucket)
 	require.True(t, dto2.OSSEndpointConfigured)
 	require.True(t, dto2.OSSBucketConfigured)
 	require.True(t, dto2.OSSAccessKeyIDConfigured)
@@ -229,6 +232,7 @@ func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T)
 	require.Equal(t, AsyncArtifactDeliveryModePassthrough, eff3.GlobalArtifactDeliveryMode)
 	require.Equal(t, "https://media2.example.com", eff3.OSSCustomDomain)
 	require.Equal(t, int64(30*1024*1024), eff3.OSSMaxUploadBytes)
+	require.Equal(t, rawBucket, eff3.OSSBucket)
 	require.Equal(t, rawAK, eff3.OSSAccessKeyID)
 	require.Equal(t, rawSK, eff3.OSSAccessKeySecret)
 	require.Empty(t, eff3.OSSSTSRoleARN)
@@ -236,8 +240,25 @@ func TestAsyncMediaSettings_EncryptPersistMaskAndCacheInvalidation(t *testing.T)
 	storedRaw2 := repo.rawValue(SettingKeyAsyncMediaConfig)
 	var stored2 AsyncMediaConfig
 	require.NoError(t, json.Unmarshal([]byte(storedRaw2), &stored2))
+	require.Equal(t, "cipher::"+rawBucket, stored2.OSSBucket)
 	require.Equal(t, "cipher::"+rawSK, stored2.OSSAccessKeySecret)
 	require.Empty(t, stored2.OSSSTSRoleARN)
+
+	// 5. 验证管理员提交新的 oss_bucket（带大小写与前后空白）时归一化小写、加密落库并明文回显。
+	dto3, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSRegion:                  "cn-hangzhou",
+		OSSBucket:                  "  Updated-Media-Bucket-02  ",
+		OSSCustomDomain:            "https://media2.example.com",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "updated-media-bucket-02", dto3.OSSBucket)
+	require.True(t, dto3.OSSBucketConfigured)
+	require.NotEmpty(t, dto3.OSSBucketMasked)
+	var stored3 AsyncMediaConfig
+	require.NoError(t, json.Unmarshal([]byte(repo.rawValue(SettingKeyAsyncMediaConfig)), &stored3))
+	require.Equal(t, "cipher::updated-media-bucket-02", stored3.OSSBucket)
 }
 
 func TestAsyncMediaSettings_RejectsOver50MBAndInvalidConfig(t *testing.T) {
@@ -315,6 +336,7 @@ func TestAsyncMediaSettings_AccelerateConfigEncryptClearMaskAndCompat(t *testing
 	legacyDTO, err := svc.GetSettings(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "https://oss-cn-hangzhou.aliyuncs.com", legacyDTO.OSSEndpoint)
+	require.Equal(t, "legacy-bucket-01", legacyDTO.OSSBucket)
 	require.False(t, legacyDTO.OSSAccelerateEndpointConfigured)
 	require.Empty(t, legacyDTO.OSSAccelerateEndpoint)
 	require.Empty(t, legacyDTO.OSSAccelerateEndpointMasked)
@@ -362,10 +384,12 @@ func TestAsyncMediaSettings_AccelerateConfigEncryptClearMaskAndCompat(t *testing
 	require.True(t, stored.OSSAccelerateUpstreamDownload)
 	require.False(t, stored.OSSAccelerateServerFetch)
 
-	// 校验管理端 DTO 仍绝不泄露 AK / SK / Bucket 明文。
+	// 校验管理端 DTO 仍绝不泄露 AK / SK 明文，且正确回显明文 oss_bucket。
+	require.Equal(t, "legacy-bucket-01", dto.OSSBucket)
 	dtoBytes, err := json.Marshal(dto)
 	require.NoError(t, err)
-	for _, secret := range []string{"LTAI5tLegacyAK", "LegacySK123456", "legacy-bucket-01"} {
+	require.Contains(t, string(dtoBytes), `"oss_bucket":"legacy-bucket-01"`)
+	for _, secret := range []string{"LTAI5tLegacyAK", "LegacySK123456"} {
 		require.NotContains(t, string(dtoBytes), secret)
 	}
 

@@ -1,11 +1,13 @@
 #!/bin/sh
 set -e
 
-# Fix data directory permissions when running as root.
-# Docker named volumes / host bind-mounts may be owned by root,
-# preventing the non-root sub2api user from writing files.
+# Fix application and data directory permissions when running as root.
+# Docker named volumes / host bind-mounts or existing container layers may be owned by root,
+# preventing the non-root sub2api user from writing files or performing in-place updates.
 if [ "$(id -u)" = "0" ]; then
     mkdir -p /app/data
+    # Ensure /app itself is writable by sub2api for in-place binary updates (non-recursive).
+    chown sub2api:sub2api /app 2>/dev/null || true
     # Use || true to avoid failure on read-only mounted files (e.g. config.yaml:ro)
     chown -R sub2api:sub2api /app/data 2>/dev/null || true
     # Re-invoke this script as sub2api so the flag-detection below

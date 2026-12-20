@@ -482,10 +482,11 @@ func TestAliyunOSSDirect_STSAssumeRoleSingleObjectPolicyAndZeroLeak(t *testing.T
 	}
 
 	// 验证长期 AK / SK / RoleARN / 临时 SK / Bucket / Endpoint 均绝不出现在直传响应中，
-	// 管理端 DTO 绝不泄露 AK / SK / RoleARN / 临时 SK / Bucket（仅管理员可见明文 oss_endpoint）。
+	// 管理端 DTO 绝不泄露 AK / SK / RoleARN / 临时 SK（仅管理员可见明文 oss_endpoint 与 oss_bucket）。
 	dto, err := settingsSvc.GetSettings(ctx)
 	require.NoError(t, err)
 	require.Equal(t, rawEndpoint, dto.OSSEndpoint)
+	require.Equal(t, rawBucket, dto.OSSBucket)
 	for name, payload := range map[string]any{
 		"put_response":  putResp,
 		"post_response": postResp,
@@ -499,7 +500,7 @@ func TestAliyunOSSDirect_STSAssumeRoleSingleObjectPolicyAndZeroLeak(t *testing.T
 	}
 	dtoRaw, mErr := json.Marshal(dto)
 	require.NoError(t, mErr)
-	for _, forbidden := range []string{masterAK, masterSK, roleARN, stsTempSK, rawBucket} {
+	for _, forbidden := range []string{masterAK, masterSK, roleARN, stsTempSK} {
 		require.NotContains(t, string(dtoRaw), forbidden, "settings_dto leaked secret %q", forbidden)
 	}
 }
@@ -565,7 +566,7 @@ func TestAliyunOSSDirect_MirrorArtifactEndToEndAndSSRFBlocking(t *testing.T) {
 	require.Equal(t, "/async-artifacts/video/2026/12/19/task_abc123/0.mp4", uploadedPath)
 	require.Equal(t, "video/mp4", uploadedContentType)
 	require.Equal(t, fakeVideoBytes, uploadedBody)
-	require.Equal(t, sha256Hex(fakeVideoBytes), uploadedContentSHA)
+	require.Equal(t, "UNSIGNED-PAYLOAD", uploadedContentSHA)
 	require.True(t, strings.HasPrefix(uploadedAuthHeader, "OSS4-HMAC-SHA256 Credential="+rawAK+"/20261219/cn-hangzhou/oss/aliyun_v4_request,AdditionalHeaders=host,Signature="))
 
 	// 2. 验证非媒体响应（text/html）被拒绝。
@@ -658,7 +659,7 @@ func TestAliyunOSSDirect_TestConnectionAndErrorSanitization(t *testing.T) {
 		OSSSTSRoleARN:      rawRoleARN,
 	})
 
-	// 1. STS + HeadBucket 均成功。
+	// 1. STS + GetBucketLocation (GET /?location) 均成功，并精确复算 V4 签名与 UNSIGNED-PAYLOAD。
 	svc.SetSTSHTTPClient(&http.Client{
 		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			body, _ := json.Marshal(map[string]any{
@@ -674,15 +675,36 @@ func TestAliyunOSSDirect_TestConnectionAndErrorSanitization(t *testing.T) {
 	})
 	svc.SetOSSHTTPClient(&http.Client{
 		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			require.Equal(t, http.MethodHead, req.Method)
-			require.Equal(t, rawBucket+".oss-cn-hangzhou.aliyuncs.com", req.URL.Host)
-			require.True(t, strings.HasPrefix(req.Header.Get("Authorization"), "OSS4-HMAC-SHA256 "))
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+			expectedHost := rawBucket + ".oss-cn-hangzhou.aliyuncs.com"
+			require.Equal(t, http.MethodGet, req.Method)
+			require.Equal(t, expectedHost, req.URL.Host)
+			require.Equal(t, expectedHost, req.Host)
+			require.Equal(t, "/", req.URL.Path)
+			require.Equal(t, "location", req.URL.RawQuery)
+			require.Equal(t, "UNSIGNED-PAYLOAD", req.Header.Get("x-oss-content-sha256"))
+			require.Equal(t, "20261219T083000Z", req.Header.Get("x-oss-date"))
+
+			// 独立复算 GET /?location 的 OSS V4 签名（CanonicalURI="/<bucket>/", CanonicalQuery="location", HashedPayload="UNSIGNED-PAYLOAD"）。
+			canonicalReq := strings.Join([]string{
+				http.MethodGet,
+				"/" + rawBucket + "/",
+				"location",
+				"host:" + expectedHost + "\nx-oss-content-sha256:UNSIGNED-PAYLOAD\nx-oss-date:20261219T083000Z\n",
+				"host",
+				"UNSIGNED-PAYLOAD",
+			}, "\n")
+			sts := "OSS4-HMAC-SHA256\n20261219T083000Z\n20261219/cn-hangzhou/oss/aliyun_v4_request\n" + sha256Hex([]byte(canonicalReq))
+			expectedSig := hex.EncodeToString(hmacSHA256(deriveOSSV4SigningKey(rawSK, "20261219", "cn-hangzhou"), []byte(sts)))
+			expectedAuth := "OSS4-HMAC-SHA256 Credential=" + rawAK + "/20261219/cn-hangzhou/oss/aliyun_v4_request,AdditionalHeaders=host,Signature=" + expectedSig
+			require.Equal(t, expectedAuth, req.Header.Get("Authorization"))
+
+			xmlBody := `<?xml version="1.0" encoding="UTF-8"?><LocationConstraint>oss-cn-hangzhou</LocationConstraint>`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(xmlBody))}, nil
 		}),
 	})
 
 	res := svc.TestOSSConnection(ctx, nil)
-	require.True(t, res.OK)
+	require.True(t, res.OK, res.Message)
 	require.True(t, res.STSVerified)
 
 	// 2. STS 返回包含敏感信息的错误时，返回消息必须彻底脱敏。
@@ -960,7 +982,7 @@ func TestAliyunOSSDirect_AccelerateIndependentSwitchesAndV4Signatures(t *testing
 
 			// 3. 验证 MirrorArtifactToOSS（场景 3 服务器捞回上传 + 场景 4 用户下载）及服务端 PUT OSS V4 签名复算。
 			payload := []byte("fake-mirrored-video-data-for-accel-test")
-			var capturedPutHost, capturedPutPath, capturedPutAuth string
+			var capturedPutHost, capturedPutReqHost, capturedPutPath, capturedPutAuth, capturedPutSHA string
 			svc.SetDownloadHTTPClient(&http.Client{
 				Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 					return &http.Response{
@@ -973,8 +995,10 @@ func TestAliyunOSSDirect_AccelerateIndependentSwitchesAndV4Signatures(t *testing
 			svc.SetOSSHTTPClient(&http.Client{
 				Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 					capturedPutHost = req.URL.Host
+					capturedPutReqHost = req.Host
 					capturedPutPath = req.URL.Path
 					capturedPutAuth = req.Header.Get("Authorization")
+					capturedPutSHA = req.Header.Get("x-oss-content-sha256")
 					return &http.Response{
 						StatusCode: http.StatusOK,
 						Header:     http.Header{},
@@ -986,18 +1010,19 @@ func TestAliyunOSSDirect_AccelerateIndependentSwitchesAndV4Signatures(t *testing
 			mirroredURL, err := svc.MirrorArtifactToOSS(ctx, "https://upstream.example.com/out.mp4", AsyncMediaTypeVideo, "task_accel_01", 0, ".mp4")
 			require.NoError(t, err)
 			require.Equal(t, tc.wantServerPutHost, capturedPutHost)
+			require.Equal(t, tc.wantServerPutHost, capturedPutReqHost)
+			require.Equal(t, "UNSIGNED-PAYLOAD", capturedPutSHA)
 			require.True(t, strings.HasPrefix(mirroredURL, tc.wantMirrorPubPref),
 				"got mirrored URL %q, want prefix %q", mirroredURL, tc.wantMirrorPubPref)
 
-			// 独立复算服务端 PUT 请求的 OSS V4 Authorization 签名（host 为实际写入 Host，Region 为真实 cn-hangzhou）。
-			payloadSHA := sha256Hex(payload)
+			// 独立复算服务端 PUT 请求的 OSS V4 Authorization 签名（HashedPayload 固定为 UNSIGNED-PAYLOAD，host 为实际写入 Host，Region 为真实 cn-hangzhou）。
 			serverCanonical := strings.Join([]string{
 				http.MethodPut,
 				"/" + rawBucket + capturedPutPath,
 				"",
-				"content-type:video/mp4\nhost:" + tc.wantServerPutHost + "\nx-oss-content-sha256:" + payloadSHA + "\nx-oss-date:20261219T083000Z\n",
+				"content-type:video/mp4\nhost:" + tc.wantServerPutHost + "\nx-oss-content-sha256:UNSIGNED-PAYLOAD\nx-oss-date:20261219T083000Z\n",
 				"host",
-				payloadSHA,
+				"UNSIGNED-PAYLOAD",
 			}, "\n")
 			serverSTS := "OSS4-HMAC-SHA256\n20261219T083000Z\n20261219/" + rawRegion + "/oss/aliyun_v4_request\n" + sha256Hex([]byte(serverCanonical))
 			expectedServerSig := hex.EncodeToString(hmacSHA256(deriveOSSV4SigningKey(rawSK, "20261219", rawRegion), []byte(serverSTS)))
@@ -1029,44 +1054,53 @@ func TestAliyunOSSDirect_TestConnectionVerifiesAccelerateEndpointAndSanitizes(t 
 		OSSAccelerateUserDownload: boolPtr(true),
 	})
 
-	var headHosts []string
+	var probedHosts []string
 	svc.SetOSSHTTPClient(&http.Client{
 		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			require.Equal(t, http.MethodHead, req.Method)
+			require.Equal(t, http.MethodGet, req.Method)
+			require.Equal(t, "location", req.URL.RawQuery)
+			require.Equal(t, "UNSIGNED-PAYLOAD", req.Header.Get("x-oss-content-sha256"))
+			require.Equal(t, req.URL.Host, req.Host)
 			require.Contains(t, req.Header.Get("Authorization"), "/20261219/cn-hangzhou/oss/aliyun_v4_request")
-			headHosts = append(headHosts, req.URL.Host)
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+			probedHosts = append(probedHosts, req.URL.Host)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`<LocationConstraint>oss-cn-hangzhou</LocationConstraint>`)),
+			}, nil
 		}),
 	})
 
 	res := svc.TestOSSConnection(ctx, nil)
-	require.True(t, res.OK)
+	require.True(t, res.OK, res.Message)
 	require.False(t, res.STSVerified)
 	require.True(t, res.AccelerateVerified)
 	require.Equal(t, []string{
 		rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
 		rawBucket + ".oss-accelerate-overseas.aliyuncs.com",
-	}, headHosts)
+	}, probedHosts)
 
 	// 2. 草稿覆盖：清空加速端点时回落默认全球加速端点 https://oss-accelerate.aliyuncs.com。
-	headHosts = nil
+	probedHosts = nil
 	resDefault := svc.TestOSSConnection(ctx, &UpdateAsyncMediaSettingsInput{
 		OSSRegion:                  "cn-hangzhou",
 		ClearOSSAccelerateEndpoint: boolPtr(true),
 		OSSAccelerateServerFetch:   boolPtr(true),
 	})
-	require.True(t, resDefault.OK)
+	require.True(t, resDefault.OK, resDefault.Message)
 	require.True(t, resDefault.AccelerateVerified)
 	require.Equal(t, []string{
 		rawBucket + ".oss-cn-hangzhou.aliyuncs.com",
 		rawBucket + ".oss-accelerate.aliyuncs.com",
-	}, headHosts)
+	}, probedHosts)
 
-	// 3. 加速端点 HeadBucket 失败且错误中包含敏感信息时必须返回 ok=false, accelerate_verified=false 并彻底脱敏。
+	// 3. 加速端点探测失败且错误中包含敏感信息时必须返回 ok=false, accelerate_verified=false 并彻底脱敏。
 	svc.SetOSSHTTPClient(&http.Client{
 		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == rawBucket+".oss-cn-hangzhou.aliyuncs.com" {
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`<LocationConstraint>oss-cn-hangzhou</LocationConstraint>`)),
+				}, nil
 			}
 			return nil, io.ErrUnexpectedEOF
 		}),
@@ -1074,7 +1108,7 @@ func TestAliyunOSSDirect_TestConnectionVerifiesAccelerateEndpointAndSanitizes(t 
 	resAccelFail := svc.TestOSSConnection(ctx, nil)
 	require.False(t, resAccelFail.OK)
 	require.False(t, resAccelFail.AccelerateVerified)
-	require.Contains(t, resAccelFail.Message, "accelerate endpoint HeadBucket failed")
+	require.Contains(t, resAccelFail.Message, "OSS accelerate endpoint check failed")
 
 	// 含自定义加速端点、Bucket、AK/SK 的错误文案必须脱敏。
 	sanitized := sanitizeOSSErrorMessage(
@@ -1091,4 +1125,179 @@ func TestAliyunOSSDirect_TestConnectionVerifiesAccelerateEndpointAndSanitizes(t 
 		require.NotContains(t, sanitized, secret)
 	}
 	require.Contains(t, sanitized, "[REDACTED]")
+}
+
+func TestAliyunOSSDirect_ProbeXMLErrorsAccessDeniedFallbackAndRegionMismatch(t *testing.T) {
+	ctx := t.Context()
+	const (
+		rawAK       = "LTAI5tProbeAK0001"
+		rawSK       = "ProbeSecretValue0001"
+		rawRoleARN  = "acs:ram::1234567890123456:role/probe-role"
+		rawBucket   = "probe-test-bucket-01"
+		rawEndpoint = "https://oss-cn-hangzhou.aliyuncs.com"
+	)
+
+	svc, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
+		OSSEnabled:         true,
+		OSSRegion:          "cn-hangzhou",
+		OSSEndpoint:        rawEndpoint,
+		OSSBucket:          rawBucket,
+		OSSAccessKeyID:     rawAK,
+		OSSAccessKeySecret: rawSK,
+	})
+
+	// 1. OSS XML 错误响应（400 / 403 SignatureDoesNotMatch / 403 InvalidAccessKeyId / 404 NoSuchBucket）：
+	//    精确解析 Code 与 Message，绝不触发兜底，且彻底脱敏 AK/SK/RoleARN/Bucket/Endpoint。
+	xmlErrorCases := []struct {
+		name       string
+		statusCode int
+		code       string
+		message    string
+	}{
+		{
+			name:       "http_400_invalid_argument",
+			statusCode: http.StatusBadRequest,
+			code:       "InvalidArgument",
+			message:    "Bad header for AK " + rawAK + " secret " + rawSK + " bucket " + rawBucket,
+		},
+		{
+			name:       "http_403_signature_does_not_match_no_fallback",
+			statusCode: http.StatusForbidden,
+			code:       "SignatureDoesNotMatch",
+			message:    "The request signature we calculated does not match for " + rawAK + " " + rawRoleARN + " at " + rawEndpoint,
+		},
+		{
+			name:       "http_403_invalid_access_key_id_no_fallback",
+			statusCode: http.StatusForbidden,
+			code:       "InvalidAccessKeyId",
+			message:    "The OSS Access Key Id " + rawAK + " does not exist in our records.",
+		},
+		{
+			name:       "http_404_no_such_bucket",
+			statusCode: http.StatusNotFound,
+			code:       "NoSuchBucket",
+			message:    "The specified bucket " + rawBucket + " does not exist.",
+		},
+	}
+
+	for _, tc := range xmlErrorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			callCount := 0
+			svc.SetOSSHTTPClient(&http.Client{
+				Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					callCount++
+					require.Equal(t, http.MethodGet, req.Method)
+					require.Equal(t, "location", req.URL.RawQuery)
+					xmlResp := `<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + tc.code + `</Code><Message>` + tc.message + `</Message><RequestId>REQ-12345</RequestId></Error>`
+					return &http.Response{
+						StatusCode: tc.statusCode,
+						Body:       io.NopCloser(strings.NewReader(xmlResp)),
+					}, nil
+				}),
+			})
+
+			res := svc.TestOSSConnection(ctx, nil)
+			require.False(t, res.OK)
+			require.Equal(t, 1, callCount, "non-AccessDenied error must not trigger ListObjectsV2 fallback")
+			require.Contains(t, res.Message, "OSS bucket connection check failed:")
+			require.Contains(t, res.Message, tc.code)
+			for _, secret := range []string{rawAK, rawSK, rawBucket, rawEndpoint, "oss-cn-hangzhou.aliyuncs.com"} {
+				require.NotContains(t, res.Message, secret, "error message leaked %q", secret)
+			}
+		})
+	}
+
+	// 2. GET /?location 返回 403 AccessDenied 时，自动兜底探测 GET /?list-type=2&max-keys=1 且校验 V4 签名复算，返回 200 视为通过。
+	t.Run("403_access_denied_fallback_list_objects_v2_success", func(t *testing.T) {
+		var queries []string
+		svc.SetOSSHTTPClient(&http.Client{
+			Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, http.MethodGet, req.Method)
+				require.Equal(t, "UNSIGNED-PAYLOAD", req.Header.Get("x-oss-content-sha256"))
+				queries = append(queries, req.URL.RawQuery)
+				if req.URL.RawQuery == "location" {
+					xmlErr := `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>You have no right to access this object because of bucket acl.</Message><RequestId>REQ-LOC-403</RequestId></Error>`
+					return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(xmlErr))}, nil
+				}
+				// 校验兜底请求 URL 参数与 OSS V4 签名精确复算。
+				expectedHost := rawBucket + ".oss-cn-hangzhou.aliyuncs.com"
+				require.Equal(t, "list-type=2&max-keys=1", req.URL.RawQuery)
+				require.Equal(t, expectedHost, req.Host)
+				canonicalReq := strings.Join([]string{
+					http.MethodGet,
+					"/" + rawBucket + "/",
+					"list-type=2&max-keys=1",
+					"host:" + expectedHost + "\nx-oss-content-sha256:UNSIGNED-PAYLOAD\nx-oss-date:20261219T083000Z\n",
+					"host",
+					"UNSIGNED-PAYLOAD",
+				}, "\n")
+				sts := "OSS4-HMAC-SHA256\n20261219T083000Z\n20261219/cn-hangzhou/oss/aliyun_v4_request\n" + sha256Hex([]byte(canonicalReq))
+				expectedSig := hex.EncodeToString(hmacSHA256(deriveOSSV4SigningKey(rawSK, "20261219", "cn-hangzhou"), []byte(sts)))
+				expectedAuth := "OSS4-HMAC-SHA256 Credential=" + rawAK + "/20261219/cn-hangzhou/oss/aliyun_v4_request,AdditionalHeaders=host,Signature=" + expectedSig
+				require.Equal(t, expectedAuth, req.Header.Get("Authorization"))
+
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult></ListBucketResult>`)),
+				}, nil
+			}),
+		})
+
+		res := svc.TestOSSConnection(ctx, nil)
+		require.True(t, res.OK, res.Message)
+		require.Equal(t, []string{"location", "list-type=2&max-keys=1"}, queries)
+	})
+
+	// 3. GET /?location 与兜底 GET /?list-type=2&max-keys=1 均返回 403 AccessDenied 时，给出清晰 RAM 权限指引并脱敏。
+	t.Run("403_access_denied_fallback_also_denied_guidance", func(t *testing.T) {
+		var queries []string
+		svc.SetOSSHTTPClient(&http.Client{
+			Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				queries = append(queries, req.URL.RawQuery)
+				xmlErr := `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>RAM user ` + rawAK + ` denied on ` + rawBucket + `</Message><RequestId>REQ-DENIED</RequestId></Error>`
+				return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(xmlErr))}, nil
+			}),
+		})
+
+		res := svc.TestOSSConnection(ctx, nil)
+		require.False(t, res.OK)
+		require.Equal(t, []string{"location", "list-type=2&max-keys=1"}, queries)
+		require.Contains(t, res.Message, "AccessDenied")
+		require.Contains(t, res.Message, "oss:GetBucketLocation")
+		require.Contains(t, res.Message, "oss:ListObjects")
+		require.NotContains(t, res.Message, rawAK)
+		require.NotContains(t, res.Message, rawBucket)
+	})
+
+	// 4. LocationConstraint 区域不匹配时明确提示，空响应体 200 时兼容通过。
+	t.Run("location_constraint_region_mismatch", func(t *testing.T) {
+		svc.SetOSSHTTPClient(&http.Client{
+			Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0" encoding="UTF-8"?><LocationConstraint>oss-cn-beijing</LocationConstraint>`)),
+				}, nil
+			}),
+		})
+
+		res := svc.TestOSSConnection(ctx, nil)
+		require.False(t, res.OK)
+		require.Contains(t, res.Message, "region mismatch")
+		require.Contains(t, res.Message, "cn-hangzhou")
+		require.Contains(t, res.Message, "cn-beijing")
+	})
+
+	t.Run("location_constraint_empty_body_200_passes", func(t *testing.T) {
+		svc.SetOSSHTTPClient(&http.Client{
+			Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}),
+		})
+
+		res := svc.TestOSSConnection(ctx, nil)
+		require.True(t, res.OK, res.Message)
+	})
 }

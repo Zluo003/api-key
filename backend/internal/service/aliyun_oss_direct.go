@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -42,12 +43,13 @@ const (
 
 	aliyunOSSV4SignatureVersion = "OSS4-HMAC-SHA256"
 	aliyunOSSV4RequestSuffix    = "aliyun_v4_request"
+	aliyunOSSV4UnsignedPayload  = "UNSIGNED-PAYLOAD"
 	aliyunSTSV4MinDurationSec   = 900
 	aliyunSTSAPIVersion         = "2015-04-01"
 
 	defaultAsyncArtifactMirrorMaxBytes  int64 = 512 * 1024 * 1024 // 512 MiB 上游产物下载上限
 	defaultAsyncArtifactDownloadTimeout       = 180 * time.Second
-	emptyPayloadSHA256Hex                     = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	ossErrorBodyReadLimit                     = 4096
 )
 
 var safeTaskIDSegmentPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -181,7 +183,7 @@ func (s *AliyunOSSDirectService) SetSTSHTTPClient(client *http.Client) {
 	}
 }
 
-// SetOSSHTTPClient 注入用于 OSS PUT / HeadBucket 调用的 HTTP 客户端（便于单测 mock）。
+// SetOSSHTTPClient 注入用于 OSS PUT / Bucket 连通性探测调用的 HTTP 客户端（便于单测 mock）。
 func (s *AliyunOSSDirectService) SetOSSHTTPClient(client *http.Client) {
 	if s != nil && client != nil {
 		s.ossHTTPClient = client
@@ -460,11 +462,11 @@ func (s *AliyunOSSDirectService) TestOSSConnection(
 		stsVerified = true
 	}
 
-	if err := s.headOSSBucket(ctx, cfg, now, false); err != nil {
+	if err := s.probeOSSBucket(ctx, cfg, now, false); err != nil {
 		return &TestOSSConnectionResult{
 			OK:          false,
 			STSVerified: stsVerified,
-			Message:     "OSS HeadBucket failed: " + sanitizeOSSErrorMessage(err.Error(), cfg),
+			Message:     "OSS bucket connection check failed: " + sanitizeOSSErrorMessage(err.Error(), cfg),
 		}
 	}
 
@@ -490,12 +492,12 @@ func (s *AliyunOSSDirectService) TestOSSConnection(
 				}
 			}
 		}
-		if err := s.headOSSBucket(ctx, cfg, now, true); err != nil {
+		if err := s.probeOSSBucket(ctx, cfg, now, true); err != nil {
 			return &TestOSSConnectionResult{
 				OK:                 false,
 				STSVerified:        stsVerified,
 				AccelerateVerified: false,
-				Message:            "OSS accelerate endpoint HeadBucket failed: " + sanitizeOSSErrorMessage(err.Error(), cfg),
+				Message:            "OSS accelerate endpoint check failed: " + sanitizeOSSErrorMessage(err.Error(), cfg),
 			}
 		}
 		accelerateVerified = true
@@ -963,6 +965,10 @@ func buildOSSV4PresignedPutURL(
 	if region == "" {
 		return "", errors.New("OSS region is empty")
 	}
+	bucket := strings.TrimSpace(cfg.OSSBucket)
+	if bucket == "" {
+		return "", errors.New("OSS bucket is empty")
+	}
 
 	dateStamp := now.UTC().Format("20060102")
 	isoDate := now.UTC().Format("20060102T150405Z")
@@ -981,7 +987,7 @@ func buildOSSV4PresignedPutURL(
 		queryParams["x-oss-security-token"] = creds.SecurityToken
 	}
 
-	canonicalURI := "/" + cfg.OSSBucket + "/" + ossURIEncode(strings.TrimLeft(objectKey, "/"), false)
+	canonicalURI := "/" + ossURIEncode(bucket, true) + "/" + ossURIEncode(strings.TrimLeft(objectKey, "/"), false)
 	canonicalQuery := buildOSSV4CanonicalQuery(queryParams)
 	canonicalHeaders := fmt.Sprintf(
 		"content-length:%d\ncontent-type:%s\nhost:%s\n",
@@ -996,7 +1002,7 @@ func buildOSSV4PresignedPutURL(
 		canonicalQuery,
 		canonicalHeaders,
 		additionalHeaders,
-		"UNSIGNED-PAYLOAD",
+		aliyunOSSV4UnsignedPayload,
 	}, "\n")
 
 	stringToSign := strings.Join([]string{
@@ -1085,18 +1091,22 @@ func buildOSSV4PostObject(
 	return uploadURL, fields, nil
 }
 
-// signOSSV4RequestHeader 为服务端直连 OSS 的 HTTP 请求（PUT Object / HEAD Bucket）生成 OSS V4 Authorization 头。
+// signOSSV4RequestHeader 为服务端直连 OSS 的 HTTP 请求（PUT Object / GetBucketLocation / ListObjectsV2）生成 OSS V4 Authorization 头。
+// 按阿里云 OSS V4 官方规范，x-oss-content-sha256 与 CanonicalRequest 末行 HashedPayload 仅支持固定字面量 "UNSIGNED-PAYLOAD"。
 func signOSSV4RequestHeader(
 	req *http.Request,
 	cfg *AsyncMediaConfig,
 	creds ossSigningCredentials,
 	canonicalObjectPath string,
-	payloadSHA256 string,
 	now time.Time,
 ) error {
 	region := normalizeOSSRegion(cfg.OSSRegion)
 	if region == "" {
 		return errors.New("OSS region is empty")
+	}
+	bucket := strings.TrimSpace(cfg.OSSBucket)
+	if bucket == "" {
+		return errors.New("OSS bucket is empty")
 	}
 	dateStamp := now.UTC().Format("20060102")
 	isoDate := now.UTC().Format("20060102T150405Z")
@@ -1104,27 +1114,37 @@ func signOSSV4RequestHeader(
 	credential := creds.AccessKeyID + "/" + scope
 
 	req.Header.Set("x-oss-date", isoDate)
-	req.Header.Set("x-oss-content-sha256", payloadSHA256)
-	if strings.TrimSpace(creds.SecurityToken) != "" {
-		req.Header.Set("x-oss-security-token", creds.SecurityToken)
-	}
-
-	hostHeader := req.Host
-	if hostHeader == "" && req.URL != nil {
-		hostHeader = req.URL.Host
-	}
-
-	// OSS V4 CanonicalHeaders：默认包含 content-type、content-md5、所有 x-oss-*，附加签名 host。
-	canonicalHeaderMap := map[string]string{
-		"host":                 strings.TrimSpace(hostHeader),
-		"x-oss-content-sha256": payloadSHA256,
-		"x-oss-date":           isoDate,
-	}
-	if ct := strings.TrimSpace(req.Header.Get("Content-Type")); ct != "" {
-		canonicalHeaderMap["content-type"] = ct
-	}
+	req.Header.Set("x-oss-content-sha256", aliyunOSSV4UnsignedPayload)
 	if st := strings.TrimSpace(creds.SecurityToken); st != "" {
-		canonicalHeaderMap["x-oss-security-token"] = st
+		req.Header.Set("x-oss-security-token", st)
+	}
+
+	hostHeader := strings.TrimSpace(req.Host)
+	if hostHeader == "" && req.URL != nil {
+		hostHeader = strings.TrimSpace(req.URL.Host)
+	}
+	if hostHeader == "" {
+		return errors.New("OSS request host is empty")
+	}
+	// 显式对齐 req.Host，确保 Go http.Client 实际发出的 Host 请求头与 V4 签名完全一致。
+	req.Host = hostHeader
+
+	// OSS V4 CanonicalHeaders：默认包含 content-type、content-md5 及全部 x-oss-*，附加签名 host。
+	canonicalHeaderMap := map[string]string{
+		"host": hostHeader,
+	}
+	for k, vals := range req.Header {
+		lowK := strings.ToLower(k)
+		if lowK != "content-type" && lowK != "content-md5" && !strings.HasPrefix(lowK, "x-oss-") {
+			continue
+		}
+		trimmedVals := make([]string, 0, len(vals))
+		for _, v := range vals {
+			trimmedVals = append(trimmedVals, strings.TrimSpace(v))
+		}
+		if joined := strings.Join(trimmedVals, ","); joined != "" {
+			canonicalHeaderMap[lowK] = joined
+		}
 	}
 
 	headerKeys := make([]string, 0, len(canonicalHeaderMap))
@@ -1140,10 +1160,17 @@ func signOSSV4RequestHeader(
 		_ = headerBuf.WriteByte('\n')
 	}
 
-	canonicalURI := "/" + cfg.OSSBucket + "/" + strings.TrimLeft(canonicalObjectPath, "/")
+	cleanObjectPath := strings.TrimLeft(canonicalObjectPath, "/")
+	canonicalURI := "/" + ossURIEncode(bucket, true) + "/"
+	if cleanObjectPath != "" {
+		canonicalURI += cleanObjectPath
+	}
 	canonicalQuery := ""
 	if req.URL != nil && req.URL.RawQuery != "" {
-		rawValues, _ := url.ParseQuery(req.URL.RawQuery)
+		rawValues, err := url.ParseQuery(req.URL.RawQuery)
+		if err != nil {
+			return fmt.Errorf("parse OSS query string: %w", err)
+		}
 		flat := make(map[string]string, len(rawValues))
 		for k, vals := range rawValues {
 			if len(vals) > 0 {
@@ -1162,7 +1189,7 @@ func signOSSV4RequestHeader(
 		canonicalQuery,
 		headerBuf.String(),
 		additionalHeaders,
-		payloadSHA256,
+		aliyunOSSV4UnsignedPayload,
 	}, "\n")
 
 	stringToSign := strings.Join([]string{
@@ -1180,6 +1207,69 @@ func signOSSV4RequestHeader(
 	)
 	req.Header.Set("Authorization", authValue)
 	return nil
+}
+
+type ossErrorXMLResponse struct {
+	XMLName   xml.Name `xml:"Error"`
+	Code      string   `xml:"Code"`
+	Message   string   `xml:"Message"`
+	RequestID string   `xml:"RequestId"`
+}
+
+type ossLocationConstraintResponse struct {
+	XMLName  xml.Name `xml:"LocationConstraint"`
+	Location string   `xml:",chardata"`
+}
+
+func parseOSSErrorXML(body []byte) (code, message, requestID string) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return "", "", ""
+	}
+	var parsed ossErrorXMLResponse
+	if err := xml.Unmarshal(trimmed, &parsed); err != nil {
+		return "", "", ""
+	}
+	return strings.TrimSpace(parsed.Code), strings.TrimSpace(parsed.Message), strings.TrimSpace(parsed.RequestID)
+}
+
+func parseOSSLocationConstraint(body []byte) string {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var parsed ossLocationConstraintResponse
+	if err := xml.Unmarshal(trimmed, &parsed); err != nil {
+		return ""
+	}
+	return normalizeOSSRegion(parsed.Location)
+}
+
+func formatOSSHTTPError(operation string, statusCode int, body []byte, cfg *AsyncMediaConfig) error {
+	code, msg, _ := parseOSSErrorXML(body)
+	cleanCode := ""
+	if code != "" {
+		cleanCode = sanitizeOSSErrorMessage(code, cfg)
+	}
+	cleanMsg := ""
+	if msg != "" {
+		cleanMsg = sanitizeOSSErrorMessage(msg, cfg)
+	}
+
+	switch {
+	case cleanCode != "" && cleanMsg != "":
+		return fmt.Errorf("OSS %s failed (HTTP %d, %s): %s", operation, statusCode, cleanCode, cleanMsg)
+	case cleanCode != "":
+		return fmt.Errorf("OSS %s failed (HTTP %d, %s)", operation, statusCode, cleanCode)
+	case cleanMsg != "":
+		return fmt.Errorf("OSS %s failed (HTTP %d): %s", operation, statusCode, cleanMsg)
+	}
+
+	raw := strings.TrimSpace(string(body))
+	if raw != "" {
+		return fmt.Errorf("OSS %s failed (HTTP %d): %s", operation, statusCode, sanitizeOSSErrorMessage(raw, cfg))
+	}
+	return fmt.Errorf("OSS %s failed (HTTP %d)", operation, statusCode)
 }
 
 func (s *AliyunOSSDirectService) putObjectToOSS(
@@ -1215,7 +1305,7 @@ func (s *AliyunOSSDirectService) putObjectToOSS(
 		AccessKeyID:     cfg.OSSAccessKeyID,
 		AccessKeySecret: cfg.OSSAccessKeySecret,
 	}
-	if err := signOSSV4RequestHeader(req, cfg, creds, encodedKey, sha256Hex(data), now); err != nil {
+	if err := signOSSV4RequestHeader(req, cfg, creds, encodedKey, now); err != nil {
 		return err
 	}
 
@@ -1230,13 +1320,47 @@ func (s *AliyunOSSDirectService) putObjectToOSS(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("OSS PUT returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, ossErrorBodyReadLimit))
+		return formatOSSHTTPError("PutObject", resp.StatusCode, errBody, cfg)
 	}
 	return nil
 }
 
-func (s *AliyunOSSDirectService) headOSSBucket(ctx context.Context, cfg *AsyncMediaConfig, now time.Time, useAccelerate bool) error {
+func (s *AliyunOSSDirectService) doSignedOSSBucketGet(
+	ctx context.Context,
+	cfg *AsyncMediaConfig,
+	creds ossSigningCredentials,
+	targetURL string,
+	now time.Time,
+) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := signOSSV4RequestHeader(req, cfg, creds, "", now); err != nil {
+		return 0, nil, err
+	}
+
+	client := s.ossHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, ossErrorBodyReadLimit))
+	if readErr != nil {
+		return resp.StatusCode, nil, readErr
+	}
+	return resp.StatusCode, body, nil
+}
+
+// probeOSSBucket 使用阿里云 OSS 官方 GetBucketLocation (GET /?location) 探测 Bucket 连通性与地域一致性；
+// 若因 RAM 子账号缺少 oss:GetBucketLocation 权限返回 403 AccessDenied，则自动尝试 ListObjectsV2 (GET /?list-type=2&max-keys=1) 兜底验证。
+func (s *AliyunOSSDirectService) probeOSSBucket(ctx context.Context, cfg *AsyncMediaConfig, now time.Time, useAccelerate bool) error {
 	var (
 		baseURL string
 		err     error
@@ -1249,32 +1373,57 @@ func (s *AliyunOSSDirectService) headOSSBucket(ctx context.Context, cfg *AsyncMe
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, baseURL+"/", nil)
-	if err != nil {
-		return err
-	}
+
 	creds := ossSigningCredentials{
 		AccessKeyID:     cfg.OSSAccessKeyID,
 		AccessKeySecret: cfg.OSSAccessKeySecret,
 	}
-	if err := signOSSV4RequestHeader(req, cfg, creds, "", emptyPayloadSHA256Hex, now); err != nil {
-		return err
-	}
 
-	client := s.ossHTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	resp, err := client.Do(req)
+	status, body, err := s.doSignedOSSBucketGet(ctx, cfg, creds, baseURL+"/?location", now)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	if status >= http.StatusOK && status < http.StatusMultipleChoices {
+		actualRegion := parseOSSLocationConstraint(body)
+		expectedRegion := normalizeOSSRegion(cfg.OSSRegion)
+		if actualRegion != "" && expectedRegion != "" && actualRegion != expectedRegion {
+			return fmt.Errorf("OSS bucket region mismatch: configured %q, bucket actual location is %q", expectedRegion, actualRegion)
+		}
+		return nil
 	}
-	return nil
+
+	// 仅在 403 AccessDenied 时触发兜底，SignatureDoesNotMatch / InvalidAccessKeyId 等鉴权错误必须立即返回。
+	if status == http.StatusForbidden {
+		errCode, _, _ := parseOSSErrorXML(body)
+		if errCode == "AccessDenied" {
+			fbStatus, fbBody, fbErr := s.doSignedOSSBucketGet(ctx, cfg, creds, baseURL+"/?list-type=2&max-keys=1", now)
+			if fbErr != nil {
+				return fbErr
+			}
+			if fbStatus >= http.StatusOK && fbStatus < http.StatusMultipleChoices {
+				return nil
+			}
+			if fbStatus == http.StatusForbidden {
+				fbCode, fbMsg, _ := parseOSSErrorXML(fbBody)
+				if fbCode == "AccessDenied" {
+					if fbMsg != "" {
+						cleanDetail := sanitizeOSSErrorMessage(fbMsg, cfg)
+						if len(cleanDetail) > 160 {
+							cleanDetail = cleanDetail[:160] + "..."
+						}
+						return fmt.Errorf(
+							"OSS GetBucketLocation and ListObjectsV2 both failed (HTTP 403, AccessDenied): please grant oss:GetBucketLocation or oss:ListObjects permission (%s)",
+							cleanDetail,
+						)
+					}
+					return errors.New("OSS GetBucketLocation and ListObjectsV2 both failed (HTTP 403, AccessDenied): please grant oss:GetBucketLocation or oss:ListObjects permission")
+				}
+			}
+			return formatOSSHTTPError("ListObjectsV2", fbStatus, fbBody, cfg)
+		}
+	}
+
+	return formatOSSHTTPError("GetBucketLocation", status, body, cfg)
 }
 
 // ─── 上游产物防 SSRF 安全下载 ───
@@ -1417,19 +1566,31 @@ func resolveMirroredArtifactExtAndType(mediaType, contentType, extHint, upstream
 // ─── 编码与错误脱敏辅助函数 ───
 
 func buildOSSV4CanonicalQuery(params map[string]string) string {
-	keys := make([]string, 0, len(params))
-	for k := range params {
-		keys = append(keys, k)
+	type queryKV struct {
+		encKey string
+		encVal string
 	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
+	items := make([]queryKV, 0, len(params))
+	for k, v := range params {
 		encKey := ossURIEncode(k, true)
-		val := params[k]
-		if val == "" {
-			parts = append(parts, encKey)
+		encVal := ""
+		if v != "" {
+			encVal = ossURIEncode(v, true)
+		}
+		items = append(items, queryKV{encKey: encKey, encVal: encVal})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].encKey != items[j].encKey {
+			return items[i].encKey < items[j].encKey
+		}
+		return items[i].encVal < items[j].encVal
+	})
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.encVal == "" {
+			parts = append(parts, it.encKey)
 		} else {
-			parts = append(parts, encKey+"="+ossURIEncode(val, true))
+			parts = append(parts, it.encKey+"="+it.encVal)
 		}
 	}
 	return strings.Join(parts, "&")
