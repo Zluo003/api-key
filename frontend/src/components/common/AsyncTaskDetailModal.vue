@@ -164,7 +164,10 @@
           <div class="rounded-lg bg-gray-50 p-2.5 dark:bg-dark-800">
             <div class="text-gray-500 dark:text-gray-400">{{ t('asyncTasks.detail.unitPrice') }}</div>
             <div class="mt-1 font-mono text-sm font-semibold text-gray-900 dark:text-white">
-              ¥{{ formatMoney(task.unit_price) }}
+              ¥{{ formatMoney(task.unit_price) }}<span
+                v-if="task.billing_rule === 'per_token'"
+                class="ml-1 font-sans text-[11px] font-normal text-gray-500 dark:text-gray-400"
+              >{{ t('asyncTasks.detail.perMillionTokensUnit') }}</span>
             </div>
           </div>
           <div class="rounded-lg bg-gray-50 p-2.5 dark:bg-dark-800">
@@ -203,7 +206,17 @@
               {{ formatSeconds(task.input_video_duration_seconds) }}
             </span>
           </div>
-          <div>
+          <div v-if="resolvedTaskTokens > 0 || task.billing_rule === 'per_token'" data-testid="detail-total-tokens">
+            <span class="text-gray-500 dark:text-gray-400">{{ t('asyncTasks.detail.totalTokens') }}:</span>
+            <span class="ml-1.5 font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+              {{
+                resolvedTaskTokens > 0
+                  ? t('asyncTasks.table.tokensUnit', { tokens: formatTokenCount(resolvedTaskTokens) })
+                  : '-'
+              }}
+            </span>
+          </div>
+          <div v-else>
             <span class="text-gray-500 dark:text-gray-400">{{ t('asyncTasks.detail.billingSeconds') }}:</span>
             <span class="ml-1.5 font-mono font-semibold text-primary-600 dark:text-primary-400">
               {{ formatSeconds(task.billing_seconds) }}
@@ -532,6 +545,19 @@ const normalizedProgress = computed(() => {
   return Math.max(0, Math.min(100, Math.round(raw)))
 })
 
+const resolvedTaskTokens = computed(() => {
+  const task = props.task
+  if (!task) return 0
+  if (typeof task.total_tokens === 'number' && Number.isFinite(task.total_tokens) && task.total_tokens > 0) {
+    return Math.round(task.total_tokens)
+  }
+  const summaryTokens = Number(task.request_summary?.total_tokens)
+  if (Number.isFinite(summaryTokens) && summaryTokens > 0) {
+    return Math.round(summaryTokens)
+  }
+  return 0
+})
+
 const showDurationBreakdown = computed(() => {
   const task = props.task
   if (!task) return false
@@ -541,7 +567,9 @@ const showDurationBreakdown = computed(() => {
     task.billing_seconds > 0 ||
     task.actual_duration_seconds > 0 ||
     task.requested_duration_seconds > 0 ||
-    task.input_video_duration_seconds > 0
+    task.input_video_duration_seconds > 0 ||
+    resolvedTaskTokens.value > 0 ||
+    task.billing_rule === 'per_token'
   )
 })
 
@@ -630,6 +658,10 @@ function formatMoney(value: number | null | undefined): string {
   return num.toFixed(4)
 }
 
+function formatTokenCount(value: number): string {
+  return new Intl.NumberFormat('en-US').format(value)
+}
+
 function formatSeconds(value: number | null | undefined): string {
   const num = Number(value ?? 0)
   if (!Number.isFinite(num)) return '-'
@@ -704,6 +736,7 @@ function billingRuleLabel(rule: string): string {
   if (
     rule === 'output_only' ||
     rule === 'output_plus_input' ||
+    rule === 'per_token' ||
     rule === 'audio_ceil_sec' ||
     rule === 'image_tier'
   ) {

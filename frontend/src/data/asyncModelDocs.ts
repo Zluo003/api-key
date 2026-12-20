@@ -1,12 +1,12 @@
 /**
- * 用户侧 13 份多模态模型独立接口文档数据源与 Markdown 生成 / 下载引擎。
+ * 用户侧 14 份多模态模型独立接口文档数据源与 Markdown 生成 / 下载引擎。
  *
  * 覆盖模型（统一标准公开名）：
  * - 异步视频（10）：seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash,
  *                   seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime,
  *                   muse-video-2.0
  * - 异步音频（1）：seed-audio-1.5（关联全部 143 个官方音色）
- * - 异步图片（1）：seedream-5.5（含像素分档与原生图层拆解）
+ * - 异步图片（2）：seedream-5.5（含像素分档与原生图层拆解）、muse-image-2.0（原生 2K · 20 参考图 · 按张计费）
  * - 同步图片（1）：gpt-image（OpenAI gpt-image-* 同步文生图 / 图生图编辑系列）
  */
 
@@ -21,6 +21,7 @@ export type AsyncBillingRule =
   | 'output_plus_input'
   | 'audio_ceil_sec'
   | 'image_tier'
+  | 'image_per_image'
   | 'sync_openai_image'
 
 export interface LocalizedText {
@@ -178,13 +179,41 @@ export interface AsyncModelDocSpec {
 export interface LiveAsyncVideoResolutionPrice {
   without_video_input_price_per_sec?: number
   with_video_input_price_per_sec?: number
+  without_video_input_price_per_million_tokens?: number
+  with_video_input_price_per_million_tokens?: number
 }
 
 export interface LiveAsyncVideoPricing {
+  billing_mode?: 'per_second' | 'per_token'
   video_input_duration_rule?: 'output_only' | 'output_plus_input'
   without_video_input_price_per_sec?: number
   with_video_input_price_per_sec?: number
+  without_video_input_price_per_million_tokens?: number
+  with_video_input_price_per_million_tokens?: number
   resolution_prices?: Partial<Record<'480p' | '720p' | '1080p' | '4k', LiveAsyncVideoResolutionPrice>>
+}
+
+export function isLiveVideoPricingPerToken(vp?: LiveAsyncVideoPricing | null): boolean {
+  if (!vp) return false
+  if (vp.billing_mode === 'per_token') return true
+  if (vp.billing_mode === 'per_second') return false
+  const hasSec =
+    typeof vp.without_video_input_price_per_sec === 'number' ||
+    typeof vp.with_video_input_price_per_sec === 'number' ||
+    Object.values(vp.resolution_prices ?? {}).some(
+      (tier) =>
+        typeof tier?.without_video_input_price_per_sec === 'number' ||
+        typeof tier?.with_video_input_price_per_sec === 'number'
+    )
+  const hasToken =
+    typeof vp.without_video_input_price_per_million_tokens === 'number' ||
+    typeof vp.with_video_input_price_per_million_tokens === 'number' ||
+    Object.values(vp.resolution_prices ?? {}).some(
+      (tier) =>
+        typeof tier?.without_video_input_price_per_million_tokens === 'number' ||
+        typeof tier?.with_video_input_price_per_million_tokens === 'number'
+    )
+  return !hasSec && hasToken
 }
 
 export interface LiveAsyncAudioPricing {
@@ -461,18 +490,18 @@ export const UNIFIED_TASK_ENVELOPE_ROWS: readonly UnifiedTaskEnvelopeRow[] = [
     envelope: { zh: '顶层 JSON 对象直出（无 {code, data}）', en: 'Top-level JSON object (no {code, data})' },
     statusValues: 'queued | in_progress | completed | failed',
     usageNote: {
-      zh: '返回 usage（output_video_duration / billing_seconds / seconds / video_count / billing_rule / input_video_duration?）',
-      en: 'Includes usage (output_video_duration, billing_seconds, seconds, video_count, billing_rule, input_video_duration?)',
+      zh: '返回 usage（output_video_duration / billing_seconds / seconds / video_count / billing_rule / input_video_duration? / total_tokens? / completion_tokens?）',
+      en: 'Includes usage (output_video_duration, billing_seconds, seconds, video_count, billing_rule, input_video_duration?, total_tokens?, completion_tokens?)',
     },
   },
   {
-    mediaType: { zh: '异步图片（seedream-5.5）', en: 'Async Image (seedream-5.5)' },
+    mediaType: { zh: '异步图片（2 款模型：seedream-5.5 / muse-image-2.0）', en: 'Async Image (2 models: seedream-5.5 / muse-image-2.0)' },
     nativeEndpoint: 'GET /v1/images/tasks/{task_id}',
     envelope: { zh: '顶层 JSON 对象直出（无 {code, data}）', en: 'Top-level JSON object (no {code, data})' },
     statusValues: 'queued | in_progress | completed | failed',
     usageNote: {
-      zh: '不返回 usage 对象；按像素档位 / 参考图 / 图层数在账单使用记录中结算',
-      en: 'Does NOT return a usage object; billing is settled by pixel tier / ref images / layers in usage logs',
+      zh: '不返回 usage 对象；按模型对应规则（像素分档 / 图层数或按张计费）在账单使用记录中结算',
+      en: 'Does NOT return a usage object; billing is settled per model rule (pixel tier / layers or per-image) in usage logs',
     },
   },
   {
@@ -704,6 +733,60 @@ done`
   }
 
   if (doc.mediaType === 'image') {
+    if (doc.id === 'muse-image-2.0') {
+      return `# 一体化流程：1) 本地参考图自动直传 OSS -> 2) 自动提交 muse-image-2.0 生图任务(HTTP 202) -> 3) 轮询并下载
+FILE_PATH="./reference.png"
+FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
+[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
+
+# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
+PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"reference.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
+
+UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
+PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
+
+# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
+curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
+  -H "Content-Type: image/png" \\
+  -H "Content-Length: $FILE_SIZE" \\
+  --data-binary "@$FILE_PATH"
+
+# Step 3: 自动带入 PUBLIC_URL 提交 muse-image-2.0 异步生图任务（最多 20 张参考图，返回 HTTP 202 Accepted）
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/images/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-muse-image-upload-001" \\
+  -d "{
+    \\"model\\": \\"muse-image-2.0\\",
+    \\"prompt\\": \\"保持参考图主体细节与质感，将背景替换为自然柔光木质工作室台面，电影级光影\\",
+    \\"aspect_ratio\\": \\"16:9\\",
+    \\"n\\": 1,
+    \\"output_format\\": \\"png\\",
+    \\"reference_images\\": [\\"\${PUBLIC_URL}\\"]
+  }")
+TASK_ID=$(echo "$SUBMIT" | jq -r '.task_id')
+echo "Submitted muse-image-2.0 task: $TASK_ID"
+
+# Step 4: 轮询状态，完成后通过 GET /v1/images/{task_id}/content?index=0 获取成图
+while true; do
+  POLL=$(curl --fail-with-body -sS "${base}/v1/images/tasks/$TASK_ID" \\
+    -H "Authorization: Bearer $API_KEY")
+  STATUS=$(echo "$POLL" | jq -r '.status')
+  echo "status=$STATUS"
+  if [ "$STATUS" = "completed" ]; then
+    echo "Image URL: $(echo "$POLL" | jq -r '.images[0].url')"
+    # 注意：下载路径是 /v1/images/{task_id}/content（跨源 302 跳转切勿附带平台 Authorization 头）
+    curl --fail-with-body -sS -L "${base}/v1/images/$TASK_ID/content?index=0" \\
+      -H "Authorization: Bearer $API_KEY" -o "./output.png"
+    break
+  fi
+  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
+  sleep 2
+done`
+    }
     return `# 一体化流程：1) 本地参考图自动直传 OSS -> 2) 自动提交 seedream-5.5 生图任务(HTTP 202) -> 3) 轮询并下载
 FILE_PATH="./reference.png"
 FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
@@ -904,6 +987,50 @@ while True:
   }
 
   if (doc.mediaType === 'image') {
+    if (doc.id === 'muse-image-2.0') {
+      return `${uploadHelper}
+
+# 1) 客户端自动直传本地参考图至 OSS，拿到 public_url（muse-image-2.0 最多支持 20 张参考图）
+ref_public_url = upload_reference_to_oss("./reference.png", "image", "image/png")
+
+# 2) 自动带入 reference_images 提交任务（HTTP 202 Accepted，支持 Idempotency-Key）
+submit = requests.post(
+    f"{BASE_URL}/v1/images/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "muse-image-2.0",
+        "prompt": "保持参考图主体细节与质感，将背景替换为自然柔光木质工作室台面，电影级光影",
+        "aspect_ratio": "16:9",
+        "n": 1,
+        "output_format": "png",
+        "reference_images": [ref_public_url],
+    },
+    timeout=60,
+)
+submit.raise_for_status()
+task_id = submit.json()["task_id"]
+
+# 3) 轮询任务状态（顶层对象，当前不返回 usage 字段）
+while True:
+    poll = requests.get(
+        f"{BASE_URL}/v1/images/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    result = poll.json()
+    if result["status"] == "completed":
+        print("Image URL:", result["images"][0]["url"])
+        # 或通过 GET /v1/images/{task_id}/content?index=0 下载（非 /v1/images/tasks/{task_id}/content）
+        break
+    if result["status"] == "failed":
+        raise RuntimeError(result.get("error"))
+    time.sleep(2)`
+    }
     return `${uploadHelper}
 
 # 1) 客户端自动直传本地参考图至 OSS，拿到 public_url
@@ -1106,6 +1233,46 @@ export async function generateAudioWithLocalVideo(apiKey: string, videoFile: Fil
   }
 
   if (doc.mediaType === 'image') {
+    if (doc.id === 'muse-image-2.0') {
+      return `${helper}
+
+export async function editMuseImageWithLocalImage(apiKey: string, imageFile: File) {
+  // 1) 自动直传本地参考图获取 public_url（muse-image-2.0 最多支持 20 张参考图）
+  const refUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
+
+  // 2) 自动提交异步图片任务（HTTP 202 Accepted，支持 Idempotency-Key）
+  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'muse-image-2.0',
+      prompt: '保持参考图主体细节与质感，将背景替换为自然柔光木质工作室台面，电影级光影',
+      aspect_ratio: '16:9',
+      n: 1,
+      output_format: 'png',
+      reference_images: [refUrl],
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+
+  // 3) 轮询状态（顶层 JSON，不返回 usage；产物直链位于 images[0].url）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${apiKey}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const result = await pollRes.json()
+    if (result.status === 'completed') return result.images[0].url as string
+    if (result.status === 'failed') throw new Error(result.error?.message || 'Image task failed')
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}`
+    }
     return `${helper}
 
 export async function editSeedreamWithLocalImage(apiKey: string, imageFile: File) {
@@ -1432,6 +1599,8 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
           en: 'cost = actual_output_seconds * resolution_tier_price_per_sec * effective_group_rate',
         }
 
+  const isSeedanceModel = cfg.id.startsWith('seedance-')
+
   const billingDetails: LocalizedText[] =
     cfg.billingRule === 'output_plus_input'
       ? [
@@ -1449,13 +1618,21 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
           },
         ]
       : [
+          ...(isSeedanceModel
+            ? [
+                {
+                  zh: '分组支持「按秒计费（¥/秒）」或「按百万 Token 计费（¥/百万 Tokens，按完成响应中的 usage.total_tokens 结算）」两种模式；实际计费方式与实时单价以「模型广场」及上方「当前可用分组与实时价格」卡片为准。按 Token 计费时提交按估算 Token 预扣，完成后按实际 usage.total_tokens 多退少补，失败 100% 全额退费。',
+                  en: 'Groups offering this model support either per-second billing (¥/sec) or per-token billing (¥/1M Tokens, settled on usage.total_tokens). Check Model Plaza and the Active Groups & Live Pricing cards above for the active billing mode and real-time rates. Under per-token billing, balance is pre-held by estimated tokens at submission, reconciled on actual usage.total_tokens upon completion, and 100% refunded on failure.',
+                },
+              ]
+            : []),
           {
             zh: '是否携带参考视频决定命中的单价档位（无参考视频 / 含参考视频），但参考视频本身时长绝不叠加进计费秒数。',
             en: 'Including reference videos selects the with-video-input tier rate, while reference video duration is never added to billable seconds.',
           },
           {
-            zh: '提交时按请求 duration（默认 5 秒）预扣额度，完成后严格按实际成片秒数多退少补。',
-            en: 'Pre-held by requested duration (default 5s) on submission and reconciled to actual output duration upon completion.',
+            zh: '按秒计费分组在提交时按请求 duration（默认 5 秒）预扣额度，完成后严格按实际成片秒数多退少补。',
+            en: 'Per-second groups pre-hold by requested duration (default 5s) on submission and reconcile to actual output duration upon completion.',
           },
           ...(cfg.allowDraft
             ? [
@@ -2453,8 +2630,12 @@ print("Final 1080p video:", final_result["video_url"])`
         en: 'POST /v1/videos returns HTTP 200 OK top-level JSON; Ark compatibility endpoint GET /api/v3/contents/generations/tasks/{task_id} maps status to queued | running | succeeded | failed.',
       },
       {
-        zh: 'usage 精确包含 output_video_duration、billing_seconds、seconds、video_count、billing_rule（"output_only" | "output_plus_input"），携带参考视频且适用时额外返回 input_video_duration；未完成时 video_count 为 0。',
-        en: 'usage includes output_video_duration, billing_seconds, seconds, video_count, billing_rule ("output_only" | "output_plus_input"), plus optional input_video_duration; video_count is 0 until completed.',
+        zh: isSeedanceModel
+          ? 'usage 包含 output_video_duration、billing_seconds、seconds、video_count、billing_rule（"output_only" | "output_plus_input" | "per_token"），携带参考视频且适用时额外返回 input_video_duration；按 Token 计费或完成响应返回 Token 用量时，按需额外附带 usage.total_tokens 与 usage.completion_tokens（未完成时 video_count 为 0）。'
+          : 'usage 精确包含 output_video_duration、billing_seconds、seconds、video_count、billing_rule（"output_only" | "output_plus_input"），携带参考视频且适用时额外返回 input_video_duration；未完成时 video_count 为 0。',
+        en: isSeedanceModel
+          ? 'usage includes output_video_duration, billing_seconds, seconds, video_count, and billing_rule ("output_only" | "output_plus_input" | "per_token"), plus optional input_video_duration when reference videos apply. When billed per token or reported on completion, usage also includes total_tokens and completion_tokens (video_count is 0 until completed).'
+          : 'usage includes output_video_duration, billing_seconds, seconds, video_count, billing_rule ("output_only" | "output_plus_input"), plus optional input_video_duration; video_count is 0 until completed.',
       },
     ],
     statusMachine,
@@ -3393,7 +3574,7 @@ console.log(await res.json())`
   hasVoicesTable: true,
 }
 
-// ── 1 Image Model: seedream-5.5 ──
+// ── 2 Async Image Models: seedream-5.5 & muse-image-2.0 ──
 
 const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
   id: 'seedream-5.5',
@@ -4127,6 +4308,687 @@ void runLayerDecomposition()`
       solution: {
         zh: '图层拆解时 reference_images 仅保留 1 张公网图片，移除 n 或设为 1，layer_max_count 控制在 2~30',
         en: 'Provide exactly 1 public reference image, keep n <= 1, and keep layer_max_count within 2-30.',
+      },
+    },
+    {
+      condition: { zh: 'HTTP 404 下载路径错误 / HTTP 409 产物未就绪', en: 'HTTP 404 Wrong Download Path / HTTP 409 Artifact Not Ready' },
+      cause: {
+        zh: '请求了不存在的 /v1/images/tasks/{task_id}/content 或 ?index 越界（404），或任务未 completed 前请求下载（409）',
+        en: 'Called non-existent /v1/images/tasks/{task_id}/content or out-of-range ?index (404), or called /content before completed (409).',
+      },
+      solution: {
+        zh: '确认使用 GET /v1/images/{task_id}/content?index=0，且在 status == "completed" 后调用，跨源 302 跳转切勿带平台 Authorization 头',
+        en: 'Use GET /v1/images/{task_id}/content?index=0 after status == "completed"; never forward Authorization across 302 redirects.',
+      },
+    },
+    {
+      condition: { zh: 'invalid_reference_image_url', en: 'invalid_reference_image_url' },
+      cause: { zh: '参考图传入了 Base64 / data: URI 或不可公网访问的内网链接', en: 'Reference image used Base64/data: URI or non-public URL' },
+      solution: {
+        zh: '使用上方一体化流程调用 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取公网 public_url 再提交',
+        en: 'Use the integrated POST /v1/media/upload-presign (<=50MB) flow above to upload to OSS and pass public_url.',
+      },
+    },
+  ],
+}
+
+const MUSE_IMAGE_DOC: AsyncModelDocSpec = {
+  id: 'muse-image-2.0',
+  displayName: 'Muse Image 2.0',
+  mediaType: 'image',
+  platform: 'async_image',
+  supportsIdempotency: true,
+  aliases: ['muse-image-2', 'museimage-2.0', 'museimage-2', 'muse_image_2.0', 'muse_image_2'],
+  badge: { zh: '原生 2K · 20 参考图 · 按张计费', en: 'Native 2K · 20 Ref Images · Per Image' },
+  summary: {
+    zh: 'Muse Image 2.0 异步图像生成与多参考图编辑模型，严格复用统一 /v1/images/tasks 异步图片协议（兼容 /v1/images/generations 与 /v1/images/edits）。原生最高 2K 级画质直出（不做超分/抠图），支持文生图与最多 20 张参考图融合编辑、7 种标准画幅、1~4 张批量生成、output_format / negative_prompt / seed 控制，按实际生成张数计费，不支持图层拆解与内置画风预设。',
+    en: 'Muse Image 2.0 async image generation and multi-reference editing model using the unified /v1/images/tasks protocol (also compatible with /v1/images/generations and /v1/images/edits). Delivers native up-to-2K output directly (no upscaling/cutout), supports text-to-image and up to 20 reference images, 7 standard aspect ratios, n=1-4 batch outputs, output_format / negative_prompt / seed controls, and flat per-image billing (no layer decomposition or built-in style presets).',
+  },
+  protocolNote: {
+    zh: '统一异步图片协议：POST /v1/images/tasks（返回 HTTP 202 Accepted，兼容 POST /v1/images/generations、POST /v1/images/edits）、GET /v1/images/tasks/{task_id}（HTTP 200 顶层对象，不返回 usage；兼容 GET /v1/tasks/{task_id}）、内容下载路径为 GET /v1/images/{task_id}/content?index=N（注意不是 /v1/images/tasks/{task_id}/content），以及 POST /v1/media/upload-presign。支持 Idempotency-Key 与透传 callback_url，不支持取消任务。',
+    en: 'Unified async image protocol: POST /v1/images/tasks (HTTP 202 Accepted; compat POST /v1/images/generations, POST /v1/images/edits), GET /v1/images/tasks/{task_id} (HTTP 200 top-level JSON, no usage object; compat GET /v1/tasks/{task_id}), GET /v1/images/{task_id}/content?index=N (NOT /v1/images/tasks/{task_id}/content), and POST /v1/media/upload-presign. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
+  },
+  resolutions: ['2K'],
+  ratios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
+  supportedModes: ['t2i', 'i2i', 'multi_image_edit', 'batch_generation'],
+  supportsLayerDecomposition: false,
+  assetLimits: {
+    maxImages: 20,
+    notes: {
+      zh: '支持最多 20 张公网 HTTP/HTTPS 参考图片 URL（不支持 Base64 / data: / 内网地址）；本地参考图推荐通过上方 POST /v1/media/upload-presign 一体化直传获取 public_url',
+      en: 'Up to 20 public HTTP/HTTPS reference image URLs (no Base64/data: or private IPs). Upload local files via POST /v1/media/upload-presign above to obtain public_url.',
+    },
+  },
+  billingRule: 'image_per_image',
+  billingTitle: {
+    zh: '按实际生成张数计费（原生最高 2K 直出，可选参考图加价）',
+    en: 'Flat Per-Image Billing (Native up to 2K, optional reference image fee)',
+  },
+  billingFormula: {
+    zh: '实付费用 = (实际生成张数 × 按张单价 + 参考图张数 × 参考图单价) × 分组生效倍率（参考图单价默认 ¥0，即免参考图加价）',
+    en: 'Effective Cost = (actual_output_images * per_image_price + ref_image_count * ref_image_price) * effective_group_rate (ref_image_price defaults to 0 / free)',
+  },
+  billingDetails: [
+    {
+      zh: '按张计费：不区分 1K/2K 像素档位，原生最高 2K 级画质直出，按实际生成图片张数乘以分组配置的按张单价（default_price）及分组生效倍率结算。',
+      en: 'Flat per-image billing: no 1K/2K pixel tiers—native up-to-2K output is billed by actual generated image count multiplied by group per-image price and effective rate.',
+    },
+    {
+      zh: '参考图单价可选（默认 0 元免费）；若分组未单独设置参考图加价，传入 1~20 张参考图不额外收费。',
+      en: 'Reference image surcharge is optional and defaults to 0 (free); passing 1-20 reference images incurs no extra fee unless configured on the group.',
+    },
+    {
+      zh: '预扣与多退少补：提交时按请求张数 n（1~4，默认 1）预扣，任务完成后按实际返回成图张数精准核算，多余额度自动秒退。',
+      en: 'Pre-held by requested n (1-4, default 1) and reconciled to the actual returned image count on completion with automatic instant refund of any excess hold.',
+    },
+    {
+      zh: '任务失败自动 100% 全额退费；成品链接带有效期，请完成后及时保存或通过 GET /v1/images/{task_id}/content?index=N 下载。',
+      en: 'Failed tasks are 100% automatically refunded. Save output images promptly or download via GET /v1/images/{task_id}/content?index=N.',
+    },
+  ],
+  endpoints: [
+    {
+      method: 'POST',
+      path: '/v1/media/upload-presign',
+      compatPaths: ['/v1/uploads/presign'],
+      purpose: { zh: 'OSS 参考图片直传预签名（≤50MB）', en: 'OSS Reference Image Upload Presign (<=50MB)' },
+      description: {
+        zh: '申请单次 OSS 安全直传地址（PUT/POST），客户端直传本地参考图获取公网 public_url 后自动传入 reference_images；仅支持 file_size（上限 52,428,800 字节）',
+        en: 'Requests a single-use OSS presigned URL (PUT/POST) to upload local reference images and obtain public_url (file_size only, <= 52,428,800 bytes).',
+      },
+    },
+    {
+      method: 'POST',
+      path: '/v1/images/tasks',
+      compatPaths: ['/v1/images/generations', '/v1/images/edits'],
+      purpose: { zh: '提交异步生图 / 多参考图编辑任务（HTTP 202）', en: 'Create Async Image / Multi-Ref Edit Task (HTTP 202)' },
+      description: {
+        zh: '异步提交 muse-image-2.0 任务，返回 HTTP 202 Accepted 顶层对象与 task_id；支持 Idempotency-Key 与透传 callback_url；不支持取消任务',
+        en: 'Submits async muse-image-2.0 task and returns HTTP 202 Accepted top-level JSON with task_id. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/images/tasks/{task_id}',
+      compatPaths: ['/v1/images/generations/{task_id}', '/v1/tasks/{task_id}'],
+      purpose: { zh: '查询任务状态与成图结果（免余额校验）', en: 'Query Task Status & Image Results (Zero-Balance OK)' },
+      description: {
+        zh: '返回 HTTP 200 顶层对象（status: queued/in_progress/completed/failed，含 data / images / urls；当前不返回 usage 对象）',
+        en: 'Returns HTTP 200 top-level JSON (queued/in_progress/completed/failed, data/images/urls; does NOT return a usage object).',
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/images/{task_id}/content',
+      purpose: { zh: '下载成品图片（支持 ?index=N）', en: 'Download Output Image (?index=N)' },
+      description: {
+        zh: '真实下载路径为 /v1/images/{task_id}/content（切勿写成 /v1/images/tasks/{task_id}/content！），免余额校验，支持 ?index=0..n-1（默认 0，未就绪返 409）；302 跨源跳转切勿附带平台 Authorization 头',
+        en: 'Exact path is /v1/images/{task_id}/content (NOT /v1/images/tasks/{task_id}/content). Zero-balance OK, supports ?index=0..n-1 (default 0, 409 if not ready); never forward Authorization across 302 redirects.',
+      },
+    },
+  ],
+  specs: [
+    {
+      label: { zh: '标准模型名（model）', en: 'Canonical Model ID' },
+      value: {
+        zh: '`muse-image-2.0`（传入别名 `muse-image-2` 自动归一化为 `muse-image-2.0`）',
+        en: '`muse-image-2.0` (alias `muse-image-2` auto-normalizes to `muse-image-2.0`)',
+      },
+    },
+    {
+      label: { zh: '原生画质与处理范围', en: 'Native Quality & Scope' },
+      value: {
+        zh: '原生最高 **2K** 级画质直出；不做超分/抠图，不使用内置画风预设，不支持图层拆解（`layer`）',
+        en: 'Native up-to-**2K** direct output; no upscaling/cutout, no built-in style presets, no layer decomposition (`layer`).',
+      },
+    },
+    {
+      label: { zh: '支持画幅比例（7 种）', en: 'Supported Aspect Ratios (7)' },
+      value: {
+        zh: '`1:1`（默认）、`16:9`、`9:16`、`4:3`、`3:4`、`3:2`、`2:3`（支持通过 `aspect_ratio`、`ratio` 或 `size` 传入）',
+        en: '`1:1` (default), `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3` (accepted via `aspect_ratio`, `ratio`, or `size`).',
+      },
+    },
+    {
+      label: { zh: '参考图编辑上限', en: 'Reference Image Limit' },
+      value: {
+        zh: '最多 **20** 张公网 HTTP/HTTPS 图片 URL（不支持 Base64 / `data:` / 内网地址）',
+        en: 'Up to **20** public HTTP/HTTPS image URLs (no Base64 / data: or private IPs).',
+      },
+    },
+    {
+      label: { zh: '单次生成张数（n）', en: 'Output Count (n)' },
+      value: {
+        zh: '`1`～`4`（默认 `1`），生成多张时可通过 `GET /v1/images/{task_id}/content?index=0..n-1` 逐张下载',
+        en: '`1`-`4` (default `1`); download each image via `GET /v1/images/{task_id}/content?index=0..n-1`.',
+      },
+    },
+    {
+      label: { zh: '输出格式与控制参数', en: 'Output Format & Controls' },
+      value: {
+        zh: '`output_format` 可选 `png` / `jpeg` / `webp`；支持 `negative_prompt` 与 `seed` 随机种子',
+        en: 'Optional `output_format`: `png` / `jpeg` / `webp`; supports `negative_prompt` and `seed`.',
+      },
+    },
+    {
+      label: { zh: '响应与边界说明', en: 'Response & Policy Boundaries' },
+      value: {
+        zh: '提交返回 `HTTP 202 Accepted`；查询 `GET /v1/images/tasks/{task_id}` **不返回 `usage` 对象**（以账单使用记录按张结算为准）；支持 `Idempotency-Key` 与透传 `callback_url`；**不支持取消任务**',
+        en: 'Submission returns `HTTP 202 Accepted`; `GET /v1/images/tasks/{task_id}` **does not return a `usage` object** (settled per image in billing usage logs). Supports `Idempotency-Key` & forwarded `callback_url`; **non-cancellable**.',
+      },
+    },
+  ],
+  requestParams: [
+    {
+      name: 'model',
+      type: 'string',
+      required: { zh: '必填', en: 'Required' },
+      description: {
+        zh: '填 muse-image-2.0（兼容别名 muse-image-2）',
+        en: 'Use muse-image-2.0 (alias muse-image-2 also accepted)',
+      },
+    },
+    {
+      name: 'prompt',
+      type: 'string',
+      required: { zh: '必填', en: 'Required' },
+      description: {
+        zh: '图片生成或基于多张参考图的编辑描述提示词',
+        en: 'Text prompt describing image generation or reference-based edits.',
+      },
+    },
+    {
+      name: 'aspect_ratio',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: '1:1',
+      aliases: ['ratio', 'size'],
+      description: {
+        zh: '输出画幅比例，仅支持 7 种标准比例：1:1、16:9、9:16、4:3、3:4、3:2、2:3',
+        en: 'Output aspect ratio; 7 supported values: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3.',
+      },
+    },
+    {
+      name: 'reference_images',
+      type: 'string[]',
+      required: { zh: '图生图/多图编辑必填', en: 'Required for editing' },
+      aliases: ['image', 'images', 'image_urls'],
+      description: {
+        zh: '公网 HTTP/HTTPS 图片 URL 数组，最多 20 张（本地图片请先通过 POST /v1/media/upload-presign 直传获取 public_url）',
+        en: 'Public HTTP/HTTPS image URLs (up to 20; upload local files via POST /v1/media/upload-presign first).',
+      },
+    },
+    {
+      name: 'n',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: '1',
+      description: {
+        zh: '单次生成图片张数，范围 1~4（默认 1）',
+        en: 'Number of generated images per request, range 1-4 (default 1).',
+      },
+    },
+    {
+      name: 'output_format',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '输出图片编码格式，可选 png / jpeg / webp',
+        en: 'Optional output image format: png, jpeg, or webp.',
+      },
+    },
+    {
+      name: 'negative_prompt',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '负向提示词，描述希望画面避免出现的元素或瑕疵',
+        en: 'Negative prompt describing elements or artifacts to avoid.',
+      },
+    },
+    {
+      name: 'seed',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '随机种子整数，用于复现相近的画面构图与风格',
+        en: 'Optional integer random seed for reproducible outputs.',
+      },
+    },
+    {
+      name: 'callback_url',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '公网 HTTP/HTTPS 回调地址；网关原样转发至上游（网关自身不主动发送 Webhook 回调，请保留轮询兜底）',
+        en: 'Optional public HTTP/HTTPS webhook URL forwarded verbatim to upstream (the gateway does not send webhooks itself; keep polling).',
+      },
+    },
+  ],
+  aliasNotes: [
+    {
+      zh: '画幅字段兼容：aspect_ratio、ratio、size 三者等价，均支持 1:1 / 16:9 / 9:16 / 4:3 / 3:4 / 3:2 / 2:3 七种比例。',
+      en: 'Aspect ratio aliases: aspect_ratio, ratio, and size are interchangeable for all 7 ratios (1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3).',
+    },
+    {
+      zh: '能力边界：muse-image-2.0 不支持图层拆解（provider_options.layer / layer_max_count），不使用内置画风预设，原生最高 2K 级画质直出。',
+      en: 'Capability boundaries: muse-image-2.0 does NOT support layer decomposition (provider_options.layer / layer_max_count) or built-in style presets; delivers native up-to-2K output directly.',
+    },
+  ],
+  scenarios: [
+    {
+      id: 't2i',
+      title: { zh: '1. 文生图（7 种画幅 + 格式/负向词/种子）', en: '1. Text-to-Image (7 Ratios + Format / Negative Prompt / Seed)' },
+      description: {
+        zh: '指定 model: "muse-image-2.0" 与 7 种标准画幅之一（如 16:9），可结合 output_format、negative_prompt、seed 提交异步生图任务，成功返回 HTTP 202 Accepted。',
+        en: 'Submit async text-to-image with model "muse-image-2.0", one of the 7 aspect ratios (e.g. 16:9), and optional output_format, negative_prompt, and seed; returns HTTP 202 Accepted.',
+      },
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `curl --fail-with-body -X POST "${base}/v1/images/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-muse-image-t2i-001" \\
+  -d '{
+    "model": "muse-image-2.0",
+    "prompt": "雨后东京巷口的暖黄灯笼与湿润石板路倒影，电影级胶片质感，细腻自然光影",
+    "aspect_ratio": "16:9",
+    "n": 1,
+    "output_format": "png",
+    "negative_prompt": "低清晰度, 过曝, 畸形文字, 水印",
+    "seed": 42
+  }'`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import os
+import time
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+HEADERS = {
+    "Authorization": f"Bearer {API_KEY}",
+    "Content-Type": "application/json",
+    "Idempotency-Key": "demo-muse-image-t2i-001",
+}
+
+def run_muse_image(payload: dict, timeout: int = 180) -> dict:
+    # 提交返回 HTTP 202 Accepted
+    r = requests.post(f"{BASE_URL}/v1/images/tasks", headers=HEADERS, json=payload, timeout=60)
+    r.raise_for_status()
+    task_id = r.json()["task_id"]
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        q = requests.get(
+            f"{BASE_URL}/v1/images/tasks/{task_id}",
+            headers={"Authorization": f"Bearer {API_KEY}"},
+            timeout=30,
+        )
+        q.raise_for_status()
+        data = q.json()
+        if data["status"] == "completed":
+            return data
+        if data["status"] == "failed":
+            raise RuntimeError(data.get("error"))
+        time.sleep(2)
+    raise TimeoutError(task_id)
+
+res = run_muse_image({
+    "model": "muse-image-2.0",
+    "prompt": "雨后东京巷口的暖黄灯笼与湿润石板路倒影，电影级胶片质感，细腻自然光影",
+    "aspect_ratio": "16:9",
+    "n": 1,
+    "output_format": "png",
+    "negative_prompt": "低清晰度, 过曝, 畸形文字, 水印",
+    "seed": 42,
+})
+print("Generated image:", res["images"][0]["url"])`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runMuseImageT2I() {
+  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'demo-muse-image-t2i-001',
+    },
+    body: JSON.stringify({
+      model: 'muse-image-2.0',
+      prompt: '雨后东京巷口的暖黄灯笼与湿润石板路倒影，电影级胶片质感，细腻自然光影',
+      aspect_ratio: '16:9',
+      n: 1,
+      output_format: 'png',
+      negative_prompt: '低清晰度, 过曝, 畸形文字, 水印',
+      seed: 42,
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const data = await pollRes.json()
+    if (data.status === 'completed') {
+      console.log('Generated image:', data.images[0].url)
+      return data
+    }
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Image task failed')
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}
+
+void runMuseImageT2I()`
+      },
+    },
+    {
+      id: 'multi-ref-edit',
+      title: { zh: '2. 多参考图编辑与融合（最多 20 张）', en: '2. Multi-Reference Editing & Fusion (up to 20)' },
+      description: {
+        zh: '在 reference_images 中传入 1~20 张公网图片 URL（本地图片推荐走上方一体化 OSS 直传获取 public_url；可用 /v1/images/tasks 或兼容入口 /v1/images/edits）。',
+        en: 'Pass 1-20 public image URLs in reference_images (upload local files via integrated OSS presign above) via /v1/images/tasks or compatible /v1/images/edits.',
+      },
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `curl --fail-with-body -X POST "${base}/v1/images/edits" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-muse-image-edit-001" \\
+  -d '{
+    "model": "muse-image-2.0",
+    "prompt": "保持图 1 人物五官与穿搭，参考图 2 的木质建筑背景与图 3 的柔和午后侧光重新合成半身人像",
+    "aspect_ratio": "3:4",
+    "output_format": "webp",
+    "reference_images": [
+      "https://your-cdn.example.com/subject-1.png",
+      "https://your-cdn.example.com/scene-2.jpg",
+      "https://your-cdn.example.com/lighting-3.jpg"
+    ]
+  }'`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import os
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+resp = requests.post(
+    f"{BASE_URL}/v1/images/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": "demo-muse-image-edit-001",
+    },
+    json={
+        "model": "muse-image-2.0",
+        "prompt": "保持图 1 人物五官与穿搭，参考图 2 的木质建筑背景与图 3 的柔和午后侧光重新合成半身人像",
+        "aspect_ratio": "3:4",
+        "output_format": "webp",
+        "reference_images": [
+            "https://your-cdn.example.com/subject-1.png",
+            "https://your-cdn.example.com/scene-2.jpg",
+            "https://your-cdn.example.com/lighting-3.jpg",
+        ],
+    },
+    timeout=60,
+)
+resp.raise_for_status()
+print("Task submitted (HTTP 202):", resp.json())`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const res = await fetch('${base}/v1/images/tasks', {
+  method: 'POST',
+  headers: {
+    Authorization: \`Bearer \${process.env.API_KEY!}\`,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': 'demo-muse-image-edit-001',
+  },
+  body: JSON.stringify({
+    model: 'muse-image-2.0',
+    prompt: '保持图 1 人物五官与穿搭，参考图 2 的木质建筑背景与图 3 的柔和午后侧光重新合成半身人像',
+    aspect_ratio: '3:4',
+    output_format: 'webp',
+    reference_images: [
+      'https://your-cdn.example.com/subject-1.png',
+      'https://your-cdn.example.com/scene-2.jpg',
+      'https://your-cdn.example.com/lighting-3.jpg',
+    ],
+  }),
+})
+console.log(res.status, await res.json()) // 202`
+      },
+    },
+    {
+      id: 'batch-generation',
+      title: { zh: '3. 批量出图（n: 1~4）与按索引下载', en: '3. Batch Generation (n: 1-4) & Indexed Download' },
+      description: {
+        zh: '通过 n 指定一次生成 1~4 张候选图（兼容 /v1/images/generations 入口），完成后遍历 images[] 或按 ?index=0..n-1 逐张下载。',
+        en: 'Generate 1-4 candidate images in one call via n (also works on /v1/images/generations), then read images[] or download each via ?index=0..n-1.',
+      },
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `# 提交批量生成 4 张（兼容 /v1/images/generations）
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/images/generations" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-muse-image-batch-001" \\
+  -d '{
+    "model": "muse-image-2.0",
+    "prompt": "极简陶瓷香薰瓶产品主图，柔和米白棚拍背景，高端静物摄影",
+    "aspect_ratio": "1:1",
+    "n": 4,
+    "output_format": "jpeg"
+  }')
+TASK_ID=$(echo "$SUBMIT" | jq -r '.task_id')
+
+# 完成后按索引下载全部 4 张（注意下载路径是 /v1/images/{task_id}/content?index=N）
+for IDX in 0 1 2 3; do
+  curl --fail-with-body -sS -L "${base}/v1/images/$TASK_ID/content?index=$IDX" \\
+    -H "Authorization: Bearer $API_KEY" -o "./muse-out-$IDX.jpg"
+done`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import os
+import time
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+submit = requests.post(
+    f"{BASE_URL}/v1/images/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": "demo-muse-image-batch-001",
+    },
+    json={
+        "model": "muse-image-2.0",
+        "prompt": "极简陶瓷香薰瓶产品主图，柔和米白棚拍背景，高端静物摄影",
+        "aspect_ratio": "1:1",
+        "n": 4,
+        "output_format": "jpeg",
+    },
+    timeout=60,
+)
+submit.raise_for_status()
+task_id = submit.json()["task_id"]
+
+while True:
+    # 也支持统一任务查询入口 GET /v1/tasks/{task_id}
+    poll = requests.get(
+        f"{BASE_URL}/v1/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    data = poll.json()
+    if data["status"] == "completed":
+        for idx, item in enumerate(data["images"]):
+            print(f"Image #{idx}:", item["url"])
+        break
+    if data["status"] == "failed":
+        raise RuntimeError(data.get("error"))
+    time.sleep(2)`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runMuseImageBatch() {
+  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'demo-muse-image-batch-001',
+    },
+    body: JSON.stringify({
+      model: 'muse-image-2.0',
+      prompt: '极简陶瓷香薰瓶产品主图，柔和米白棚拍背景，高端静物摄影',
+      aspect_ratio: '1:1',
+      n: 4,
+      output_format: 'jpeg',
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { task_id: taskId } = await submitRes.json()
+
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const data = await pollRes.json()
+    if (data.status === 'completed') return data.urls as string[]
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Batch image task failed')
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}
+
+void runMuseImageBatch()`
+      },
+    },
+  ],
+  submitResponseExample: `{
+  "id": "task_0123456789abcdef01234570",
+  "task_id": "task_0123456789abcdef01234570",
+  "object": "image.generation.task",
+  "model": "muse-image-2.0",
+  "status": "queued",
+  "progress": 0
+}`,
+  queryResponseExample: `{
+  "id": "task_0123456789abcdef01234570",
+  "task_id": "task_0123456789abcdef01234570",
+  "object": "image",
+  "model": "muse-image-2.0",
+  "status": "completed",
+  "progress": 100,
+  "created_at": 1796672400,
+  "completed_at": 1796672422,
+  "data": [
+    {
+      "url": "https://cdn.example.com/images/task_0123456789abcdef01234570.png",
+      "size": "2048x1152"
+    }
+  ],
+  "images": [
+    {
+      "url": "https://cdn.example.com/images/task_0123456789abcdef01234570.png",
+      "size": "2048x1152"
+    }
+  ],
+  "urls": [
+    "https://cdn.example.com/images/task_0123456789abcdef01234570.png"
+  ],
+  "error": null
+}`,
+  responseNotes: [
+    {
+      zh: '提交返回 HTTP 202 Accepted（非 200）；查询 GET /v1/images/tasks/{task_id} 或 GET /v1/tasks/{task_id} 返回 HTTP 200 OK 顶层对象，completed_at 仅在完成后返回。',
+      en: 'Submission returns HTTP 202 Accepted (not 200); GET /v1/images/tasks/{task_id} or GET /v1/tasks/{task_id} returns HTTP 200 OK top-level JSON with completed_at present only after completion.',
+    },
+    {
+      zh: '重要说明：GET /v1/images/tasks/{task_id} 当前不返回 usage 对象，请勿依赖响应中的 usage 字段；实际扣费按生成张数（及可选参考图单价）在账单使用记录中结算。',
+      en: 'Important: GET /v1/images/tasks/{task_id} currently does NOT return a usage object; actual charges are settled per generated image (plus optional reference image fee) in billing usage logs.',
+    },
+    {
+      zh: '内容下载路径纠偏：请使用 GET /v1/images/{task_id}/content?index=N 下载成品图，后端未注册 /v1/images/tasks/{task_id}/content。',
+      en: 'Content path reminder: download artifacts via GET /v1/images/{task_id}/content?index=N (NOT /v1/images/tasks/{task_id}/content).',
+    },
+  ],
+  statusMachine: [
+    {
+      status: 'queued',
+      meaning: { zh: '任务已入队等待调度（提交接口返回 HTTP 202 Accepted）', en: 'Queued and waiting (submission returns HTTP 202 Accepted)' },
+      action: { zh: '建议每 2~5 秒轮询一次', en: 'Poll every 2-5 seconds' },
+    },
+    {
+      status: 'in_progress',
+      meaning: { zh: '图片生成 / 多参考图融合处理中', en: 'Generating image or fusing reference images' },
+      action: { zh: '继续轮询直至终态', en: 'Continue polling until completion' },
+    },
+    {
+      status: 'completed',
+      meaning: { zh: '生成与按张结算全部完成（响应不返回 usage 对象）', en: 'Completed and settled per image (no usage object in query response)' },
+      action: { zh: '读取 images[] / urls[]，或调用 GET /v1/images/{task_id}/content?index=N 下载', en: 'Read images[] / urls[] or download via GET /v1/images/{task_id}/content?index=N' },
+    },
+    {
+      status: 'failed',
+      meaning: { zh: '任务失败，预扣额度自动 100% 退还', en: 'Failed; pre-hold automatically 100% refunded' },
+      action: { zh: '根据 error.code / error.message 修正后重试', en: 'Inspect error.code / error.message and retry' },
+    },
+  ],
+  gatewayNotices: [
+    {
+      title: {
+        zh: '下载路径与无 usage 字段说明',
+        en: 'Exact /content Path & No usage Object in Query',
+      },
+      detail: {
+        zh: '成品下载路径固定为 GET /v1/images/{task_id}/content?index=N（切勿写成 /v1/images/tasks/{task_id}/content）；查询 GET /v1/images/tasks/{task_id} 当前不返回 usage 对象，实际扣费按生成图片张数在账单使用记录中结算。',
+        en: 'Always download via GET /v1/images/{task_id}/content?index=N (NOT /v1/images/tasks/{task_id}/content). GET /v1/images/tasks/{task_id} does not return a usage object; billing is recorded per generated image in usage logs.',
+      },
+    },
+    ...ASYNC_COMMON_BOUNDARIES,
+  ],
+  troubleshooting: [
+    {
+      condition: { zh: 'invalid_aspect_ratio', en: 'invalid_aspect_ratio' },
+      cause: { zh: '传入了不在允许集合内的画幅比例', en: 'Provided aspect_ratio / ratio / size outside the 7 supported values' },
+      solution: {
+        zh: '仅使用 7 种标准画幅之一：1:1、16:9、9:16、4:3、3:4、3:2、2:3',
+        en: 'Use only one of the 7 supported ratios: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3.',
+      },
+    },
+    {
+      condition: { zh: 'invalid_n / too_many_reference_images', en: 'invalid_n / too_many_reference_images' },
+      cause: { zh: '生成张数 n 超出 1~4 范围，或 reference_images 超过 20 张', en: 'Requested n outside 1-4 or more than 20 reference_images' },
+      solution: {
+        zh: '将 n 调整为 1~4 的整数，参考图数量控制在 20 张以内',
+        en: 'Keep n as an integer between 1 and 4, and provide at most 20 reference images.',
+      },
+    },
+    {
+      condition: { zh: 'layer_not_supported', en: 'layer_not_supported' },
+      cause: { zh: '对 muse-image-2.0 传入了图层拆解参数 provider_options.layer', en: 'Passed provider_options.layer to muse-image-2.0' },
+      solution: {
+        zh: 'muse-image-2.0 不支持图层拆解；如需原生透明图层拆解请改用 seedream-5.5',
+        en: 'muse-image-2.0 does not support layer decomposition; use seedream-5.5 for transparent layer splitting.',
       },
     },
     {
@@ -4933,12 +5795,13 @@ data: {"type":"image_generation.completed","b64_json":"iVBORw0KGgo...","size":"1
   ],
 }
 
-// ── Exported Full Catalog (13 Docs: 10 Video + 1 Audio + 1 Async Image + 1 Sync Image) ──
+// ── Exported Full Catalog (14 Docs: 10 Video + 1 Audio + 2 Async Image + 1 Sync Image) ──
 
 export const ASYNC_MODEL_DOCS: readonly AsyncModelDocSpec[] = [
   ...VIDEO_MODEL_DOCS,
   SEED_AUDIO_DOC,
   SEEDREAM_IMAGE_DOC,
+  MUSE_IMAGE_DOC,
   GPT_IMAGE_SYNC_DOC,
 ] as const
 
@@ -4955,10 +5818,21 @@ const MODEL_DOC_INDEX: Record<string, AsyncModelDocSpec> = (() => {
   return index
 })()
 
+const SEEDANCE_OFFICIAL_ALIAS_MAP: Record<string, string> = {
+  'doubao-seedance-2-0-260128': 'seedance-2.0',
+  'doubao-seedance-2-0-fast-260128': 'seedance-2.0-fast',
+  'doubao-seedance-2-0-mini-260615': 'seedance-2.0-mini',
+  'doubao-seedance-2-5-260628': 'seedance-2.5',
+  'doubao-seedance-2-5-flash-261115': 'seedance-2.5-flash',
+  'doubao-seedance-2-6-261215': 'seedance-2.6',
+  'doubao-seedance-2-6-flash-261215': 'seedance-2.6-flash',
+}
+
 export function canonicalizeAsyncModelId(raw: string | null | undefined): string {
   const key = (raw ?? '').trim().toLowerCase()
   if (!key) return ''
   if (MODEL_DOC_INDEX[key]) return MODEL_DOC_INDEX[key].id
+  if (SEEDANCE_OFFICIAL_ALIAS_MAP[key]) return SEEDANCE_OFFICIAL_ALIAS_MAP[key]
   if (key.startsWith('gpt-image-')) return GPT_IMAGE_SYNC_DOC.id
   return key
 }
@@ -4967,6 +5841,8 @@ export function getAsyncModelDoc(modelId: string | null | undefined): AsyncModel
   const key = (modelId ?? '').trim().toLowerCase()
   if (!key) return undefined
   if (MODEL_DOC_INDEX[key]) return MODEL_DOC_INDEX[key]
+  const canonicalSeedance = SEEDANCE_OFFICIAL_ALIAS_MAP[key]
+  if (canonicalSeedance && MODEL_DOC_INDEX[canonicalSeedance]) return MODEL_DOC_INDEX[canonicalSeedance]
   if (key.startsWith('gpt-image-')) return GPT_IMAGE_SYNC_DOC
   return undefined
 }
@@ -5069,6 +5945,9 @@ function parseLiveAsyncPricing(raw: unknown): LiveAsyncPricing | undefined {
   if (isRecord(raw.video)) {
     const v = raw.video
     const videoPricing: LiveAsyncVideoPricing = {}
+    if (v.billing_mode === 'per_token' || v.billing_mode === 'per_second') {
+      videoPricing.billing_mode = v.billing_mode
+    }
     if (v.video_input_duration_rule === 'output_only' || v.video_input_duration_rule === 'output_plus_input') {
       videoPricing.video_input_duration_rule = v.video_input_duration_rule
     }
@@ -5076,6 +5955,15 @@ function parseLiveAsyncPricing(raw: unknown): LiveAsyncPricing | undefined {
     const withSec = toFiniteNumber(v.with_video_input_price_per_sec)
     if (withoutSec !== undefined) videoPricing.without_video_input_price_per_sec = withoutSec
     if (withSec !== undefined) videoPricing.with_video_input_price_per_sec = withSec
+
+    const withoutToken = toFiniteNumber(v.without_video_input_price_per_million_tokens)
+    const withToken = toFiniteNumber(v.with_video_input_price_per_million_tokens)
+    if (withoutToken !== undefined) {
+      videoPricing.without_video_input_price_per_million_tokens = withoutToken
+    }
+    if (withToken !== undefined) {
+      videoPricing.with_video_input_price_per_million_tokens = withToken
+    }
 
     if (isRecord(v.resolution_prices)) {
       const resMap: Partial<Record<'480p' | '720p' | '1080p' | '4k', LiveAsyncVideoResolutionPrice>> = {}
@@ -5085,9 +5973,13 @@ function parseLiveAsyncPricing(raw: unknown): LiveAsyncPricing | undefined {
           const item: LiveAsyncVideoResolutionPrice = {}
           const wo = toFiniteNumber(entry.without_video_input_price_per_sec)
           const wi = toFiniteNumber(entry.with_video_input_price_per_sec)
+          const woToken = toFiniteNumber(entry.without_video_input_price_per_million_tokens)
+          const wiToken = toFiniteNumber(entry.with_video_input_price_per_million_tokens)
           if (wo !== undefined) item.without_video_input_price_per_sec = wo
           if (wi !== undefined) item.with_video_input_price_per_sec = wi
-          if (wo !== undefined || wi !== undefined) {
+          if (woToken !== undefined) item.without_video_input_price_per_million_tokens = woToken
+          if (wiToken !== undefined) item.with_video_input_price_per_million_tokens = wiToken
+          if (wo !== undefined || wi !== undefined || woToken !== undefined || wiToken !== undefined) {
             resMap[resKey] = item
           }
         }
@@ -5355,33 +6247,64 @@ function renderLivePricingMarkdown(
 
     if (doc.mediaType === 'video' && gp.asyncPricing.video) {
       const vp = gp.asyncPricing.video
-      const ruleText =
-        (vp.video_input_duration_rule ?? doc.billingRule) === 'output_plus_input'
-          ? isEn
-            ? 'Output seconds + rounded reference video seconds'
-            : '输出时长 + 四舍五入(参考视频输入时长)'
-          : isEn
-            ? 'Actual output seconds only'
-            : '仅按实际输出秒数结算'
-      lines.push(`- ${isEn ? 'Billing Duration Rule' : '计费时长规则'}：${ruleText}`)
-      lines.push('')
-      lines.push(
-        isEn
-          ? '| Resolution | Without Ref Video (¥/sec) | With Ref Video (¥/sec) |'
-          : '| 分辨率 | 无参考视频（¥/秒） | 含参考视频（¥/秒） |'
-      )
-      lines.push('| --- | ---: | ---: |')
+      const perToken = isLiveVideoPricingPerToken(vp)
       const resKeys = (gp.resolutions?.length ? gp.resolutions : doc.resolutions).filter((r) =>
         ['480p', '720p', '1080p', '4k'].includes(r)
       ) as Array<'480p' | '720p' | '1080p' | '4k'>
 
-      for (const r of resKeys) {
-        const tier = vp.resolution_prices?.[r]
-        const wo = tier?.without_video_input_price_per_sec ?? vp.without_video_input_price_per_sec
-        const wi = tier?.with_video_input_price_per_sec ?? vp.with_video_input_price_per_sec
-        lines.push(`| \`${r}\` | ${formatAsyncPrice(wo, gp.effectiveRate)} | ${formatAsyncPrice(wi, gp.effectiveRate)} |`)
+      if (perToken) {
+        lines.push(
+          `- ${isEn ? 'Billing Mode' : '计费方式'}：${isEn ? 'Per Token (settled by actual usage.total_tokens, CNY / 1M Tokens)' : '按 Token 计费（按实际 usage.total_tokens 结算，人民币元 / 百万 Tokens）'}`
+        )
+        lines.push('')
+        lines.push(
+          isEn
+            ? '| Resolution | Without Ref Video (¥ / 1M Tokens) | With Ref Video (¥ / 1M Tokens) |'
+            : '| 分辨率 | 无参考视频（¥ / 百万 Tokens） | 含参考视频（¥ / 百万 Tokens） |'
+        )
+        lines.push('| --- | ---: | ---: |')
+        const unitSuffix = isEn ? ' / 1M Tokens' : ' / 百万 Tokens'
+        for (const r of resKeys) {
+          const tier = vp.resolution_prices?.[r]
+          const wo =
+            tier?.without_video_input_price_per_million_tokens ??
+            vp.without_video_input_price_per_million_tokens
+          const wi =
+            tier?.with_video_input_price_per_million_tokens ??
+            vp.with_video_input_price_per_million_tokens
+          const woCell =
+            wo !== undefined ? `${formatAsyncPrice(wo, gp.effectiveRate)}${unitSuffix}` : '-'
+          const wiCell =
+            wi !== undefined ? `${formatAsyncPrice(wi, gp.effectiveRate)}${unitSuffix}` : '-'
+          lines.push(`| \`${r}\` | ${woCell} | ${wiCell} |`)
+        }
+        lines.push('')
+      } else {
+        const ruleText =
+          (vp.video_input_duration_rule ?? doc.billingRule) === 'output_plus_input'
+            ? isEn
+              ? 'Output seconds + rounded reference video seconds'
+              : '输出时长 + 四舍五入(参考视频输入时长)'
+            : isEn
+              ? 'Actual output seconds only'
+              : '仅按实际输出秒数结算'
+        lines.push(`- ${isEn ? 'Billing Duration Rule' : '计费时长规则'}：${ruleText}`)
+        lines.push('')
+        lines.push(
+          isEn
+            ? '| Resolution | Without Ref Video (¥/sec) | With Ref Video (¥/sec) |'
+            : '| 分辨率 | 无参考视频（¥/秒） | 含参考视频（¥/秒） |'
+        )
+        lines.push('| --- | ---: | ---: |')
+
+        for (const r of resKeys) {
+          const tier = vp.resolution_prices?.[r]
+          const wo = tier?.without_video_input_price_per_sec ?? vp.without_video_input_price_per_sec
+          const wi = tier?.with_video_input_price_per_sec ?? vp.with_video_input_price_per_sec
+          lines.push(`| \`${r}\` | ${formatAsyncPrice(wo, gp.effectiveRate)} | ${formatAsyncPrice(wi, gp.effectiveRate)} |`)
+        }
+        lines.push('')
       }
-      lines.push('')
     } else if (doc.mediaType === 'audio' && gp.asyncPricing.audio) {
       const ap = gp.asyncPricing.audio
       lines.push(
@@ -5401,21 +6324,36 @@ function renderLivePricingMarkdown(
       const ip = gp.asyncPricing.image
       lines.push(isEn ? '| Billing Item | Effective Unit Price (¥) |' : '| 计费项 | 实付单价（¥） |')
       lines.push('| --- | ---: |')
-      lines.push(
-        `| ${isEn ? 'Reference Image (per input image)' : '输入参考图（每张）'} | ${formatAsyncPrice(ip.reference_image_price, gp.effectiveRate)} |`
-      )
-      lines.push(
-        `| ${isEn ? '1K / 1.5K Output Tier (<= 2,601,123 px)' : '1K / 1.5K 输出档位（≤ 2,601,123 px）'} | ${formatAsyncPrice(ip.price_1k, gp.effectiveRate)} |`
-      )
-      lines.push(
-        `| ${isEn ? '2K Output Tier (<= 4,624,220 px)' : '2K 输出档位（≤ 4,624,220 px）'} | ${formatAsyncPrice(ip.price_2k, gp.effectiveRate)} |`
-      )
-      lines.push(
-        `| ${isEn ? 'Layer Decomposition (per layer / image)' : '图层拆解（每层/张）'} | ${formatAsyncPrice(ip.layer_price, gp.effectiveRate)} |`
-      )
-      lines.push(
-        `| ${isEn ? 'Default Output Price' : '默认输出单价'} | ${formatAsyncPrice(ip.default_price, gp.effectiveRate)} |`
-      )
+      if (doc.billingRule === 'image_per_image') {
+        lines.push(
+          `| ${isEn ? 'Per-Image Output Price (per image)' : '按张单价（每张成图）'} | ${formatAsyncPrice(ip.default_price, gp.effectiveRate)} |`
+        )
+        const refCell =
+          ip.reference_image_price !== undefined && ip.reference_image_price > 0
+            ? formatAsyncPrice(ip.reference_image_price, gp.effectiveRate)
+            : isEn
+              ? 'Free (¥0.00)'
+              : '免费（¥0.00）'
+        lines.push(
+          `| ${isEn ? 'Reference Image (per input image)' : '输入参考图（每张）'} | ${refCell} |`
+        )
+      } else {
+        lines.push(
+          `| ${isEn ? 'Reference Image (per input image)' : '输入参考图（每张）'} | ${formatAsyncPrice(ip.reference_image_price, gp.effectiveRate)} |`
+        )
+        lines.push(
+          `| ${isEn ? '1K / 1.5K Output Tier (<= 2,601,123 px)' : '1K / 1.5K 输出档位（≤ 2,601,123 px）'} | ${formatAsyncPrice(ip.price_1k, gp.effectiveRate)} |`
+        )
+        lines.push(
+          `| ${isEn ? '2K Output Tier (<= 4,624,220 px)' : '2K 输出档位（≤ 4,624,220 px）'} | ${formatAsyncPrice(ip.price_2k, gp.effectiveRate)} |`
+        )
+        lines.push(
+          `| ${isEn ? 'Layer Decomposition (per layer / image)' : '图层拆解（每层/张）'} | ${formatAsyncPrice(ip.layer_price, gp.effectiveRate)} |`
+        )
+        lines.push(
+          `| ${isEn ? 'Default Output Price' : '默认输出单价'} | ${formatAsyncPrice(ip.default_price, gp.effectiveRate)} |`
+        )
+      }
       lines.push('')
     }
   }

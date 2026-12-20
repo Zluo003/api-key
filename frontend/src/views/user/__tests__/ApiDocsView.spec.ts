@@ -273,10 +273,10 @@ describe('ApiDocsView.vue', () => {
     vi.restoreAllMocks()
   })
 
-  it('lists all 13 models (12 async + 1 sync gpt-image) in sidebar and switches docs while syncing route', async () => {
+  it('lists all 14 models (13 async + 1 sync gpt-image) in sidebar and switches docs while syncing route', async () => {
     const { wrapper, router } = await mountApiDocsView('/api-docs')
 
-    expect(wrapper.get('[data-testid="api-docs-total-count"]').text()).toBe('13')
+    expect(wrapper.get('[data-testid="api-docs-total-count"]').text()).toBe('14')
     for (const modelId of ASYNC_MODEL_IDS) {
       expect(wrapper.find(`[data-testid="api-docs-nav-${modelId}"]`).exists()).toBe(true)
     }
@@ -828,5 +828,187 @@ describe('ApiDocsView.vue', () => {
     await wrapper.get('[data-testid="api-docs-copy-md-btn"]').trigger('click')
     const md = mocks.copyToClipboard.mock.calls[0][0] as string
     expect(md).toContain('| 图层拆解（每层/张） | ¥0.03 |')
+  })
+
+  it('renders per_token video group pricing with ¥/百万 Tokens, Per Token rule badge, Markdown export, and zero upstream adapter exposure', async () => {
+    const resp = buildSamplePlazaResponse()
+    resp.groups = [
+      {
+        id: 41,
+        name: '官方 Token 计费视频组',
+        description: 'Seedance Token 计费专线',
+        platform: 'async_video',
+        subscription_type: 'standard',
+        rate_multiplier: 1.0,
+        user_rate_multiplier: 0.5,
+        peak_rate_enabled: false,
+        peak_start: '',
+        peak_end: '',
+        peak_rate_multiplier: 1.0,
+        is_exclusive: false,
+        image_rate_independent: false,
+        image_rate_multiplier: 1.0,
+        video_rate_independent: false,
+        video_rate_multiplier: 1.0,
+        long_context_pricing_enabled: false,
+        models: [
+          {
+            name: 'seedance-2.6',
+            platform: 'async_video',
+            pricing: null,
+            official_pricing: null,
+            media_type: 'video',
+            has_doc: true,
+            pricing_configured: true,
+            resolutions: ['720p', '1080p', '4k'],
+            async_pricing: {
+              video: {
+                billing_mode: 'per_token',
+                without_video_input_price_per_million_tokens: 70,
+                with_video_input_price_per_million_tokens: 42,
+                resolution_prices: {
+                  '720p': {
+                    without_video_input_price_per_million_tokens: 70,
+                    with_video_input_price_per_million_tokens: 42,
+                  },
+                  '1080p': {
+                    without_video_input_price_per_million_tokens: 77,
+                    with_video_input_price_per_million_tokens: 46,
+                  },
+                  '4k': {
+                    without_video_input_price_per_million_tokens: 31,
+                    with_video_input_price_per_million_tokens: 19,
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]
+    mocks.getModelPlaza.mockResolvedValueOnce(resp)
+
+    const { wrapper } = await mountApiDocsView('/api-docs/seedance-2.6')
+    const pricingCard = wrapper.get('[data-testid="api-docs-live-pricing"]')
+    const cardText = pricingCard.text()
+
+    expect(pricingCard.get('[data-testid="api-docs-video-billing-rule"]').text()).toBe('按 Token 计费')
+    expect(cardText).toContain('无参考视频（¥/百万 Tokens）')
+    expect(cardText).toContain('含参考视频（¥/百万 Tokens）')
+    expect(cardText).toContain('¥35.00 / 百万 Tokens') // 70 * 0.5
+    expect(cardText).toContain('¥21.00 / 百万 Tokens') // 42 * 0.5
+    expect(cardText).toContain('¥38.50 / 百万 Tokens') // 77 * 0.5
+    expect(cardText).toContain('¥15.50 / 百万 Tokens') // 31 * 0.5
+    expect(cardText).not.toContain('/ s')
+    expect(cardText).not.toContain('¥/秒')
+    expect(wrapper.text().toLowerCase()).not.toContain('newtoken')
+    expect(wrapper.text().toLowerCase()).not.toContain('maitoken')
+
+    // 复制 Markdown 同样按 Token 渲染且实时价格区不出现 ¥/秒 或上游适配器名
+    await wrapper.get('[data-testid="api-docs-copy-md-btn"]').trigger('click')
+    const md = mocks.copyToClipboard.mock.calls[0][0] as string
+    const livePricingSection = md.slice(
+      md.indexOf('## 二、当前可用分组与实时价格'),
+      md.indexOf('## 三、')
+    )
+    expect(livePricingSection).toContain('按 Token 计费')
+    expect(livePricingSection).toContain('¥ / 百万 Tokens')
+    expect(livePricingSection).toContain('¥35.00 / 百万 Tokens')
+    expect(livePricingSection).toContain('¥15.50 / 百万 Tokens')
+    expect(livePricingSection).not.toContain('¥/秒')
+    expect(md.toLowerCase()).not.toContain('newtoken')
+    expect(md.toLowerCase()).not.toContain('maitoken')
+  })
+
+  it('renders muse-image-2.0 via route & alias with flat per-image pricing, downloads muse-image-2.0-api-doc.md, and hides 1K/2K/layer & oairegbox', async () => {
+    const resp = buildSamplePlazaResponse()
+    resp.groups.push({
+      id: 51,
+      name: 'Muse 异步图片组',
+      description: 'Muse Image 2.0 按张计费',
+      platform: 'async_image',
+      subscription_type: 'standard',
+      rate_multiplier: 1.0,
+      user_rate_multiplier: 1.0,
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1.0,
+      is_exclusive: false,
+      image_rate_independent: false,
+      image_rate_multiplier: 1.0,
+      video_rate_independent: false,
+      video_rate_multiplier: 1.0,
+      long_context_pricing_enabled: false,
+      models: [
+        {
+          name: 'muse-image-2.0',
+          platform: 'async_image',
+          pricing: null,
+          official_pricing: null,
+          media_type: 'image',
+          has_doc: true,
+          pricing_configured: true,
+          async_pricing: {
+            image: {
+              default_price: 0.03,
+              reference_image_price: 0,
+            },
+          },
+        },
+      ],
+    })
+    mocks.getModelPlaza.mockResolvedValueOnce(resp)
+
+    // 通过别名路由 /api-docs/muse-image-2 访问应自动解析至 muse-image-2.0
+    const { wrapper } = await mountApiDocsView('/api-docs/muse-image-2')
+    expect(wrapper.get('[data-testid="api-docs-model-id"]').text()).toBe('muse-image-2.0')
+    expect(wrapper.get('[data-testid="api-docs-model-title"]').text()).toBe('Muse Image 2.0')
+    expect(wrapper.find('[data-testid="api-docs-enabled-badge-muse-image-2.0"]').exists()).toBe(true)
+
+    const pricingCard = wrapper.get('[data-testid="api-docs-live-pricing"]')
+    expect(pricingCard.get('[data-testid="api-docs-image-per-image-rule"]').text()).toBe('按实际生成张数计费')
+    expect(pricingCard.get('[data-testid="api-docs-image-per-image-price-row"]').text()).toContain('¥0.03')
+    expect(pricingCard.get('[data-testid="api-docs-image-ref-price-row"]').text()).toContain('免费（¥0.00）')
+    expect(pricingCard.find('[data-testid="api-docs-image-layer-price-row"]').exists()).toBe(false)
+    expect(pricingCard.text()).not.toContain('1K / 1.5K 档')
+    expect(pricingCard.text()).not.toContain('2K 档')
+
+    // 检查页面文案规范且不泄露 oairegbox
+    expect(wrapper.text()).toContain('/v1/images/tasks')
+    expect(wrapper.text()).toContain('/v1/images/{task_id}/content')
+    expect(wrapper.text()).toContain('output_format')
+    expect(wrapper.text()).toContain('negative_prompt')
+    expect(wrapper.text().toLowerCase()).not.toContain('oairegbox')
+
+    // 一键下载 muse-image-2.0-api-doc.md 与复制 Markdown
+    const createObjectURL = vi.fn().mockReturnValue('blob:muse-img-doc-url')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true, writable: true })
+    const clickSpy = vi.fn()
+    const createdLinks: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName)
+      if (tagName.toLowerCase() === 'a') {
+        el.click = clickSpy
+        createdLinks.push(el as HTMLAnchorElement)
+      }
+      return el
+    }) as typeof document.createElement)
+
+    await wrapper.get('[data-testid="api-docs-download-md-btn"]').trigger('click')
+    expect(createdLinks).toHaveLength(1)
+    expect(createdLinks[0].download).toBe('muse-image-2.0-api-doc.md')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:muse-img-doc-url')
+
+    await wrapper.get('[data-testid="api-docs-copy-md-btn"]').trigger('click')
+    const copiedMd = mocks.copyToClipboard.mock.calls[0][0] as string
+    expect(copiedMd).toContain('Muse Image 2.0 (`muse-image-2.0`)')
+    expect(copiedMd).toContain('| 按张单价（每张成图） | ¥0.03 |')
+    expect(copiedMd).toContain('/v1/media/upload-presign')
+    expect(copiedMd.toLowerCase()).not.toContain('oairegbox')
   })
 })

@@ -537,3 +537,101 @@ func TestResolveEffectiveAsyncAudioAndImagePricing_Precedence(t *testing.T) {
 	require.InDelta(t, 0.0, *pLayerOnly.LayerPrice, 1e-9)
 	require.Nil(t, pLayerOnly.Price1K)
 }
+
+func TestAsyncGroupPricing_PerTokenModeAndIsolation(t *testing.T) {
+	raw := &AsyncGroupPricingConfig{
+		VideoPricing: &AsyncVideoPricing{
+			BillingMode:                  VideoBillingModePerSecond,
+			WithoutVideoInputPricePerSec: AsyncPricePtr(0.5),
+			WithVideoInputPricePerSec:    AsyncPricePtr(0.9),
+		},
+		VideoModelPrices: map[string]*AsyncVideoPricing{
+			"doubao-seedance-2-6-261215": {
+				BillingMode:                            " PER_TOKEN ",
+				WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(70),
+				WithVideoInputPricePerMillionTokens:    AsyncPricePtr(42),
+				ResolutionPrices: map[string]VideoResolutionPricing{
+					"1080P": {
+						WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(77),
+						WithVideoInputPricePerMillionTokens:    AsyncPricePtr(46),
+					},
+					"4K": {
+						WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(31),
+						WithVideoInputPricePerMillionTokens:    AsyncPricePtr(19),
+					},
+				},
+			},
+			// per_token model without any token prices configured: must NOT fall back to per_second VideoPricing!
+			"seedance-2.0": {
+				BillingMode: VideoBillingModePerToken,
+			},
+		},
+	}
+
+	normalized, err := ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncVideo, raw)
+	require.NoError(t, err)
+	require.NotNil(t, normalized)
+	require.Contains(t, normalized.VideoModelPrices, "seedance-2.6")
+	require.NotContains(t, normalized.VideoModelPrices, "doubao-seedance-2-6-261215")
+	require.Equal(t, VideoBillingModePerToken, normalized.VideoModelPrices["seedance-2.6"].BillingMode)
+	require.Contains(t, normalized.VideoModelPrices["seedance-2.6"].ResolutionPrices, "1080p")
+	require.Contains(t, normalized.VideoModelPrices["seedance-2.6"].ResolutionPrices, "4k")
+
+	// Map roundtrip + Clone deep-copy isolation
+	encoded, err := AsyncGroupPricingConfigToMap(normalized)
+	require.NoError(t, err)
+	decoded, err := AsyncGroupPricingConfigFromMap(encoded)
+	require.NoError(t, err)
+	require.Equal(t, normalized, decoded)
+
+	cloned := normalized.Clone()
+	*cloned.VideoModelPrices["seedance-2.6"].ResolutionPrices["4k"].WithoutVideoInputPricePerMillionTokens = 999
+	require.InDelta(t, 31.0, *normalized.VideoModelPrices["seedance-2.6"].ResolutionPrices["4k"].WithoutVideoInputPricePerMillionTokens, 1e-9)
+
+	// Effective resolution & isolation
+	group := &Group{ID: 88, Platform: PlatformAsyncVideo, AsyncPricingConfig: normalized}
+	s26 := ResolveEffectiveAsyncVideoPricing(group, nil, "seedance-2.6")
+	require.Equal(t, VideoBillingModePerToken, s26.BillingMode)
+	p1080, ok := s26.LookupVideoTokenUnitPrice("1080p", false)
+	require.True(t, ok)
+	require.InDelta(t, 77.0, p1080, 1e-9)
+	p720WithVid, ok := s26.LookupVideoTokenUnitPrice("720p", true)
+	require.True(t, ok)
+	require.InDelta(t, 42.0, p720WithVid, 1e-9)
+
+	s20 := ResolveEffectiveAsyncVideoPricing(group, nil, "seedance-2.0")
+	require.Equal(t, VideoBillingModePerToken, s20.BillingMode)
+	require.False(t, hasAsyncVideoPricingValues(s20))
+	_, okS20 := s20.LookupVideoTokenUnitPrice("720p", false)
+	require.False(t, okS20, "unconfigured per_token model must remain unpriced and not inherit per_second default")
+
+	// Rejects invalid billing_mode & negative / NaN per-million-token prices
+	_, err = ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncVideo, &AsyncGroupPricingConfig{
+		VideoModelPrices: map[string]*AsyncVideoPricing{
+			"seedance-2.6": {BillingMode: "per_frame"},
+		},
+	})
+	require.Error(t, err)
+
+	_, err = ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncVideo, &AsyncGroupPricingConfig{
+		VideoModelPrices: map[string]*AsyncVideoPricing{
+			"seedance-2.6": {
+				BillingMode:                            VideoBillingModePerToken,
+				WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(-1),
+			},
+		},
+	})
+	require.Error(t, err)
+
+	_, err = ParseAndNormalizeAsyncGroupPricingConfig(PlatformAsyncVideo, &AsyncGroupPricingConfig{
+		VideoModelPrices: map[string]*AsyncVideoPricing{
+			"seedance-2.6": {
+				BillingMode: VideoBillingModePerToken,
+				ResolutionPrices: map[string]VideoResolutionPricing{
+					"720p": {WithVideoInputPricePerMillionTokens: AsyncPricePtr(math.NaN())},
+				},
+			},
+		},
+	})
+	require.Error(t, err)
+}

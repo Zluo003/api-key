@@ -89,12 +89,13 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     })
   })
 
-  it('covers all 13 model docs (10 async video + 1 async audio + 1 async image + 1 sync gpt-image)', () => {
-    expect(ASYNC_MODEL_DOCS).toHaveLength(13)
+  it('covers all 14 model docs (10 async video + 1 async audio + 2 async image + 1 sync gpt-image)', () => {
+    expect(ASYNC_MODEL_DOCS).toHaveLength(14)
     expect(ASYNC_MODEL_IDS).toEqual([
       ...EXPECTED_VIDEO_MODELS,
       'seed-audio-1.5',
       'seedream-5.5',
+      'muse-image-2.0',
       'gpt-image',
     ])
 
@@ -104,15 +105,17 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     const syncImageDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'sync_image')
     expect(videoDocs).toHaveLength(10)
     expect(audioDocs).toHaveLength(1)
-    expect(imageDocs).toHaveLength(1)
+    expect(imageDocs).toHaveLength(2)
     expect(syncImageDocs).toHaveLength(1)
 
-    // Canonicalization maps legacy sdj-* aliases to seedance-*, muse aliases to muse-video-2.0, and gpt-image-* to gpt-image
+    // Canonicalization maps legacy sdj-* aliases to seedance-*, muse aliases to muse-video-2.0 / muse-image-2.0, and gpt-image-* to gpt-image
     expect(canonicalizeAsyncModelId('sdj-2.6-flash')).toBe('seedance-2.6-flash')
     expect(canonicalizeAsyncModelId('sdj-2.5')).toBe('seedance-2.5')
     expect(getAsyncModelDoc('SDJ-2.0-MINI')?.id).toBe('seedance-2.0-mini')
     expect(canonicalizeAsyncModelId('musevideo-2.0')).toBe('muse-video-2.0')
     expect(getAsyncModelDoc('MUSE_VIDEO_2.0')?.id).toBe('muse-video-2.0')
+    expect(canonicalizeAsyncModelId('muse-image-2')).toBe('muse-image-2.0')
+    expect(getAsyncModelDoc('MUSE-IMAGE-2')?.id).toBe('muse-image-2.0')
     expect(canonicalizeAsyncModelId('gpt-image-2.6-sunburst')).toBe('gpt-image')
     expect(getAsyncModelDoc('gpt-image-2-2026-04-21')?.id).toBe('gpt-image')
     expect(getAsyncModelDoc('gpt-image-future-preview')?.id).toBe('gpt-image')
@@ -146,7 +149,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
 
     // Integrated end-to-end snippets connect upload-presign -> public_url -> task submission -> polling
     const baseUrl = 'https://gw.example.com'
-    for (const modelId of ['seedance-2.6', 'muse-video-2.0', 'seed-audio-1.5', 'seedream-5.5']) {
+    for (const modelId of ['seedance-2.6', 'muse-video-2.0', 'seed-audio-1.5', 'seedream-5.5', 'muse-image-2.0']) {
       const doc = getAsyncModelDoc(modelId)!
       const curl = buildIntegratedUploadCurl(doc, baseUrl)
       const py = buildIntegratedUploadPython(doc, baseUrl)
@@ -372,10 +375,99 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     }
 
     // Non-video async docs should NOT inherit the video-specific no-premature-timeout notice
-    for (const nonVideoId of ['seedream-5.5', 'seed-audio-1.5']) {
+    for (const nonVideoId of ['seedream-5.5', 'muse-image-2.0', 'seed-audio-1.5']) {
       const mdZh = generateModelDocMarkdown(getAsyncModelDoc(nonVideoId)!, { baseUrl, locale: 'zh' })
       expect(mdZh).not.toContain('网关不主动中断正在生成的视频任务')
     }
+  })
+
+  it('captures Muse Image 2.0 unified async image protocol, 7 ratios, 20 ref images, n=1~4, per-image pricing, and zero oairegbox leakage', () => {
+    const doc = getAsyncModelDoc('muse-image-2.0')!
+    expect(doc).toBeDefined()
+    expect(doc.displayName).toBe('Muse Image 2.0')
+    expect(doc.mediaType).toBe('image')
+    expect(doc.platform).toBe('async_image')
+    expect(doc.billingRule).toBe('image_per_image')
+    expect(doc.supportsIdempotency).toBe(true)
+    expect(doc.supportsLayerDecomposition).toBe(false)
+    expect(doc.assetLimits.maxImages).toBe(20)
+    expect(doc.ratios).toEqual(['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'])
+
+    const paths = doc.endpoints.map((e) => e.path)
+    expect(paths).toContain('/v1/media/upload-presign')
+    expect(paths).toContain('/v1/images/tasks')
+    expect(paths).toContain('/v1/images/tasks/{task_id}')
+    expect(paths).toContain('/v1/images/{task_id}/content')
+    const submitEp = doc.endpoints.find((e) => e.path === '/v1/images/tasks')
+    expect(submitEp?.compatPaths).toEqual(['/v1/images/generations', '/v1/images/edits'])
+    const queryEp = doc.endpoints.find((e) => e.path === '/v1/images/tasks/{task_id}')
+    expect(queryEp?.compatPaths).toContain('/v1/tasks/{task_id}')
+
+    const paramNames = doc.requestParams.map((p) => p.name)
+    expect(paramNames).toEqual(
+      expect.arrayContaining([
+        'model',
+        'prompt',
+        'aspect_ratio',
+        'reference_images',
+        'n',
+        'output_format',
+        'negative_prompt',
+        'seed',
+        'callback_url',
+      ])
+    )
+    expect(doc.layerMetadataFields).toBeUndefined()
+
+    const queryJson = JSON.parse(doc.queryResponseExample)
+    expect(queryJson.model).toBe('muse-image-2.0')
+    expect('usage' in queryJson).toBe(false)
+
+    const baseUrl = 'https://gw.example.com'
+    const curlUpload = buildIntegratedUploadCurl(doc, baseUrl)
+    const pyUpload = buildIntegratedUploadPython(doc, baseUrl)
+    const tsUpload = buildIntegratedUploadTypeScript(doc, baseUrl)
+    expect(curlUpload).toContain('muse-image-2.0')
+    expect(curlUpload).toContain('aspect_ratio')
+    expect(pyUpload).toContain('muse-image-2.0')
+    expect(tsUpload).toContain('muse-image-2.0')
+
+    const liveGroups: LiveModelGroupPrice[] = [
+      {
+        groupId: 35,
+        groupName: 'Muse 图片专线',
+        platform: 'async_image',
+        rateMultiplier: 1.0,
+        effectiveRate: 1.0,
+        pricingConfigured: true,
+        mediaType: 'image',
+        asyncPricing: {
+          image: {
+            default_price: 0.03,
+            reference_image_price: 0,
+          },
+        },
+      },
+    ]
+
+    const mdZh = generateModelDocMarkdown(doc, { baseUrl, liveGroupPrices: liveGroups, locale: 'zh' })
+    expect(mdZh).toContain('Muse Image 2.0 (`muse-image-2.0`)')
+    expect(mdZh).toContain('| 按张单价（每张成图） | ¥0.03 |')
+    expect(mdZh).toContain('| 输入参考图（每张） | 免费（¥0.00） |')
+    expect(mdZh).not.toContain('1K / 1.5K 输出档位')
+    expect(mdZh).not.toContain('2K 输出档位')
+    expect(mdZh).not.toContain('图层拆解（每层/张）')
+    expect(mdZh).toContain('output_format')
+    expect(mdZh).toContain('negative_prompt')
+    expect(mdZh).toContain('seed')
+    expect(mdZh).toContain('20')
+    expect(mdZh.toLowerCase()).not.toContain('oairegbox')
+
+    const mdEn = generateModelDocMarkdown(doc, { baseUrl, liveGroupPrices: liveGroups, locale: 'en' })
+    expect(mdEn).toContain('| Per-Image Output Price (per image) | ¥0.03 |')
+    expect(mdEn).toContain('| Reference Image (per input image) | Free (¥0.00) |')
+    expect(mdEn).not.toContain('1K / 1.5K Output Tier')
+    expect(mdEn.toLowerCase()).not.toContain('oairegbox')
   })
 
   it('captures Seedream 5.5 exact /v1/images/{task_id}/content path, HTTP 202, no usage field, Idempotency-Key, and layer decomposition', () => {
@@ -637,6 +729,8 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       'passthrough',
       'sdj-',
       'mai-token',
+      'oairegbox',
+      'Oairegbox',
       '即梦',
     ]
     for (const doc of ASYNC_MODEL_DOCS) {
@@ -841,5 +935,126 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     collectI18nCompileErrors(zhApiDocs, 'zh', errors)
     collectI18nCompileErrors(enApiDocs, 'en', errors)
     expect(errors).toEqual([])
+  })
+
+  it('documents per-token billing & usage.total_tokens across all 7 Seedance docs and renders per-token live pricing in ZH/EN Markdown without exposing upstream adapters', () => {
+    const seedanceModels = [
+      ['seedance-2.0', 'doubao-seedance-2-0-260128'],
+      ['seedance-2.0-fast', 'doubao-seedance-2-0-fast-260128'],
+      ['seedance-2.0-mini', 'doubao-seedance-2-0-mini-260615'],
+      ['seedance-2.5', 'doubao-seedance-2-5-260628'],
+      ['seedance-2.5-flash', 'doubao-seedance-2-5-flash-261115'],
+      ['seedance-2.6', 'doubao-seedance-2-6-261215'],
+      ['seedance-2.6-flash', 'doubao-seedance-2-6-flash-261215'],
+    ] as const
+
+    // 统一响应包络说明包含 total_tokens? / completion_tokens?
+    const videoEnvelope = UNIFIED_TASK_ENVELOPE_ROWS[0]
+    expect(videoEnvelope.usageNote.zh).toContain('total_tokens?')
+    expect(videoEnvelope.usageNote.zh).toContain('completion_tokens?')
+    expect(videoEnvelope.usageNote.en).toContain('total_tokens?')
+    expect(videoEnvelope.usageNote.en).toContain('completion_tokens?')
+
+    for (const [canonical, officialAlias] of seedanceModels) {
+      expect(canonicalizeAsyncModelId(officialAlias)).toBe(canonical)
+      const doc = getAsyncModelDoc(officialAlias)
+      expect(doc?.id).toBe(canonical)
+
+      const billingTextZh = doc!.billingDetails.map((d) => d.zh).join('\n')
+      const billingTextEn = doc!.billingDetails.map((d) => d.en).join('\n')
+      expect(billingTextZh).toContain('usage.total_tokens')
+      expect(billingTextZh).toContain('百万 Token')
+      expect(billingTextEn).toContain('usage.total_tokens')
+      expect(billingTextEn).toContain('1M Tokens')
+
+      const respNotesZh = (doc!.responseNotes ?? []).map((n) => n.zh).join('\n')
+      const respNotesEn = (doc!.responseNotes ?? []).map((n) => n.en).join('\n')
+      expect(respNotesZh).toContain('usage.total_tokens')
+      expect(respNotesZh).toContain('usage.completion_tokens')
+      expect(respNotesZh).toContain('"per_token"')
+      expect(respNotesEn).toContain('total_tokens')
+      expect(respNotesEn).toContain('completion_tokens')
+      expect(respNotesEn).toContain('"per_token"')
+    }
+
+    // 提取模型广场按 Token 定价并验证中英文 Markdown 导出
+    const extracted = extractLiveModelGroupPrices({
+      groups: [
+        {
+          id: 55,
+          name: 'Seedance Token 分组',
+          platform: 'async_video',
+          rate_multiplier: 1.0,
+          user_rate_multiplier: 0.5,
+          models: [
+            {
+              name: 'seedance-2.5',
+              platform: 'async_video',
+              media_type: 'video',
+              pricing_configured: true,
+              resolutions: ['480p', '720p', '1080p', '4k'],
+              async_pricing: {
+                video: {
+                  billing_mode: 'per_token',
+                  without_video_input_price_per_million_tokens: 70,
+                  with_video_input_price_per_million_tokens: 42,
+                  resolution_prices: {
+                    '720p': {
+                      without_video_input_price_per_million_tokens: 70,
+                      with_video_input_price_per_million_tokens: 42,
+                    },
+                    '4k': {
+                      without_video_input_price_per_million_tokens: 31,
+                      with_video_input_price_per_million_tokens: 19,
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    const liveGroups: LiveModelGroupPrice[] = extracted['seedance-2.5']
+    expect(liveGroups).toHaveLength(1)
+    expect(liveGroups[0].asyncPricing?.video?.billing_mode).toBe('per_token')
+    expect(liveGroups[0].asyncPricing?.video?.without_video_input_price_per_million_tokens).toBe(70)
+    expect(liveGroups[0].asyncPricing?.video?.resolution_prices?.['4k']?.with_video_input_price_per_million_tokens).toBe(19)
+
+    const doc25 = getAsyncModelDoc('seedance-2.5')!
+    const mdZh = generateModelDocMarkdown(doc25, {
+      baseUrl: 'https://gw.example.com',
+      locale: 'zh',
+      liveGroupPrices: liveGroups,
+    })
+    const livePricingSectionZh = mdZh.slice(
+      mdZh.indexOf('## 二、当前可用分组与实时价格'),
+      mdZh.indexOf('## 三、')
+    )
+    expect(livePricingSectionZh).toContain('按 Token 计费')
+    expect(livePricingSectionZh).toContain('| 分辨率 | 无参考视频（¥ / 百万 Tokens） | 含参考视频（¥ / 百万 Tokens） |')
+    expect(livePricingSectionZh).toContain('| `480p` | ¥35.00 / 百万 Tokens | ¥21.00 / 百万 Tokens |')
+    expect(livePricingSectionZh).toContain('| `4k` | ¥15.50 / 百万 Tokens | ¥9.50 / 百万 Tokens |')
+    expect(livePricingSectionZh).not.toContain('¥/秒')
+    expect(mdZh.toLowerCase()).not.toContain('newtoken')
+    expect(mdZh.toLowerCase()).not.toContain('maitoken')
+
+    const mdEn = generateModelDocMarkdown(doc25, {
+      baseUrl: 'https://gw.example.com',
+      locale: 'en',
+      liveGroupPrices: liveGroups,
+    })
+    const livePricingSectionEn = mdEn.slice(
+      mdEn.indexOf('## 2. Live Group Availability & Pricing'),
+      mdEn.indexOf('## 3.')
+    )
+    expect(livePricingSectionEn).toContain('Per Token')
+    expect(livePricingSectionEn).toContain('| Resolution | Without Ref Video (¥ / 1M Tokens) | With Ref Video (¥ / 1M Tokens) |')
+    expect(livePricingSectionEn).toContain('| `720p` | ¥35.00 / 1M Tokens | ¥21.00 / 1M Tokens |')
+    expect(livePricingSectionEn).toContain('| `4k` | ¥15.50 / 1M Tokens | ¥9.50 / 1M Tokens |')
+    expect(livePricingSectionEn).not.toContain('¥/sec')
+    expect(mdEn.toLowerCase()).not.toContain('newtoken')
+    expect(mdEn.toLowerCase()).not.toContain('maitoken')
   })
 })

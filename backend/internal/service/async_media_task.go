@@ -95,6 +95,7 @@ type AsyncMediaTaskUpdateStatusInput struct {
 	UpstreamTaskID            *string
 	Status                    string
 	Progress                  *int
+	RequestSummary            map[string]any
 	InputVideoDurationSeconds *float64
 	ActualDurationSeconds     *float64
 	BillingSeconds            *int

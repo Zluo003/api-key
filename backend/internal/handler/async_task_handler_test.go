@@ -263,4 +263,143 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, reqPresign)
 	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+
+	// 7. 按 Token 结算任务：管理端和用户端 DTO 均返回 total_tokens 与 billing_rule="per_token"，
+	//    且用户端严格剥离 request_summary["upstream_adapter"]，绝不泄露 "newtoken"
+	_, err = taskRepo.Create(context.Background(), &service.AsyncMediaTask{
+		TaskID:         "task_token_001",
+		UpstreamTaskID: "ultra720_tok_001",
+		MediaType:      service.AsyncMediaTypeVideo,
+		Platform:       service.PlatformAsyncVideo,
+		Model:          "seedance-2.5",
+		UpstreamModel:  "doubao-seedance-2-5-260628",
+		UserID:         42,
+		APIKeyID:       9,
+		GroupID:        &gid,
+		AccountID:      &aid,
+		Status:         service.AsyncTaskStatusCompleted,
+		Progress:       100,
+		BillingRule:    service.VideoBillingModePerToken,
+		UnitPrice:      70,
+		HoldAmount:     9.24,
+		ActualCost:     6.53562,
+		BillingStatus:  service.AsyncTaskBillingStatusSettled,
+		DeliveryMode:   service.AsyncArtifactDeliveryModePassthrough,
+		RequestSummary: map[string]any{
+			"resolution":       "720p",
+			"billing_mode":     service.VideoBillingModePerToken,
+			"upstream_adapter": service.AsyncVideoUpstreamAdapterNewtoken,
+			"total_tokens":     int64(93366),
+		},
+		UpstreamResponse: map[string]any{
+			"usage": map[string]any{
+				"total_tokens":      93366,
+				"completion_tokens": 93366,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/async-tasks/task_token_001", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	tokUserBody := rec.Body.String()
+	require.Contains(t, tokUserBody, `"total_tokens":93366`)
+	require.Contains(t, tokUserBody, `"billing_rule":"per_token"`)
+	require.NotContains(t, tokUserBody, "upstream_adapter")
+	require.NotContains(t, tokUserBody, "newtoken")
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/async-tasks/task_token_001", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	tokAdminBody := rec.Body.String()
+	require.Contains(t, tokAdminBody, `"total_tokens":93366`)
+	require.Contains(t, tokAdminBody, `"billing_rule":"per_token"`)
+
+	// 8. Oairegbox Muse 任务：用户端 DTO 严格剥离 request_summary["upstream_adapter"]，绝不泄露 "oairegbox"
+	_, err = taskRepo.Create(context.Background(), &service.AsyncMediaTask{
+		TaskID:         "task_muse_001",
+		UpstreamTaskID: "muse_oai_001",
+		MediaType:      service.AsyncMediaTypeVideo,
+		Platform:       service.PlatformAsyncVideo,
+		Model:          "muse-video-2.0",
+		UpstreamModel:  "muse-video-2.0",
+		UserID:         42,
+		APIKeyID:       9,
+		GroupID:        &gid,
+		AccountID:      &aid,
+		Status:         service.AsyncTaskStatusCompleted,
+		Progress:       100,
+		BillingRule:    service.VideoInputDurationRuleOutputOnly,
+		BillingSeconds: 15,
+		UnitPrice:      0.10,
+		HoldAmount:     1.5,
+		ActualCost:     1.5,
+		BillingStatus:  service.AsyncTaskBillingStatusSettled,
+		DeliveryMode:   service.AsyncArtifactDeliveryModePassthrough,
+		RequestSummary: map[string]any{
+			"resolution":       "720p",
+			"ratio":            "16:9",
+			"duration":         15,
+			"upstream_adapter": service.AsyncVideoUpstreamAdapterOairegbox,
+		},
+	})
+	require.NoError(t, err)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/async-tasks/task_muse_001", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	oaiUserBody := rec.Body.String()
+	require.Contains(t, oaiUserBody, `"model":"muse-video-2.0"`)
+	require.NotContains(t, oaiUserBody, "upstream_adapter")
+	require.NotContains(t, oaiUserBody, "oairegbox")
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/async-tasks/task_muse_001", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	oaiAdminBody := rec.Body.String()
+	require.Contains(t, oaiAdminBody, `"upstream_adapter":"oairegbox"`)
+
+	// 9. Oairegbox Muse Image 2.0 任务：用户端 DTO 严格剥离 upstream_adapter 且绝不泄露 oairegbox
+	_, err = taskRepo.Create(context.Background(), &service.AsyncMediaTask{
+		TaskID:         "task_muse_img_001",
+		UpstreamTaskID: "muse_img_oai_001",
+		MediaType:      service.AsyncMediaTypeImage,
+		Platform:       service.PlatformAsyncImage,
+		Model:          "muse-image-2.0",
+		UpstreamModel:  "muse-image-2.0",
+		UserID:         42,
+		APIKeyID:       9,
+		GroupID:        &gid,
+		AccountID:      &aid,
+		Status:         service.AsyncTaskStatusCompleted,
+		Progress:       100,
+		BillingRule:    "image_per_image",
+		UnitPrice:      0.03,
+		HoldAmount:     0.06,
+		ActualCost:     0.06,
+		BillingStatus:  service.AsyncTaskBillingStatusSettled,
+		DeliveryMode:   service.AsyncArtifactDeliveryModePassthrough,
+		RequestSummary: map[string]any{
+			"aspect_ratio":     "16:9",
+			"n":                2,
+			"upstream_adapter": service.AsyncVideoUpstreamAdapterOairegbox,
+		},
+	})
+	require.NoError(t, err)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/async-tasks/task_muse_img_001", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	museImgUserBody := rec.Body.String()
+	require.Contains(t, museImgUserBody, `"model":"muse-image-2.0"`)
+	require.Contains(t, museImgUserBody, `"billing_rule":"image_per_image"`)
+	require.NotContains(t, museImgUserBody, "upstream_adapter")
+	require.NotContains(t, museImgUserBody, "oairegbox")
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/async-tasks/task_muse_img_001", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	museImgAdminBody := rec.Body.String()
+	require.Contains(t, museImgAdminBody, `"upstream_adapter":"oairegbox"`)
 }

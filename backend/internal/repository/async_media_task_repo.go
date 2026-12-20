@@ -166,6 +166,9 @@ func (r *asyncMediaTaskRepository) UpdateStatusAndResult(ctx context.Context, ta
 	if input.Progress != nil {
 		upd.SetProgress(*input.Progress)
 	}
+	if input.RequestSummary != nil {
+		upd.SetRequestSummary(input.RequestSummary)
+	}
 	if input.InputVideoDurationSeconds != nil {
 		upd.SetInputVideoDurationSeconds(*input.InputVideoDurationSeconds)
 	}

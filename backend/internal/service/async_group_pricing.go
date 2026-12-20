@@ -121,7 +121,7 @@ func ParseAndNormalizeAsyncGroupPricingConfig(platform string, raw *AsyncGroupPr
 			if err := normalizeAndValidateAsyncVideoPricingWithContext(vp, "video_pricing", errCodeInvalidAsyncGroupPricingConfig); err != nil {
 				return nil, err
 			}
-			if hasAsyncVideoPricingValues(vp) || vp.VideoInputDurationRule != "" {
+			if hasAnyAsyncVideoPricingValues(vp) || vp.VideoInputDurationRule != "" || vp.BillingMode != "" {
 				out.VideoPricing = vp
 			}
 		}
@@ -142,7 +142,7 @@ func ParseAndNormalizeAsyncGroupPricingConfig(platform string, raw *AsyncGroupPr
 				if err := normalizeAndValidateAsyncVideoPricingWithContext(vp, "video_model_prices."+modelKey, errCodeInvalidAsyncGroupPricingConfig); err != nil {
 					return nil, err
 				}
-				if !hasAsyncVideoPricingValues(vp) && vp.VideoInputDurationRule == "" {
+				if !hasAnyAsyncVideoPricingValues(vp) && vp.VideoInputDurationRule == "" && vp.BillingMode == "" {
 					continue
 				}
 				normalized[modelKey] = vp
@@ -261,7 +261,7 @@ func ResolveEffectiveAsyncVideoPricing(group *Group, account *Account, model str
 	var effective *AsyncVideoPricing
 	switch {
 	case groupModel != nil:
-		if hasAsyncVideoPricingValues(groupModel) {
+		if hasAsyncVideoPricingValues(groupModel) || groupModel.EffectiveBillingMode() == VideoBillingModePerToken {
 			effective = cloneAsyncVideoPricing(groupModel)
 		} else if hasAsyncVideoPricingValues(groupDefault) {
 			effective = cloneAsyncVideoPricing(groupDefault)
@@ -271,7 +271,7 @@ func ResolveEffectiveAsyncVideoPricing(group *Group, account *Account, model str
 		} else {
 			effective = cloneAsyncVideoPricing(groupModel)
 		}
-	case hasAsyncVideoPricingValues(groupDefault):
+	case hasAsyncVideoPricingValues(groupDefault) || (groupDefault != nil && groupDefault.EffectiveBillingMode() == VideoBillingModePerToken):
 		effective = cloneAsyncVideoPricing(groupDefault)
 	case !hasModelPricingTable && hasAsyncVideoPricingValues(accountLegacy):
 		effective = cloneAsyncVideoPricing(accountLegacy)
@@ -287,6 +287,7 @@ func ResolveEffectiveAsyncVideoPricing(group *Group, account *Account, model str
 		effective = &AsyncVideoPricing{}
 	}
 	normalizeAsyncVideoResolutionKeysInPlace(effective)
+	effective.BillingMode = effective.EffectiveBillingMode()
 	effective.VideoInputDurationRule = ResolveVideoInputDurationRule(effective, model)
 	return effective
 }
@@ -380,7 +381,16 @@ func normalizeAsyncVideoResolutionKeysInPlace(p *AsyncVideoPricing) {
 			v := *rp.WithVideoInputPricePerSec
 			cp.WithVideoInputPricePerSec = &v
 		}
-		if cp.WithoutVideoInputPricePerSec != nil || cp.WithVideoInputPricePerSec != nil {
+		if rp.WithoutVideoInputPricePerMillionTokens != nil {
+			v := *rp.WithoutVideoInputPricePerMillionTokens
+			cp.WithoutVideoInputPricePerMillionTokens = &v
+		}
+		if rp.WithVideoInputPricePerMillionTokens != nil {
+			v := *rp.WithVideoInputPricePerMillionTokens
+			cp.WithVideoInputPricePerMillionTokens = &v
+		}
+		if cp.WithoutVideoInputPricePerSec != nil || cp.WithVideoInputPricePerSec != nil ||
+			cp.WithoutVideoInputPricePerMillionTokens != nil || cp.WithVideoInputPricePerMillionTokens != nil {
 			normalized[res] = cp
 		}
 	}
@@ -391,8 +401,20 @@ func normalizeAsyncVideoResolutionKeysInPlace(p *AsyncVideoPricing) {
 	}
 }
 
+// hasAsyncVideoPricingValues reports whether effective prices for the active billing_mode are configured.
 func hasAsyncVideoPricingValues(p *AsyncVideoPricing) bool {
 	if p == nil {
+		return false
+	}
+	if p.EffectiveBillingMode() == VideoBillingModePerToken {
+		if p.WithoutVideoInputPricePerMillionTokens != nil || p.WithVideoInputPricePerMillionTokens != nil {
+			return true
+		}
+		for _, rp := range p.ResolutionPrices {
+			if rp.WithoutVideoInputPricePerMillionTokens != nil || rp.WithVideoInputPricePerMillionTokens != nil {
+				return true
+			}
+		}
 		return false
 	}
 	if p.WithoutVideoInputPricePerSec != nil || p.WithVideoInputPricePerSec != nil {
@@ -400,6 +422,24 @@ func hasAsyncVideoPricingValues(p *AsyncVideoPricing) bool {
 	}
 	for _, rp := range p.ResolutionPrices {
 		if rp.WithoutVideoInputPricePerSec != nil || rp.WithVideoInputPricePerSec != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAnyAsyncVideoPricingValues reports whether either per-second or per-million-token prices are set.
+func hasAnyAsyncVideoPricingValues(p *AsyncVideoPricing) bool {
+	if p == nil {
+		return false
+	}
+	if p.WithoutVideoInputPricePerSec != nil || p.WithVideoInputPricePerSec != nil ||
+		p.WithoutVideoInputPricePerMillionTokens != nil || p.WithVideoInputPricePerMillionTokens != nil {
+		return true
+	}
+	for _, rp := range p.ResolutionPrices {
+		if rp.WithoutVideoInputPricePerSec != nil || rp.WithVideoInputPricePerSec != nil ||
+			rp.WithoutVideoInputPricePerMillionTokens != nil || rp.WithVideoInputPricePerMillionTokens != nil {
 			return true
 		}
 	}
@@ -476,16 +516,21 @@ func cloneAsyncVideoPricing(p *AsyncVideoPricing) *AsyncVideoPricing {
 		return nil
 	}
 	cp := AsyncVideoPricing{
-		WithoutVideoInputPricePerSec: cloneOptionalFloat64Ptr(p.WithoutVideoInputPricePerSec),
-		WithVideoInputPricePerSec:    cloneOptionalFloat64Ptr(p.WithVideoInputPricePerSec),
-		VideoInputDurationRule:       p.VideoInputDurationRule,
+		BillingMode:                            p.BillingMode,
+		WithoutVideoInputPricePerSec:           cloneOptionalFloat64Ptr(p.WithoutVideoInputPricePerSec),
+		WithVideoInputPricePerSec:              cloneOptionalFloat64Ptr(p.WithVideoInputPricePerSec),
+		WithoutVideoInputPricePerMillionTokens: cloneOptionalFloat64Ptr(p.WithoutVideoInputPricePerMillionTokens),
+		WithVideoInputPricePerMillionTokens:    cloneOptionalFloat64Ptr(p.WithVideoInputPricePerMillionTokens),
+		VideoInputDurationRule:                 p.VideoInputDurationRule,
 	}
 	if len(p.ResolutionPrices) > 0 {
 		cp.ResolutionPrices = make(map[string]VideoResolutionPricing, len(p.ResolutionPrices))
 		for res, rp := range p.ResolutionPrices {
 			cp.ResolutionPrices[res] = VideoResolutionPricing{
-				WithoutVideoInputPricePerSec: cloneOptionalFloat64Ptr(rp.WithoutVideoInputPricePerSec),
-				WithVideoInputPricePerSec:    cloneOptionalFloat64Ptr(rp.WithVideoInputPricePerSec),
+				WithoutVideoInputPricePerSec:           cloneOptionalFloat64Ptr(rp.WithoutVideoInputPricePerSec),
+				WithVideoInputPricePerSec:              cloneOptionalFloat64Ptr(rp.WithVideoInputPricePerSec),
+				WithoutVideoInputPricePerMillionTokens: cloneOptionalFloat64Ptr(rp.WithoutVideoInputPricePerMillionTokens),
+				WithVideoInputPricePerMillionTokens:    cloneOptionalFloat64Ptr(rp.WithVideoInputPricePerMillionTokens),
 			}
 		}
 	}

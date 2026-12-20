@@ -7,7 +7,12 @@ import type {
 } from '@/types'
 import AsyncGroupPricingSection from '../AsyncGroupPricingSection.vue'
 import {
+  MUSE_IMAGE_20_IMAGE_PRICING_PRESET,
+  SEEDANCE_OFFICIAL_TOKEN_PRICING_PRESETS,
+  getImageModelReferencePreset,
   getVideoModelSupportedResolutions,
+  getVideoModelTokenPricingPreset,
+  isFlatPerImageModel,
   sanitizeAsyncGroupPricingConfig,
   validateAsyncGroupPricingConfig
 } from '../asyncGroupPricing'
@@ -572,5 +577,322 @@ describe('AsyncGroupPricingSection', () => {
         }
       })
     ).toBe(true)
+  })
+
+  it('supports per_token video billing mode, hides duration rules, fills exact official Seedance token presets, and isolates per_token from per_second payloads', async () => {
+    const wrapper = mountSection('async_video')
+
+    // 添加全部 7 款 Seedance 模型，逐个切换为按 Token 计费并点击「一键填入官方 Token 价」
+    const seedanceModels = [
+      'seedance-2.0',
+      'seedance-2.0-fast',
+      'seedance-2.0-mini',
+      'seedance-2.5',
+      'seedance-2.5-flash',
+      'seedance-2.6',
+      'seedance-2.6-flash'
+    ] as const
+
+    for (const model of seedanceModels) {
+      await wrapper.get('[data-testid="async-group-preset-model-select"]').setValue(model)
+      await wrapper.get('[data-testid="async-group-add-preset-model"]').trigger('click')
+      const card = wrapper.get(`[data-testid="async-group-model-card-${model}"]`)
+
+      // 默认按秒计费时显示时长规则，不显示 Token 输入框
+      expect(card.find(`[data-testid="async-group-model-${model}-rule-output-only"]`).exists()).toBe(true)
+      expect(card.find(`[data-testid="async-group-model-${model}-token-without"]`).exists()).toBe(false)
+
+      // 切换为按 Token 计费：隐藏时长规则，展示默认单价、分辨率覆盖与官方 Token 价快捷按钮
+      await card.get('[data-testid="video-billing-mode-per-token"]').trigger('click')
+      expect(card.find(`[data-testid="async-group-model-${model}-rule-output-only"]`).exists()).toBe(false)
+      expect(card.find(`[data-testid="async-group-model-${model}-rule-output-plus-input"]`).exists()).toBe(false)
+      expect(card.find(`[data-testid="async-group-model-${model}-token-without"]`).exists()).toBe(true)
+      expect(card.find(`[data-testid="async-group-model-${model}-token-with"]`).exists()).toBe(true)
+
+      await card.get(`[data-testid="async-group-model-${model}-preset-official-token"]`).trigger('click')
+      expect(card.get(`[data-testid="async-group-model-status-${model}"]`).attributes('data-status')).toBe('configured')
+    }
+
+    const latest = getLatestEmittedConfig(wrapper)
+    expect(latest.video_model_prices).toEqual({
+      'seedance-2.0': {
+        billing_mode: 'per_token',
+        without_video_input_price_per_million_tokens: 46,
+        with_video_input_price_per_million_tokens: 28,
+        resolution_prices: {
+          '720p': {
+            without_video_input_price_per_million_tokens: 46,
+            with_video_input_price_per_million_tokens: 28
+          }
+        }
+      },
+      'seedance-2.0-fast': {
+        billing_mode: 'per_token',
+        without_video_input_price_per_million_tokens: 37,
+        with_video_input_price_per_million_tokens: 22,
+        resolution_prices: {
+          '720p': {
+            without_video_input_price_per_million_tokens: 37,
+            with_video_input_price_per_million_tokens: 22
+          }
+        }
+      },
+      'seedance-2.0-mini': {
+        billing_mode: 'per_token',
+        without_video_input_price_per_million_tokens: 23,
+        with_video_input_price_per_million_tokens: 14,
+        resolution_prices: {
+          '720p': {
+            without_video_input_price_per_million_tokens: 23,
+            with_video_input_price_per_million_tokens: 14
+          }
+        }
+      },
+      'seedance-2.5': {
+        billing_mode: 'per_token',
+        without_video_input_price_per_million_tokens: 70,
+        with_video_input_price_per_million_tokens: 42,
+        resolution_prices: {
+          '720p': {
+            without_video_input_price_per_million_tokens: 70,
+            with_video_input_price_per_million_tokens: 42
+          },
+          '4k': {
+            without_video_input_price_per_million_tokens: 31,
+            with_video_input_price_per_million_tokens: 19
+          }
+        }
+      },
+      'seedance-2.5-flash': {
+        billing_mode: 'per_token',
+        without_video_input_price_per_million_tokens: 46,
+        with_video_input_price_per_million_tokens: 28,
+        resolution_prices: {
+          '720p': {
+            without_video_input_price_per_million_tokens: 46,
+            with_video_input_price_per_million_tokens: 28
+          }
+        }
+      },
+      'seedance-2.6': {
+        billing_mode: 'per_token',
+        without_video_input_price_per_million_tokens: 70,
+        with_video_input_price_per_million_tokens: 42,
+        resolution_prices: {
+          '720p': {
+            without_video_input_price_per_million_tokens: 70,
+            with_video_input_price_per_million_tokens: 42
+          },
+          '1080p': {
+            without_video_input_price_per_million_tokens: 77,
+            with_video_input_price_per_million_tokens: 46
+          },
+          '4k': {
+            without_video_input_price_per_million_tokens: 31,
+            with_video_input_price_per_million_tokens: 19
+          }
+        }
+      },
+      'seedance-2.6-flash': {
+        billing_mode: 'per_token',
+        without_video_input_price_per_million_tokens: 28,
+        with_video_input_price_per_million_tokens: 17,
+        resolution_prices: {
+          '720p': {
+            without_video_input_price_per_million_tokens: 28,
+            with_video_input_price_per_million_tokens: 17
+          },
+          '1080p': {
+            without_video_input_price_per_million_tokens: 25,
+            with_video_input_price_per_million_tokens: 15
+          }
+        }
+      }
+    })
+
+    // 非 Seedance 模型无官方 Token 预设按钮
+    expect(getVideoModelTokenPricingPreset('happywan')).toBeNull()
+    expect(Object.keys(SEEDANCE_OFFICIAL_TOKEN_PRICING_PRESETS)).toHaveLength(7)
+  })
+
+  it('hydrates per_token video pricing, validates negative token prices, and prevents cross-mode pollution when switching modes', async () => {
+    const wrapper = mountSection('async_video', {
+      groupId: 95,
+      modelValue: {
+        video_model_prices: {
+          'doubao-seedance-2-6-261215': {
+            billing_mode: 'per_token',
+            without_video_input_price_per_million_tokens: 70,
+            with_video_input_price_per_million_tokens: 42,
+            resolution_prices: {
+              '1080p': {
+                without_video_input_price_per_million_tokens: 77,
+                with_video_input_price_per_million_tokens: 46
+              }
+            }
+          }
+        }
+      }
+    })
+
+    const card = wrapper.get('[data-testid="async-group-model-card-seedance-2.6"]')
+    expect(card.get('[data-testid="video-billing-mode-per-token"]').attributes('aria-pressed')).toBe('true')
+    expect((card.get('[data-testid="async-group-model-seedance-2.6-token-without"]').element as HTMLInputElement).value).toBe('70')
+    expect((card.get('[data-testid="async-group-model-seedance-2.6-token-res-1080p-with"]').element as HTMLInputElement).value).toBe('46')
+
+    const vm = wrapper.vm as unknown as { validate: () => boolean }
+    expect(vm.validate()).toBe(true)
+
+    await card.get('[data-testid="async-group-model-seedance-2.6-token-res-1080p-with"]').setValue('-5')
+    expect(vm.validate()).toBe(false)
+    await card.get('[data-testid="async-group-model-seedance-2.6-token-res-1080p-with"]').setValue('46')
+    expect(vm.validate()).toBe(true)
+
+    // 切换回按秒计费并填入按秒单价：序列化中绝不残留 billing_mode: 'per_token' 或 *_per_million_tokens
+    await card.get('[data-testid="video-billing-mode-per-second"]').trigger('click')
+    await card.get('[data-testid="async-group-model-seedance-2.6-res-720p-without"]').setValue('0.35')
+    await card.get('[data-testid="async-group-model-seedance-2.6-res-720p-with"]').setValue('0.5')
+
+    const switchedConfig = getLatestEmittedConfig(wrapper)
+    expect(switchedConfig.video_model_prices?.['seedance-2.6']).toEqual({
+      video_input_duration_rule: 'output_only',
+      resolution_prices: {
+        '720p': { without_video_input_price_per_sec: 0.35, with_video_input_price_per_sec: 0.5 }
+      }
+    })
+
+    // sanitizeAsyncGroupPricingConfig 严格隔离 per_token 字段，剥离误混入的 per_sec / duration_rule
+    expect(
+      sanitizeAsyncGroupPricingConfig('async_video', {
+        video_model_prices: {
+          'seedance-2.5': {
+            billing_mode: 'per_token',
+            without_video_input_price_per_sec: 0.5,
+            video_input_duration_rule: 'output_only',
+            without_video_input_price_per_million_tokens: 70,
+            with_video_input_price_per_million_tokens: 42,
+            resolution_prices: {
+              '4k': {
+                without_video_input_price_per_sec: 1.5,
+                without_video_input_price_per_million_tokens: 31,
+                with_video_input_price_per_million_tokens: 19
+              }
+            }
+          }
+        }
+      })
+    ).toEqual({
+      video_model_prices: {
+        'seedance-2.5': {
+          billing_mode: 'per_token',
+          without_video_input_price_per_million_tokens: 70,
+          with_video_input_price_per_million_tokens: 42,
+          resolution_prices: {
+            '4k': {
+              without_video_input_price_per_million_tokens: 31,
+              with_video_input_price_per_million_tokens: 19
+            }
+          }
+        }
+      }
+    })
+
+    expect(
+      validateAsyncGroupPricingConfig('async_video', {
+        video_model_prices: {
+          'seedance-2.5': {
+            billing_mode: 'per_token',
+            without_video_input_price_per_million_tokens: -1
+          }
+        }
+      })
+    ).toBe(false)
+  })
+
+  it('renders flat per-image pricing card for muse-image-2.0 with ¥0.03 preset, hides 1K/2K/layer fields, and keeps seedream-5.5 intact', async () => {
+    expect(isFlatPerImageModel('muse-image-2.0')).toBe(true)
+    expect(isFlatPerImageModel('muse-image-2')).toBe(true)
+    expect(isFlatPerImageModel('seedream-5.5')).toBe(false)
+    expect(getImageModelReferencePreset('muse-image-2.0')).toEqual({
+      key: 'museImage20',
+      pricing: MUSE_IMAGE_20_IMAGE_PRICING_PRESET
+    })
+    expect(getImageModelReferencePreset('seedream-5.5')).toBeNull()
+
+    const wrapper = mountSection('async_image', {
+      groupId: 68,
+      syncedAccountCount: 2,
+      syncedModels: [
+        {
+          model: 'seedream-5.5',
+          upstream_model: 'seedream-5.5',
+          account_count: 1,
+          account_names: ['Seedream Node']
+        },
+        {
+          model: 'muse-image-2.0',
+          upstream_model: 'muse-image-2.0',
+          account_count: 1,
+          account_names: ['Muse Image Node']
+        }
+      ]
+    })
+
+    // seedream-5.5 完整保留参考图 / 1K / 2K / 默认 / 图层拆解 5 字段，无 Muse 预设按钮
+    const seedreamCard = wrapper.get('[data-testid="async-group-model-card-seedream-5.5"]')
+    expect(seedreamCard.find('[data-testid="async-group-image-model-seedream-5.5-1k"]').exists()).toBe(true)
+    expect(seedreamCard.find('[data-testid="async-group-image-model-seedream-5.5-2k"]').exists()).toBe(true)
+    expect(seedreamCard.find('[data-testid="async-group-image-model-seedream-5.5-layer"]').exists()).toBe(true)
+    expect(seedreamCard.find('[data-testid="async-group-model-seedream-5.5-preset-muse-image-20"]').exists()).toBe(false)
+
+    // muse-image-2.0 仅展示按张单价与可选参考图单价，隐藏 1K / 2K / 图层拆解字段
+    const museCard = wrapper.get('[data-testid="async-group-model-card-muse-image-2.0"]')
+    expect(museCard.find('[data-testid="async-group-image-model-muse-image-2.0-default"]').exists()).toBe(true)
+    expect(museCard.find('[data-testid="async-group-image-model-muse-image-2.0-reference"]').exists()).toBe(true)
+    expect(museCard.find('[data-testid="async-group-image-model-muse-image-2.0-1k"]').exists()).toBe(false)
+    expect(museCard.find('[data-testid="async-group-image-model-muse-image-2.0-2k"]').exists()).toBe(false)
+    expect(museCard.find('[data-testid="async-group-image-model-muse-image-2.0-layer"]').exists()).toBe(false)
+    expect(museCard.get('[data-testid="async-group-model-status-muse-image-2.0"]').attributes('data-status')).toBe('unconfigured')
+
+    // 点击一键预设填充 default_price: 0.03, reference_image_price: 0
+    await museCard.get('[data-testid="async-group-model-muse-image-2.0-preset-muse-image-20"]').trigger('click')
+    expect(museCard.get('[data-testid="async-group-model-status-muse-image-2.0"]').attributes('data-status')).toBe('configured')
+    expect(
+      (museCard.get('[data-testid="async-group-image-model-muse-image-2.0-default"]').element as HTMLInputElement).value
+    ).toBe('0.03')
+    expect(
+      (museCard.get('[data-testid="async-group-image-model-muse-image-2.0-reference"]').element as HTMLInputElement).value
+    ).toBe('0')
+
+    expect(getLatestEmittedConfig(wrapper)).toEqual({
+      image_model_prices: {
+        'muse-image-2.0': {
+          default_price: 0.03,
+          reference_image_price: 0
+        }
+      }
+    })
+
+    // sanitize 会归一化 muse-image-2 -> muse-image-2.0 并过滤不适用的 1K/2K/layer 字段
+    expect(
+      sanitizeAsyncGroupPricingConfig('async_image', {
+        image_model_prices: {
+          'muse-image-2': {
+            default_price: 0.03,
+            reference_image_price: 0,
+            price_1k: 0.04,
+            price_2k: 0.08,
+            layer_price: 0.02
+          }
+        }
+      })
+    ).toEqual({
+      image_model_prices: {
+        'muse-image-2.0': {
+          default_price: 0.03,
+          reference_image_price: 0
+        }
+      }
+    })
   })
 })

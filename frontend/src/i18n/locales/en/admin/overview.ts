@@ -1345,9 +1345,18 @@ export default {
       asyncPricing: {
         video: {
           title: 'Async Video Per-Model Pricing',
-          description: 'Configure independent duration rules and per-resolution rates for each video model. Unpriced models or resolutions are blocked at submission to prevent undercharging.',
+          description: 'Configure independent billing modes (per-second or per-1M-tokens) and per-resolution rates for each video model. Unpriced models or resolutions are blocked at submission to prevent undercharging.',
+          billingModeLabel: 'Billing Mode',
+          billingModePerSecond: 'Per Second (¥/sec)',
+          billingModePerToken: 'Per Token (¥/1M Tokens)',
           withoutVideoInputPrice: 'Without Video Input (¥/sec)',
           withVideoInputPrice: 'With Video Input (¥/sec)',
+          withoutVideoInputTokenPrice: 'Without Reference Video (¥/1M Tokens)',
+          withVideoInputTokenPrice: 'With Reference Video (¥/1M Tokens)',
+          withoutVideoInputTokenShort: 'No Ref Video (¥/1M Tokens)',
+          withVideoInputTokenShort: 'With Ref Video (¥/1M Tokens)',
+          enterTokenPricePlaceholder: 'Enter ¥ / 1M Tokens',
+          presetOfficialTokenPrice: 'Fill Official Token Rates',
           durationRuleTitle: 'Duration Rule When Video Input Is Provided',
           ruleOutputOnly: 'Output Duration Only (e.g. Seedance / Muse Video)',
           ruleOutputOnlyHint: 'Billed strictly by generated output seconds multiplied by the video-input rate.',
@@ -1378,12 +1387,16 @@ export default {
           title: 'Async Image Per-Model Pricing',
           description: 'Configure independent reference image surcharges, resolution tier prices, and layer decomposition unit prices per image model. Unpriced models are blocked at submission.',
           referenceImagePrice: 'Reference Image (¥/image)',
+          optionalReferenceImagePrice: 'Reference Image (¥/image, optional, default 0)',
           price1k: '1K / 1.5K Tier (¥/image)',
           price2k: '2K Tier (¥/image)',
           layerPrice: 'Layer Decomposition (¥/layer·image)',
           layerPriceHint: 'Billed per actually decomposed output layer/image when layer mode is enabled (0 allowed); leave blank to fall back to 1K / 2K / default pixel tier pricing.',
           defaultPrice: 'Default Price (¥/image)',
-          tierHint: 'Falls back to this model default price when a request does not match a specific tier; reference images are charged per input image; layer decomposition uses the layer unit price per decomposed layer (falling back to pixel tiers if blank).'
+          perImagePrice: 'Per-Image Price (¥/image)',
+          presetMuseImage20: 'Muse Image 2.0 Preset (¥0.03/img)',
+          museImageFlatHint: 'Native up-to-2K output billed flat per generated image (no 1K/2K tiers or layer decomposition; official reference ¥0.03/img, reference images default to free).',
+          tierHint: 'Seedream 5.5 bills by reference image count + pixel tier (or per decomposed layer); Muse Image 2.0 bills flat per generated image (with optional reference image fee).'
         },
         sync: {
           syncedSummary: 'Synced {modelCount} models from {accountCount} accounts in this group',
@@ -1416,6 +1429,7 @@ export default {
           remove: 'Remove',
           duplicateModelHint: 'This model is already in the pricing list',
           resolutionTableTitle: 'Supported Resolution Tier Rates (Per Second)',
+          resolutionTokenTableTitle: 'Resolution Rate Overrides (Optional, blank inherits default above · ¥/1M Tokens)',
           enterPrice: 'Enter price'
         },
         legacyGlobal: {

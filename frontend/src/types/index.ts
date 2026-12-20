@@ -954,17 +954,26 @@ export interface UpdateGroupRequest {
 export type KnownAccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'opencode_go' | 'typesafe' | 'command_code' | 'cline' | 'ollama_cloud' | 'async_video' | 'async_audio' | 'async_image'
 export type AsyncMediaPlatform = 'async_video' | 'async_audio' | 'async_image'
 export type AsyncArtifactDeliveryMode = 'follow_global' | 'passthrough'
+export type AsyncUpstreamAdapter = 'default' | 'newtoken' | 'oairegbox'
+export type AsyncVideoUpstreamAdapter = AsyncUpstreamAdapter
+export type AsyncImageUpstreamAdapter = 'default' | 'oairegbox'
+export type AsyncVideoBillingMode = 'per_second' | 'per_token'
 export type AsyncVideoInputDurationRule = 'output_only' | 'output_plus_input'
 export type AsyncVideoResolution = '480p' | '720p' | '1080p' | '4k'
 
 export interface AsyncVideoResolutionPricing {
   without_video_input_price_per_sec?: number
   with_video_input_price_per_sec?: number
+  without_video_input_price_per_million_tokens?: number
+  with_video_input_price_per_million_tokens?: number
 }
 
 export interface AsyncVideoPricing {
+  billing_mode?: AsyncVideoBillingMode
   without_video_input_price_per_sec?: number
   with_video_input_price_per_sec?: number
+  without_video_input_price_per_million_tokens?: number
+  with_video_input_price_per_million_tokens?: number
   video_input_duration_rule?: AsyncVideoInputDurationRule
   resolution_prices?: Partial<Record<AsyncVideoResolution, AsyncVideoResolutionPricing>>
 }
@@ -1008,6 +1017,7 @@ export interface AsyncGroupAccountModelsResponse {
 }
 
 export interface AsyncAccountConfig {
+  upstream_adapter?: AsyncUpstreamAdapter
   artifact_delivery_mode: AsyncArtifactDeliveryMode
   video_pricing?: AsyncVideoPricing
   audio_pricing?: AsyncAudioPricing

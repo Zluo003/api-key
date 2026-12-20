@@ -105,6 +105,12 @@ func (r *stubTaskRepo) UpdateStatusAndResult(_ context.Context, taskID string, i
 	if in.Progress != nil {
 		t.Progress = *in.Progress
 	}
+	if in.RequestSummary != nil {
+		t.RequestSummary = make(map[string]any, len(in.RequestSummary))
+		for k, v := range in.RequestSummary {
+			t.RequestSummary[k] = v
+		}
+	}
 	if in.InputVideoDurationSeconds != nil {
 		t.InputVideoDurationSeconds = *in.InputVideoDurationSeconds
 	}
@@ -764,6 +770,18 @@ func TestAsyncMediaGatewayHandler_ModelsEndpoint_ReturnsStandardPublicNames(t *t
 					Credentials: map[string]any{"api_key": "k4"},
 				},
 			},
+			105: {
+				{
+					ID: 5, Name: "image-oairegbox", Platform: service.PlatformAsyncImage, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true,
+					Credentials: map[string]any{"api_key": "k5"},
+					Extra: map[string]any{
+						service.AsyncAccountConfigExtraKey: map[string]any{
+							"upstream_adapter": service.AsyncVideoUpstreamAdapterOairegbox,
+						},
+					},
+				},
+			},
 		},
 	}
 	cfg := &config.Config{}
@@ -813,9 +831,10 @@ func TestAsyncMediaGatewayHandler_ModelsEndpoint_ReturnsStandardPublicNames(t *t
 	})
 	require.Equal(t, []string{"seedance-2.6", "happywan"}, idsAllowlist)
 
-	// 4. Async audio & image groups -> standard audio/image models
+	// 4. Async audio & image groups -> adapter-isolated standard audio/image models
 	require.Equal(t, []string{"seed-audio-1.5"}, queryModels(&service.Group{ID: 103, Platform: service.PlatformAsyncAudio, Status: service.StatusActive}))
 	require.Equal(t, []string{"seedream-5.5"}, queryModels(&service.Group{ID: 104, Platform: service.PlatformAsyncImage, Status: service.StatusActive}))
+	require.Equal(t, []string{"muse-image-2.0"}, queryModels(&service.Group{ID: 105, Platform: service.PlatformAsyncImage, Status: service.StatusActive}))
 }
 
 func TestAsyncMediaGatewayHandler_AntiLossUnpricedModelReturnsHTTP400(t *testing.T) {
@@ -1262,4 +1281,274 @@ func TestAsyncMediaGatewayHandler_MuseVideo20UnifiedEndpoints(t *testing.T) {
 		require.Equal(t, "invalid_duration", durErrObj["code"])
 	}
 	require.Len(t, capturedBodies, 3, "invalid ratio or duration must not trigger upstream submission")
+}
+
+func TestAsyncMediaGatewayHandler_NewtokenPerTokenUsageAndLastFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	taskRepo := newStubTaskRepo()
+	gid := int64(77)
+	acc := &service.Account{
+		ID:          707,
+		Platform:    service.PlatformAsyncVideo,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{"api_key": "sk-newtoken", "base_url": "https://api.newtoken.club"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
+			},
+		},
+	}
+	accRepo := &stubAccountRepo{accounts: map[int64]*service.Account{707: acc}}
+	group := &service.Group{
+		ID:             gid,
+		Platform:       service.PlatformAsyncVideo,
+		RateMultiplier: 1.0,
+		AsyncPricingConfig: &service.AsyncGroupPricingConfig{
+			VideoModelPrices: map[string]*service.AsyncVideoPricing{
+				"seedance-2.5": {
+					BillingMode:                            service.VideoBillingModePerToken,
+					WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(70),
+				},
+			},
+		},
+	}
+	groupRepo := &stubGroupRepo{groups: map[int64]*service.Group{gid: group}}
+	upstream := &stubHTTPUpstream{
+		fn: func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPost && req.URL.Path == "/api/v3/contents/generations/tasks" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"id":"ultra720_gw_01"}`)),
+				}, nil
+			}
+			if req.Method == http.MethodGet && req.URL.Path == "/api/v3/contents/generations/tasks/ultra720_gw_01" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body: io.NopCloser(strings.NewReader(`{
+						"id": "ultra720_gw_01",
+						"model": "doubao-seedance-2-5-260628",
+						"status": "succeeded",
+						"resolution": "720p",
+						"duration": 6,
+						"content": {
+							"video_url": "https://cdn.example.com/nt_video.mp4",
+							"last_frame_url": "https://cdn.example.com/nt_last.png"
+						},
+						"usage": {
+							"completion_tokens": 93366,
+							"total_tokens": 93366
+						}
+					}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"error":"unexpected path"}`)),
+			}, nil
+		},
+	}
+	gwSvc := service.NewAsyncMediaGatewayService(taskRepo, nil, nil, nil, accRepo, groupRepo, nil, nil, nil, upstream, nil)
+	h := handler.NewAsyncMediaGatewayHandler(gwSvc, nil, nil)
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 55, UserID: 42, GroupID: &gid, Group: group})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
+		c.Next()
+	})
+	r.POST("/v1/videos", h.CreateVideo)
+	r.GET("/v1/videos/:request_id", h.GetVideo)
+	r.GET("/api/v3/contents/generations/tasks/:task_id", h.GetVideoArkTask)
+
+	// Submit via unified /v1/videos
+	reqCreate := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{
+		"model": "seedance-2.5",
+		"prompt": "ocean sunset",
+		"resolution": "720p",
+		"duration": 6
+	}`))
+	reqCreate.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, reqCreate)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var createResp map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+	taskID, ok := createResp["task_id"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, taskID)
+
+	// Query via /v1/videos/:request_id -> usage includes total_tokens, completion_tokens, billing_rule=per_token, video_count=1
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/videos/"+taskID, nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var queryResp map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &queryResp))
+	require.Equal(t, "completed", queryResp["status"])
+	require.Equal(t, "https://cdn.example.com/nt_video.mp4", queryResp["video_url"])
+	usageObj, ok := queryResp["usage"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(93366), usageObj["total_tokens"])
+	require.Equal(t, float64(93366), usageObj["completion_tokens"])
+	require.Equal(t, "per_token", usageObj["billing_rule"])
+	require.Equal(t, float64(1), usageObj["video_count"], "last_frame image artifact must not inflate video_count")
+	require.NotContains(t, rec.Body.String(), "upstream_adapter")
+	require.NotContains(t, rec.Body.String(), "newtoken")
+
+	// Query via Ark compat route -> content.last_frame_url + usage.total_tokens present
+	recArk := httptest.NewRecorder()
+	r.ServeHTTP(recArk, httptest.NewRequest(http.MethodGet, "/api/v3/contents/generations/tasks/"+taskID, nil))
+	require.Equal(t, http.StatusOK, recArk.Code, recArk.Body.String())
+	var arkResp map[string]any
+	require.NoError(t, json.Unmarshal(recArk.Body.Bytes(), &arkResp))
+	contentObj, ok := arkResp["content"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "https://cdn.example.com/nt_video.mp4", contentObj["video_url"])
+	require.Equal(t, "https://cdn.example.com/nt_last.png", contentObj["last_frame_url"])
+	arkUsage, ok := arkResp["usage"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(93366), arkUsage["total_tokens"])
+}
+
+func TestAsyncMediaGatewayHandler_MuseImage20UnifiedEndpointsAndSyncFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	taskRepo := newStubTaskRepo()
+	billingRepo := &stubBillingRepo{balance: map[int64]float64{10: 50.0}, frozen: map[int64]float64{}}
+	accRepo := &stubAccountRepo{accounts: map[int64]*service.Account{
+		31: {
+			ID: 31, Name: "oai-muse-img", Platform: service.PlatformAsyncImage, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{"api_key": "sk-oai-muse-img"},
+			Extra: map[string]any{
+				service.AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+					"upstream_adapter":       service.AsyncVideoUpstreamAdapterOairegbox,
+				},
+			},
+		},
+	}}
+	group := &service.Group{
+		ID: 310, Name: "async-image-oai", Platform: service.PlatformAsyncImage, Status: service.StatusActive, RateMultiplier: 1.0,
+		AsyncPricingConfig: &service.AsyncGroupPricingConfig{
+			ImageModelPrices: map[string]*service.AsyncImagePricing{
+				"muse-image-2.0": {
+					DefaultPrice: service.AsyncPricePtr(0.03),
+				},
+			},
+		},
+	}
+
+	syncMode := false
+	upstream := &stubHTTPUpstream{
+		fn: func(req *http.Request) (*http.Response, error) {
+			switch {
+			case req.Method == http.MethodPost && req.URL.String() == "https://api.oairegbox.cc/v1/images/generations":
+				if syncMode {
+					return makeJSONResp(http.StatusOK, map[string]any{
+						"created": 1735689600,
+						"data": []map[string]any{
+							{"url": "https://cdn.example.com/sync_1.png"},
+							{"url": "https://cdn.example.com/sync_2.png"},
+						},
+					}), nil
+				}
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"id":       "oai_img_async_1",
+					"status":   "queued",
+					"progress": 0,
+				}), nil
+			case req.Method == http.MethodGet && req.URL.String() == "https://api.oairegbox.cc/v1/images/generations/oai_img_async_1":
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"id":       "oai_img_async_1",
+					"status":   "completed",
+					"progress": 100,
+					"data": []map[string]any{
+						{"url": "https://cdn.example.com/async_1.png"},
+						{"url": "https://cdn.example.com/async_2.png"},
+					},
+				}), nil
+			default:
+				return makeJSONResp(http.StatusNotFound, map[string]any{"error": "unexpected path " + req.URL.String()}), nil
+			}
+		},
+	}
+
+	gwSvc := service.NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil, accRepo,
+		&stubGroupRepo{groups: map[int64]*service.Group{310: group}},
+		nil, nil, nil, upstream, nil,
+	)
+	h := handler.NewAsyncMediaGatewayHandler(gwSvc, nil, nil)
+
+	r := gin.New()
+	gid := group.ID
+	r.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 77, UserID: 10, GroupID: &gid, Group: group})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10, Concurrency: 10})
+		c.Next()
+	})
+	r.POST("/v1/images/tasks", h.CreateImage)
+	r.POST("/v1/images/generations", h.CreateImage)
+	r.POST("/v1/images/edits", h.CreateImage)
+	r.GET("/v1/images/tasks/:task_id", h.GetImageTask)
+	r.GET("/v1/images/:task_id/content", h.GetImageContent)
+	r.GET("/v1/tasks/:task_id", h.GetTask)
+
+	// 1. Standard async submit via /v1/images/tasks -> 202, query via /v1/images/tasks/:id & /v1/tasks/:id, content?index=1
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/tasks", strings.NewReader(`{"model":"muse-image-2","prompt":"studio portrait","aspect_ratio":"3:4","n":2}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	require.NotContains(t, strings.ToLower(rec.Body.String()), "oairegbox")
+	var createResp map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &createResp))
+	require.Equal(t, "muse-image-2.0", createResp["model"])
+	taskID, _ := createResp["task_id"].(string)
+	require.NotEmpty(t, taskID)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+taskID, nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, strings.ToLower(rec.Body.String()), "oairegbox")
+	require.NotContains(t, rec.Body.String(), "upstream_adapter")
+	require.Contains(t, rec.Body.String(), "https://cdn.example.com/async_2.png")
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/tasks/"+taskID, nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"status":"completed"`)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/images/"+taskID+"/content?index=1", nil))
+	require.Equal(t, http.StatusFound, rec.Code)
+	require.Equal(t, "https://cdn.example.com/async_2.png", rec.Header().Get("Location"))
+
+	// 2. Compat endpoints /v1/images/generations & /v1/images/edits with immediate sync fallback -> 202 + completed immediately
+	syncMode = true
+	for _, endpoint := range []string{"/v1/images/generations", "/v1/images/edits"} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"model":"muse-image-2.0","prompt":"sync edit","images":["https://files.example.com/a.png"],"n":2}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, endpoint+": "+rec.Body.String())
+		var resp map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, "completed", resp["status"])
+		require.Equal(t, float64(100), resp["progress"])
+		syncTaskID, _ := resp["task_id"].(string)
+
+		recGet := httptest.NewRecorder()
+		r.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/v1/images/tasks/"+syncTaskID, nil))
+		require.Equal(t, http.StatusOK, recGet.Code, recGet.Body.String())
+		require.Contains(t, recGet.Body.String(), "https://cdn.example.com/sync_1.png")
+		require.Contains(t, recGet.Body.String(), "https://cdn.example.com/sync_2.png")
+	}
 }

@@ -208,7 +208,14 @@
               </div>
               <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400">
                 <span class="font-mono">{{ t('asyncTasks.table.holdPrefix') }} ¥{{ formatMoney(row.hold_amount) }}</span>
-                <span v-if="row.billing_seconds > 0" class="font-mono">
+                <span
+                  v-if="hasTokenBilling(row)"
+                  class="font-mono text-indigo-600 dark:text-indigo-400"
+                  data-testid="billing-tokens-usage"
+                >
+                  · {{ formatTokenUsageLabel(row) }}
+                </span>
+                <span v-else-if="row.billing_seconds > 0" class="font-mono">
                   · {{ t('asyncTasks.table.secondsUnit', { seconds: row.billing_seconds }) }}
                 </span>
                 <span class="rounded bg-gray-100 px-1 py-0.5 text-[10px] dark:bg-dark-700">
@@ -526,6 +533,31 @@ function clampProgress(value: number): number {
 function formatMoney(value: number | null | undefined): string {
   const num = Number(value ?? 0)
   return Number.isFinite(num) ? num.toFixed(4) : '0.0000'
+}
+
+function resolveTotalTokens(row: AsyncMediaTaskItem): number {
+  if (typeof row.total_tokens === 'number' && Number.isFinite(row.total_tokens) && row.total_tokens > 0) {
+    return Math.round(row.total_tokens)
+  }
+  const summaryTokens = Number(row.request_summary?.total_tokens)
+  if (Number.isFinite(summaryTokens) && summaryTokens > 0) {
+    return Math.round(summaryTokens)
+  }
+  return 0
+}
+
+function hasTokenBilling(row: AsyncMediaTaskItem): boolean {
+  return row.billing_rule === 'per_token' || resolveTotalTokens(row) > 0
+}
+
+function formatTokenUsageLabel(row: AsyncMediaTaskItem): string {
+  const tokens = resolveTotalTokens(row)
+  if (tokens > 0) {
+    return t('asyncTasks.table.tokensUnit', {
+      tokens: new Intl.NumberFormat('en-US').format(tokens),
+    })
+  }
+  return t('asyncTasks.billingRules.per_token')
 }
 
 function mediaTypeBadgeClass(type: AsyncMediaType): string {

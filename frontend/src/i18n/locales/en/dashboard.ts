@@ -728,8 +728,12 @@ export default {
       docsColumn: 'Docs',
       specsColumn: 'Specs & Rules',
       unitPerSecond: '¥ / sec',
+      unitPerMillionTokens: '¥ / 1M Tokens',
       unitPerImage: '¥ / image',
       perSecond: '/ sec',
+      perMillionTokens: '/ 1M Tokens',
+      billingRulePerToken: 'Per Token',
+      billingRulePerTokenHint: 'Billed by actual token usage (usage.total_tokens), priced in CNY per 1M tokens',
       asyncPricingTitle: 'Your Price (Discounted)',
       asyncNotPriced: 'Not priced yet',
       asyncVideoMode: 'Async Video',
@@ -748,11 +752,14 @@ export default {
       durationRuleOutputPlusInputHint: 'When reference video is provided, billed on output duration plus rounded reference video input duration',
       audioCeilHint: 'Rounded up to whole seconds of output audio',
       imageReferencePrice: 'Ref image',
+      imageReferenceFree: 'Free',
       imageTier1k: '1K / 1.5K tier',
       imageTier2k: '2K tier',
       imageLayerPrice: 'Layer split',
       imageDefaultPrice: 'Default price',
-      imageTierHint: 'Billed by reference image count + output pixel tier (or per layer in layer mode)'
+      imagePerImagePrice: 'Per image',
+      imageTierHint: 'Billed by reference image count + output pixel tier (or per layer in layer mode)',
+      imagePerImageHint: 'Billed per image (native up to 2K · up to 20 ref images)'
     },
     nav: {
       login: 'Sign In',

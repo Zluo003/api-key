@@ -732,8 +732,12 @@ export default {
       docsColumn: '文档',
       specsColumn: '规格与规则',
       unitPerSecond: '¥ / 秒',
+      unitPerMillionTokens: '¥ / 百万 Tokens',
       unitPerImage: '¥ / 张',
       perSecond: '/ 秒',
+      perMillionTokens: '/ 百万 Tokens',
+      billingRulePerToken: '按 Token 计费',
+      billingRulePerTokenHint: '按实际消耗 Token 用量（usage.total_tokens）结算，单价单位为人民币元 / 百万 Tokens',
       asyncPricingTitle: '实付售价(折后)',
       asyncNotPriced: '暂未定价',
       asyncVideoMode: '异步视频',
@@ -752,11 +756,14 @@ export default {
       durationRuleOutputPlusInputHint: '携带参考视频时，按输出视频时长 + 四舍五入参考视频总时长计费',
       audioCeilHint: '按输出音频时长向上取整整秒结算',
       imageReferencePrice: '参考图',
+      imageReferenceFree: '免费',
       imageTier1k: '1K / 1.5K 档',
       imageTier2k: '2K 档',
       imageLayerPrice: '图层拆解',
       imageDefaultPrice: '默认单价',
-      imageTierHint: '按输入参考图张数 + 输出图像素分档结算（图层拆解支持按每层独立计费）'
+      imagePerImagePrice: '按张单价',
+      imageTierHint: '按输入参考图张数 + 输出图像素分档结算（图层拆解支持按每层独立计费）',
+      imagePerImageHint: '按生成张数计费（原生最高 2K · 最多 20 张参考图）'
     },
     nav: {
       login: '登录',

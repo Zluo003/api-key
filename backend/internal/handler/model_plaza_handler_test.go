@@ -541,8 +541,8 @@ func TestModelPlazaHandler_PublicVsExclusivePermissionsAndZeroAccountCount(t *te
 	apiKeySvc := service.NewAPIKeyService(
 		nil,
 		plazaAuthUserRepo{users: map[int64]*service.User{
-			100: {ID: 100, AllowedGroups: nil},          // 普通用户：未获专属授权
-			200: {ID: 200, AllowedGroups: []int64{2}},   // 管理员指定授权分组 2，且订阅了分组 3
+			100: {ID: 100, AllowedGroups: nil},        // 普通用户：未获专属授权
+			200: {ID: 200, AllowedGroups: []int64{2}}, // 管理员指定授权分组 2，且订阅了分组 3
 		}},
 		nil,
 		plazaAuthUserSubRepo{subs: map[int64][]service.UserSubscription{
@@ -711,4 +711,75 @@ func TestModelPlazaHandler_AsyncImageLayerPriceExposed(t *testing.T) {
 	require.NotNil(t, mFree.AsyncPricing.Image)
 	require.NotNil(t, mFree.AsyncPricing.Image.LayerPrice)
 	require.InDelta(t, 0.0, *mFree.AsyncPricing.Image.LayerPrice, 1e-9)
+}
+
+func TestToModelPlazaGroupDTO_PerTokenVideoPricingAndNoAdapterLeak(t *testing.T) {
+	configuredTrue := true
+	g := service.PlazaGroup{
+		ID: 88, Name: "seedance-token", Platform: service.PlatformAsyncVideo,
+		SubscriptionType: "standard", RateMultiplier: 0.8,
+		Models: []service.PlazaModel{
+			{
+				Name:              "seedance-2.5",
+				Platform:          service.PlatformAsyncVideo,
+				MediaType:         service.AsyncMediaTypeVideo,
+				BillingMode:       service.PlatformAsyncVideo,
+				Resolutions:       []string{"480p", "720p", "1080p", "4k"},
+				DurationRange:     "4~30s",
+				HasDoc:            true,
+				PricingConfigured: &configuredTrue,
+				AsyncPricing: &service.PlazaAsyncPricing{
+					Video: &service.AsyncVideoPricing{
+						BillingMode:                            service.VideoBillingModePerToken,
+						WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(70),
+						WithVideoInputPricePerMillionTokens:    service.AsyncPricePtr(42),
+						ResolutionPrices: map[string]service.VideoResolutionPricing{
+							"4k": {
+								WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(31),
+								WithVideoInputPricePerMillionTokens:    service.AsyncPricePtr(19),
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	raw, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	require.NoError(t, err)
+	rawStr := string(raw)
+	require.NotContains(t, rawStr, "upstream_adapter")
+	require.NotContains(t, rawStr, "newtoken")
+	require.NotContains(t, rawStr, "maitoken")
+	require.NotContains(t, rawStr, "doubao-seedance-")
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	models, ok := decoded["models"].([]any)
+	require.True(t, ok)
+	require.Len(t, models, 1)
+	m0, ok := models[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "async_video", m0["billing_mode"])
+	ap, ok := m0["async_pricing"].(map[string]any)
+	require.True(t, ok)
+	vp, ok := ap["video"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "per_token", vp["billing_mode"])
+	noVid, ok := vp["without_video_input_price_per_million_tokens"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 70.0, noVid, 1e-9)
+	withVid, ok := vp["with_video_input_price_per_million_tokens"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 42.0, withVid, 1e-9)
+	resMap, ok := vp["resolution_prices"].(map[string]any)
+	require.True(t, ok)
+	r4k, ok := resMap["4k"].(map[string]any)
+	require.True(t, ok)
+	r4kNoVid, ok := r4k["without_video_input_price_per_million_tokens"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 31.0, r4kNoVid, 1e-9)
+	r4kWithVid, ok := r4k["with_video_input_price_per_million_tokens"].(float64)
+	require.True(t, ok)
+	require.InDelta(t, 19.0, r4kWithVid, 1e-9)
 }

@@ -214,6 +214,7 @@ describe('AsyncAccountModal', () => {
       'muse-video-2.0': 'muse-video-2.0'
     })
     expect(payload.extra.async_config).toEqual({
+      upstream_adapter: 'default',
       artifact_delivery_mode: 'passthrough'
     })
     expect(wrapper.emitted('created')).toHaveLength(1)
@@ -223,8 +224,9 @@ describe('AsyncAccountModal', () => {
   it('switches across async_audio and async_image categories without pricing sections and submits credentials + artifact_delivery_mode', async () => {
     const wrapper = mountModal({ initialPlatform: 'async_video' })
 
-    // 切换为音频账号
+    // 切换为音频账号（不展示视频上游适配器选择器）
     await wrapper.get('[data-testid="async-platform-option-async_audio"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-video-upstream-adapter"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="async-audio-pricing-section"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="async-video-pricing-section"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="async-pricing-moved-hint"]').exists()).toBe(true)
@@ -255,9 +257,14 @@ describe('AsyncAccountModal', () => {
       'artifact_delivery_mode'
     ])
 
-    // 再切换为图片账号并测试提交
+    // 再切换为图片账号并测试提交（展示图片上游适配器选择器，默认选中 default -> seedream-5.5）
     createAccountMock.mockClear()
     await wrapper.get('[data-testid="async-platform-option-async_image"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-video-upstream-adapter"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-image-upstream-adapter"]').exists()).toBe(true)
+    expect(
+      wrapper.get('[data-testid="async-image-upstream-adapter-default"]').attributes('aria-pressed')
+    ).toBe('true')
     expect(wrapper.find('[data-testid="async-image-pricing-section"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="async-pricing-moved-hint"]').exists()).toBe(true)
     expect(wrapper.get('.group-selector-stub').attributes('data-platform')).toBe('async_image')
@@ -281,12 +288,14 @@ describe('AsyncAccountModal', () => {
       },
       extra: {
         async_config: {
+          upstream_adapter: 'default',
           artifact_delivery_mode: 'passthrough'
         }
       }
     })
-    expect(Object.keys(createAccountMock.mock.calls[0][0].extra.async_config)).toEqual([
-      'artifact_delivery_mode'
+    expect(Object.keys(createAccountMock.mock.calls[0][0].extra.async_config).sort()).toEqual([
+      'artifact_delivery_mode',
+      'upstream_adapter'
     ])
   })
 
@@ -366,6 +375,7 @@ describe('AsyncAccountModal', () => {
     expect(updatePayload.extra).toEqual({
       custom_tag: 'keep-me',
       async_config: {
+        upstream_adapter: 'default',
         artifact_delivery_mode: 'follow_global'
       }
     })
@@ -423,6 +433,432 @@ describe('AsyncAccountModal', () => {
     expect(updateAccountMock.mock.calls[0][1].credentials.model_mapping).toEqual({
       'seedance-2.0': 'sdj-2.0',
       'seedance-2.0-fast': 'sdj-2.0-fast'
+    })
+  })
+
+  it('creates a newtoken async_video account with 7 Seedance official mappings, baseUrl smart reset, token-billing hint, and custom advanced mapping override', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_video' })
+
+    expect(wrapper.find('[data-testid="async-video-upstream-adapter"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="async-newtoken-token-billing-hint"]').exists()).toBe(false)
+
+    // 从 default（Maitoken）切换为 newtoken（NewToken）：清空默认 api.mai-token.com 并切换 placeholder
+    await wrapper.get('[data-testid="async-video-upstream-adapter-newtoken"]').trigger('click')
+    const baseUrlInput = wrapper.get('[data-testid="async-account-base-url"]').element as HTMLInputElement
+    expect(baseUrlInput.value).toBe('')
+    expect(baseUrlInput.placeholder).toBe('https://api.newtoken.club')
+    expect(wrapper.find('[data-testid="async-newtoken-token-billing-hint"]').exists()).toBe(true)
+
+    // 切回 default 且 baseUrl 为空时自动恢复默认 api.mai-token.com
+    await wrapper.get('[data-testid="async-video-upstream-adapter-default"]').trigger('click')
+    expect(baseUrlInput.value).toBe('https://api.mai-token.com')
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(10)
+
+    // 再次切换为 newtoken：预设模型聚焦为 7 款 Seedance，提示官方 doubao-seedance-* 映射
+    await wrapper.get('[data-testid="async-video-upstream-adapter-newtoken"]').trigger('click')
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(7)
+    expect(wrapper.find('[data-testid="async-model-checkbox-happywan"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-model-checkbox-muse-video-2.0"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="async-model-upstream-hint-seedance-2.0"]').text()).toContain(
+      'doubao-seedance-2-0-260128'
+    )
+    expect(wrapper.get('[data-testid="async-model-upstream-hint-seedance-2.6"]').text()).toContain(
+      'doubao-seedance-2-6-261215'
+    )
+
+    // 展开高级模型映射并自定义其中一款模型的上游 ID
+    await wrapper.get('[data-testid="async-advanced-mapping-toggle"]').trigger('click')
+    await wrapper
+      .get('[data-testid="async-upstream-mapping-input-seedance-2.0"]')
+      .setValue('doubao-seedance-2-0-custom')
+    expect(wrapper.get('[data-testid="async-model-upstream-hint-seedance-2.0"]').text()).toContain(
+      'doubao-seedance-2-0-custom'
+    )
+
+    await wrapper.get('[data-testid="async-account-name"]').setValue('NewToken Seedance #1')
+    await wrapper.get('[data-testid="async-account-base-url"]').setValue('https://api.newtoken.club')
+    await wrapper.get('[data-testid="async-account-api-key"]').setValue('sk-newtoken-secret')
+
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const payload = createAccountMock.mock.calls[0][0]
+    expect(payload.credentials.base_url).toBe('https://api.newtoken.club')
+    expect(payload.credentials.model_mapping).toEqual({
+      'seedance-2.6-flash': 'doubao-seedance-2-6-flash-261215',
+      'seedance-2.6': 'doubao-seedance-2-6-261215',
+      'seedance-2.5': 'doubao-seedance-2-5-260628',
+      'seedance-2.5-flash': 'doubao-seedance-2-5-flash-261115',
+      'seedance-2.0': 'doubao-seedance-2-0-custom',
+      'seedance-2.0-fast': 'doubao-seedance-2-0-fast-260128',
+      'seedance-2.0-mini': 'doubao-seedance-2-0-mini-260615'
+    })
+    expect(payload.extra.async_config).toEqual({
+      upstream_adapter: 'newtoken',
+      artifact_delivery_mode: 'follow_global'
+    })
+  })
+
+  it('hydrates existing newtoken account and syncs model mappings with notice when switching adapter on edit', async () => {
+    const newtokenAccount: Account = {
+      id: 404,
+      name: 'Existing NewToken Account',
+      notes: null,
+      platform: 'async_video',
+      type: 'apikey',
+      credentials: {
+        base_url: 'https://api.newtoken.club',
+        model_mapping: {
+          'doubao-seedance-2-6-261215': 'doubao-seedance-2-6-261215',
+          'seedance-2.5': 'doubao-seedance-2-5-260628'
+        }
+      },
+      credentials_status: {
+        has_api_key: true
+      },
+      extra: {
+        async_config: {
+          upstream_adapter: 'newtoken',
+          artifact_delivery_mode: 'passthrough'
+        }
+      },
+      proxy_id: null,
+      concurrency: 10,
+      priority: 50,
+      rate_multiplier: 1,
+      status: 'active',
+      error_message: null,
+      last_used_at: null,
+      expires_at: null,
+      auto_pause_on_expired: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      schedulable: true,
+      group_ids: [11]
+    }
+
+    const wrapper = mountModal({ account: newtokenAccount })
+
+    // 正确回显 newtoken 适配器与 7 款 Seedance 预设，自动归一化 doubao-seedance-*
+    expect(
+      wrapper.get('[data-testid="async-video-upstream-adapter-newtoken"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(wrapper.find('[data-testid="async-newtoken-token-billing-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="async-adapter-switched-hint"]').exists()).toBe(false)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-seedance-2.6"]').element as HTMLInputElement).checked
+    ).toBe(true)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-seedance-2.5"]').element as HTMLInputElement).checked
+    ).toBe(true)
+    expect(wrapper.get('[data-testid="async-model-upstream-hint-seedance-2.6"]').text()).toContain(
+      'doubao-seedance-2-6-261215'
+    )
+
+    // 编辑态切换适配器至 default：给出映射同步提示并将选中模型映射更新为 sdj-*
+    await wrapper.get('[data-testid="async-video-upstream-adapter-default"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-adapter-switched-hint"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="async-model-upstream-hint-seedance-2.6"]').text()).toContain(
+      'sdj-2.6'
+    )
+    expect(wrapper.get('[data-testid="async-model-upstream-hint-seedance-2.5"]').text()).toContain(
+      'sdj-2.5'
+    )
+
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const updatePayload = updateAccountMock.mock.calls[0][1]
+    expect(updatePayload.extra.async_config).toEqual({
+      upstream_adapter: 'default',
+      artifact_delivery_mode: 'passthrough'
+    })
+    expect(updatePayload.credentials.model_mapping).toEqual({
+      'seedance-2.6': 'sdj-2.6',
+      'seedance-2.5': 'sdj-2.5'
+    })
+  })
+
+  it('creates an oairegbox async_video account with muse-video-2.0 focus, smart baseUrl switching, and muse hint', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_video' })
+
+    const adapterSection = wrapper.get('[data-testid="async-video-upstream-adapter"]')
+    expect(adapterSection.findAll('[data-testid^="async-video-upstream-adapter-"]')).toHaveLength(3)
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-hint"]').exists()).toBe(false)
+
+    const baseUrlInput = wrapper.get('[data-testid="async-account-base-url"]').element as HTMLInputElement
+    expect(baseUrlInput.value).toBe('https://api.mai-token.com')
+
+    // 1. 从 default 切换为 oairegbox：自动切换 Base URL/placeholder、聚焦并勾选 muse-video-2.0、展示提示条
+    await wrapper.get('[data-testid="async-video-upstream-adapter-oairegbox"]').trigger('click')
+    expect(
+      wrapper.get('[data-testid="async-video-upstream-adapter-oairegbox"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(baseUrlInput.value).toBe('https://api.oairegbox.cc')
+    expect(baseUrlInput.placeholder).toBe('https://api.oairegbox.cc')
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="async-newtoken-token-billing-hint"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(1)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-muse-video-2.0"]').element as HTMLInputElement).checked
+    ).toBe(true)
+    expect(wrapper.find('[data-testid="async-model-checkbox-seedance-2.0"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-model-upstream-hint-muse-video-2.0"]').exists()).toBe(false)
+
+    // 2. 切回 default：若仍为 https://api.oairegbox.cc 则恢复 https://api.mai-token.com 与全量 10 款预设模型
+    await wrapper.get('[data-testid="async-video-upstream-adapter-default"]').trigger('click')
+    expect(baseUrlInput.value).toBe('https://api.mai-token.com')
+    expect(baseUrlInput.placeholder).toBe('https://api.mai-token.com')
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-hint"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(10)
+
+    // 3. 从 newtoken（带默认 https://api.newtoken.club）切到 oairegbox：自动切换为 https://api.oairegbox.cc 并聚焦 muse-video-2.0
+    await wrapper.get('[data-testid="async-video-upstream-adapter-newtoken"]').trigger('click')
+    await wrapper.get('[data-testid="async-account-base-url"]').setValue('https://api.newtoken.club')
+    await wrapper.get('[data-testid="async-video-upstream-adapter-oairegbox"]').trigger('click')
+    expect(baseUrlInput.value).toBe('https://api.oairegbox.cc')
+    expect(baseUrlInput.placeholder).toBe('https://api.oairegbox.cc')
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(1)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-muse-video-2.0"]').element as HTMLInputElement).checked
+    ).toBe(true)
+
+    // 4. 提交创建：保存 upstream_adapter: 'oairegbox' 与 muse-video-2.0 -> muse-video-2.0 映射
+    await wrapper.get('[data-testid="async-account-name"]').setValue('Oairegbox Muse #1')
+    await wrapper.get('[data-testid="async-account-api-key"]').setValue('sk-oairegbox-secret')
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const payload = createAccountMock.mock.calls[0][0]
+    expect(payload.platform).toBe('async_video')
+    expect(payload.type).toBe('apikey')
+    expect(payload.name).toBe('Oairegbox Muse #1')
+    expect(payload.credentials).toEqual({
+      base_url: 'https://api.oairegbox.cc',
+      api_key: 'sk-oairegbox-secret',
+      model_mapping: {
+        'muse-video-2.0': 'muse-video-2.0'
+      }
+    })
+    expect(payload.extra.async_config).toEqual({
+      upstream_adapter: 'oairegbox',
+      artifact_delivery_mode: 'follow_global'
+    })
+  })
+
+  it('preserves custom baseUrl when switching to oairegbox in create mode', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_video' })
+
+    await wrapper.get('[data-testid="async-account-base-url"]').setValue('https://custom-proxy.example.com')
+    await wrapper.get('[data-testid="async-video-upstream-adapter-oairegbox"]').trigger('click')
+    const baseUrlInput = wrapper.get('[data-testid="async-account-base-url"]').element as HTMLInputElement
+    expect(baseUrlInput.value).toBe('https://custom-proxy.example.com')
+    expect(baseUrlInput.placeholder).toBe('https://api.oairegbox.cc')
+  })
+
+  it('hydrates existing oairegbox account on edit and saves upstream_adapter oairegbox', async () => {
+    const oairegboxAccount: Account = {
+      id: 505,
+      name: 'Existing Oairegbox Muse',
+      notes: 'muse pool',
+      platform: 'async_video',
+      type: 'apikey',
+      credentials: {
+        base_url: 'https://api.oairegbox.cc',
+        model_mapping: {
+          'muse-video-2.0': 'muse-video-2.0'
+        }
+      },
+      credentials_status: {
+        has_api_key: true
+      },
+      extra: {
+        async_config: {
+          upstream_adapter: 'oairegbox',
+          artifact_delivery_mode: 'passthrough'
+        }
+      },
+      proxy_id: null,
+      concurrency: 8,
+      priority: 30,
+      rate_multiplier: 1,
+      status: 'active',
+      error_message: null,
+      last_used_at: null,
+      expires_at: null,
+      auto_pause_on_expired: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      schedulable: true,
+      group_ids: [11]
+    }
+
+    const wrapper = mountModal({ account: oairegboxAccount })
+
+    expect(
+      wrapper.get('[data-testid="async-video-upstream-adapter-oairegbox"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="async-newtoken-token-billing-hint"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-adapter-switched-hint"]').exists()).toBe(false)
+    const baseUrlInput = wrapper.get('[data-testid="async-account-base-url"]').element as HTMLInputElement
+    expect(baseUrlInput.value).toBe('https://api.oairegbox.cc')
+    expect(baseUrlInput.placeholder).toBe('https://api.oairegbox.cc')
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(1)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-muse-video-2.0"]').element as HTMLInputElement).checked
+    ).toBe(true)
+
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][0]).toBe(505)
+    const updatePayload = updateAccountMock.mock.calls[0][1]
+    expect(updatePayload.credentials).toEqual({
+      base_url: 'https://api.oairegbox.cc',
+      model_mapping: {
+        'muse-video-2.0': 'muse-video-2.0'
+      }
+    })
+    expect(updatePayload.extra.async_config).toEqual({
+      upstream_adapter: 'oairegbox',
+      artifact_delivery_mode: 'passthrough'
+    })
+  })
+
+  it('creates an oairegbox async_image account with muse-image-2.0 focus, smart baseUrl switching, custom URL preservation, and muse image hint', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_image' })
+
+    const adapterSection = wrapper.get('[data-testid="async-image-upstream-adapter"]')
+    expect(adapterSection.findAll('[data-testid^="async-image-upstream-adapter-"]')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-image-hint"]').exists()).toBe(false)
+
+    const baseUrlInput = wrapper.get('[data-testid="async-account-base-url"]').element as HTMLInputElement
+    expect(baseUrlInput.value).toBe('https://api.mai-token.com')
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-seedream-5.5"]').element as HTMLInputElement).checked
+    ).toBe(true)
+
+    // 1. 切换为 oairegbox：聚焦 muse-image-2.0、自动切换 Base URL 为 https://api.oairegbox.cc、展示提示条
+    await wrapper.get('[data-testid="async-image-upstream-adapter-oairegbox"]').trigger('click')
+    expect(
+      wrapper.get('[data-testid="async-image-upstream-adapter-oairegbox"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(baseUrlInput.value).toBe('https://api.oairegbox.cc')
+    expect(baseUrlInput.placeholder).toBe('https://api.oairegbox.cc')
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-image-hint"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(1)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-muse-image-2.0"]').element as HTMLInputElement).checked
+    ).toBe(true)
+    expect(wrapper.find('[data-testid="async-model-checkbox-seedream-5.5"]').exists()).toBe(false)
+
+    // 2. 切回 default：恢复 seedream-5.5 与 https://api.mai-token.com
+    await wrapper.get('[data-testid="async-image-upstream-adapter-default"]').trigger('click')
+    expect(baseUrlInput.value).toBe('https://api.mai-token.com')
+    expect(baseUrlInput.placeholder).toBe('https://api.mai-token.com')
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-image-hint"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid^="async-model-checkbox-"]')).toHaveLength(1)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-seedream-5.5"]').element as HTMLInputElement).checked
+    ).toBe(true)
+
+    // 3. 自定义 Base URL 不被切换覆盖
+    await wrapper.get('[data-testid="async-account-base-url"]').setValue('https://custom-img-proxy.example.com')
+    await wrapper.get('[data-testid="async-image-upstream-adapter-oairegbox"]').trigger('click')
+    expect(baseUrlInput.value).toBe('https://custom-img-proxy.example.com')
+    expect(baseUrlInput.placeholder).toBe('https://api.oairegbox.cc')
+
+    // 4. 提交创建：保存 upstream_adapter: 'oairegbox' 与 muse-image-2.0 -> muse-image-2.0
+    await wrapper.get('[data-testid="async-account-base-url"]').setValue('https://api.oairegbox.cc')
+    await wrapper.get('[data-testid="async-account-name"]').setValue('Oairegbox Muse Image #1')
+    await wrapper.get('[data-testid="async-account-api-key"]').setValue('sk-muse-img-secret')
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    const payload = createAccountMock.mock.calls[0][0]
+    expect(payload.platform).toBe('async_image')
+    expect(payload.credentials).toEqual({
+      base_url: 'https://api.oairegbox.cc',
+      api_key: 'sk-muse-img-secret',
+      model_mapping: {
+        'muse-image-2.0': 'muse-image-2.0'
+      }
+    })
+    expect(payload.extra.async_config).toEqual({
+      upstream_adapter: 'oairegbox',
+      artifact_delivery_mode: 'follow_global'
+    })
+  })
+
+  it('hydrates existing oairegbox async_image account on edit and saves upstream_adapter oairegbox', async () => {
+    const oairegboxImageAccount: Account = {
+      id: 606,
+      name: 'Existing Muse Image',
+      notes: 'muse image pool',
+      platform: 'async_image',
+      type: 'apikey',
+      credentials: {
+        base_url: 'https://api.oairegbox.cc',
+        model_mapping: {
+          'muse-image-2': 'muse-image-2.0'
+        }
+      },
+      credentials_status: {
+        has_api_key: true
+      },
+      extra: {
+        async_config: {
+          upstream_adapter: 'oairegbox',
+          artifact_delivery_mode: 'passthrough'
+        }
+      },
+      proxy_id: null,
+      concurrency: 10,
+      priority: 40,
+      rate_multiplier: 1,
+      status: 'active',
+      error_message: null,
+      last_used_at: null,
+      expires_at: null,
+      auto_pause_on_expired: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      schedulable: true,
+      group_ids: [13]
+    }
+
+    const wrapper = mountModal({ account: oairegboxImageAccount })
+
+    expect(wrapper.find('[data-testid="async-image-upstream-adapter"]').exists()).toBe(true)
+    expect(
+      wrapper.get('[data-testid="async-image-upstream-adapter-oairegbox"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(wrapper.find('[data-testid="async-oairegbox-muse-image-hint"]').exists()).toBe(true)
+    expect(
+      (wrapper.get('[data-testid="async-model-checkbox-muse-image-2.0"]').element as HTMLInputElement).checked
+    ).toBe(true)
+
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][0]).toBe(606)
+    const updatePayload = updateAccountMock.mock.calls[0][1]
+    expect(updatePayload.credentials).toEqual({
+      base_url: 'https://api.oairegbox.cc',
+      model_mapping: {
+        'muse-image-2.0': 'muse-image-2.0'
+      }
+    })
+    expect(updatePayload.extra.async_config).toEqual({
+      upstream_adapter: 'oairegbox',
+      artifact_delivery_mode: 'passthrough'
     })
   })
 })

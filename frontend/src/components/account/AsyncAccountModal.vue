@@ -62,6 +62,110 @@
         </div>
       </div>
 
+      <!-- Upstream Adapter Selector (async_video & async_image) -->
+      <div
+        v-if="showUpstreamAdapterSelector"
+        class="rounded-xl border border-gray-200 p-4 dark:border-dark-600"
+        :data-testid="upstreamAdapterContainerTestId"
+      >
+        <label class="input-label">
+          {{ t('admin.accounts.asyncAccount.upstreamAdapter.title') }}
+        </label>
+        <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">
+          {{ upstreamAdapterDescription }}
+        </p>
+        <div
+          :class="[
+            'grid grid-cols-1 gap-3',
+            activeAdapterOptions.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+          ]"
+        >
+          <button
+            v-for="option in activeAdapterOptions"
+            :key="option.value"
+            type="button"
+            :data-testid="`${upstreamAdapterContainerTestId}-${option.value}`"
+            :aria-pressed="form.upstreamAdapter === option.value"
+            :class="[
+              'flex items-start gap-2.5 rounded-xl border-2 p-3 text-left transition-all',
+              form.upstreamAdapter === option.value
+                ? option.activeCardClass
+                : 'border-gray-200 hover:border-gray-300 dark:border-dark-600 dark:hover:border-dark-500'
+            ]"
+            @click="selectUpstreamAdapter(option.value)"
+          >
+            <span
+              :class="[
+                'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2',
+                form.upstreamAdapter === option.value
+                  ? option.activeDotBorderClass
+                  : 'border-gray-300 dark:border-dark-500'
+              ]"
+            >
+              <span
+                v-if="form.upstreamAdapter === option.value"
+                :class="['h-2 w-2 rounded-full', option.activeDotBgClass]"
+              />
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="break-words text-sm font-semibold text-gray-900 dark:text-white">
+                  {{ option.title }}
+                </span>
+                <span
+                  class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-gray-600 dark:bg-dark-700 dark:text-gray-300"
+                >
+                  {{ option.value }}
+                </span>
+              </div>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ option.description }}
+              </p>
+            </div>
+          </button>
+        </div>
+
+        <!-- NewToken Token Billing Reminder (async_video) -->
+        <div
+          v-if="form.platform === 'async_video' && form.upstreamAdapter === 'newtoken'"
+          class="mt-3 flex items-start gap-2 rounded-lg border border-indigo-200/80 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900 dark:border-indigo-900/40 dark:bg-indigo-950/30 dark:text-indigo-200"
+          data-testid="async-newtoken-token-billing-hint"
+        >
+          <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+          <span>{{ t('admin.accounts.asyncAccount.upstreamAdapter.newtokenTokenBillingHint') }}</span>
+        </div>
+
+        <!-- Oairegbox Muse Video 2.0 Reminder (async_video) -->
+        <div
+          v-if="form.platform === 'async_video' && form.upstreamAdapter === 'oairegbox'"
+          class="mt-3 flex items-start gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/40 dark:bg-emerald-950/30 dark:text-emerald-200"
+          data-testid="async-oairegbox-muse-hint"
+        >
+          <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span>{{ t('admin.accounts.asyncAccount.upstreamAdapter.oairegboxMuseHint') }}</span>
+        </div>
+
+        <!-- Oairegbox Muse Image 2.0 Reminder (async_image) -->
+        <div
+          v-if="form.platform === 'async_image' && form.upstreamAdapter === 'oairegbox'"
+          class="mt-3 flex items-start gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/40 dark:bg-emerald-950/30 dark:text-emerald-200"
+          data-testid="async-oairegbox-muse-image-hint"
+        >
+          <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span>{{ t('admin.accounts.asyncAccount.upstreamAdapter.oairegboxMuseImageHint') }}</span>
+        </div>
+
+        <!-- Edit-mode Adapter Switch Mapping Sync Notice -->
+        <div
+          v-if="adapterSwitchedNotice"
+          class="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-200"
+          data-testid="async-adapter-switched-hint"
+        >
+          <Icon name="exclamationTriangle" size="sm" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>{{ t('admin.accounts.asyncAccount.upstreamAdapter.mappingSyncedHint') }}</span>
+        </div>
+      </div>
+
       <!-- Basic Credentials & Metadata -->
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
@@ -83,9 +187,9 @@
             required
             class="input font-mono text-sm"
             data-testid="async-account-base-url"
-            placeholder="https://api.mai-token.com"
+            :placeholder="baseUrlPlaceholder"
           />
-          <p class="input-hint">{{ t('admin.accounts.asyncAccount.baseUrlHint') }}</p>
+          <p class="input-hint">{{ baseUrlHint }}</p>
         </div>
       </div>
 
@@ -209,6 +313,75 @@
           >
             {{ t('common.add') }}
           </button>
+        </div>
+
+        <!-- Collapsible Advanced Model Mapping -->
+        <div
+          v-if="selectedModels.length > 0"
+          class="mt-3 rounded-lg border border-gray-200/80 bg-gray-50/60 dark:border-dark-600 dark:bg-dark-900/40"
+        >
+          <button
+            type="button"
+            class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-gray-700 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white"
+            data-testid="async-advanced-mapping-toggle"
+            @click="advancedMappingExpanded = !advancedMappingExpanded"
+          >
+            <span class="flex items-center gap-1.5">
+              <span>{{ t('admin.accounts.asyncAccount.advancedMapping.title') }}</span>
+              <span
+                v-if="customOverrideCount > 0"
+                class="rounded-full bg-primary-100 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300"
+              >
+                {{ t('admin.accounts.asyncAccount.advancedMapping.customCount', { count: customOverrideCount }) }}
+              </span>
+            </span>
+            <Icon
+              name="chevronDown"
+              size="xs"
+              class="shrink-0 text-gray-400 transition-transform duration-200"
+              :class="{ 'rotate-180': advancedMappingExpanded }"
+            />
+          </button>
+          <div
+            v-show="advancedMappingExpanded"
+            class="space-y-2 border-t border-gray-200/70 px-3 py-2.5 dark:border-dark-600"
+            data-testid="async-advanced-mapping-panel"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-[11px] text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.asyncAccount.advancedMapping.hint') }}
+              </p>
+              <button
+                v-if="customOverrideCount > 0"
+                type="button"
+                class="text-[11px] font-medium text-primary-600 hover:underline dark:text-primary-400"
+                data-testid="async-reset-default-mappings-btn"
+                @click="resetCustomUpstreamOverrides"
+              >
+                {{ t('admin.accounts.asyncAccount.advancedMapping.resetDefault') }}
+              </button>
+            </div>
+            <div class="space-y-1.5">
+              <div
+                v-for="model in selectedModels"
+                :key="model"
+                class="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.4fr)]"
+              >
+                <span class="truncate font-mono text-xs font-medium text-gray-700 dark:text-gray-200">
+                  {{ model }}
+                </span>
+                <span class="hidden text-xs text-gray-400 sm:inline">→</span>
+                <input
+                  type="text"
+                  class="input py-1 font-mono text-xs"
+                  :value="getEffectiveUpstreamModel(model)"
+                  :placeholder="getDefaultUpstreamForModel(model)"
+                  :data-testid="`async-upstream-mapping-input-${model}`"
+                  @input="setCustomUpstreamOverride(model, ($event.target as HTMLInputElement).value)"
+                />
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -387,11 +560,18 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import Icon from '@/components/icons/Icon.vue'
 import {
-  ASYNC_MODEL_DEFAULT_UPSTREAM_MAP,
+  DEFAULT_ASYNC_IMAGE_MODELS,
+  OAIREGBOX_MUSE_IMAGE_MODELS,
+  OAIREGBOX_MUSE_VIDEO_MODELS,
+  asyncImageModels,
+  asyncVideoModels,
   buildModelMappingObject,
   canonicalizeAsyncModelName,
+  getAsyncModelsByPlatformAndAdapter,
   getDefaultAsyncUpstreamModel,
   getModelsByPlatform,
+  normalizeAsyncUpstreamAdapter,
+  seedanceAsyncVideoModels,
   type ModelMappingEntry
 } from '@/composables/useModelWhitelist'
 import { isAsyncMediaPlatform } from '@/constants/platforms'
@@ -403,12 +583,15 @@ import type {
   AsyncAccountConfig,
   AsyncArtifactDeliveryMode,
   AsyncMediaPlatform,
+  AsyncUpstreamAdapter,
   CreateAccountRequest,
   Proxy,
   UpdateAccountRequest
 } from '@/types'
 
 const DEFAULT_ASYNC_BASE_URL = 'https://api.mai-token.com'
+const NEWTOKEN_ASYNC_BASE_URL_PLACEHOLDER = 'https://api.newtoken.club'
+const OAIREGBOX_ASYNC_BASE_URL = 'https://api.oairegbox.cc'
 
 interface Props {
   show: boolean
@@ -437,9 +620,13 @@ const submitting = ref(false)
 const customModelDraft = ref('')
 const preservedExtraMappings = ref<ModelMappingEntry[]>([])
 const customUpstreamOverrides = ref<Record<string, string>>({})
+const advancedMappingExpanded = ref(false)
+const hydratedUpstreamAdapter = ref<AsyncUpstreamAdapter>('default')
+const adapterSwitchedNotice = ref(false)
 
 const form = reactive<{
   platform: AsyncMediaPlatform
+  upstreamAdapter: AsyncUpstreamAdapter
   name: string
   notes: string
   baseUrl: string
@@ -452,6 +639,7 @@ const form = reactive<{
   artifactDeliveryMode: AsyncArtifactDeliveryMode
 }>({
   platform: 'async_video',
+  upstreamAdapter: 'default',
   name: '',
   notes: '',
   baseUrl: DEFAULT_ASYNC_BASE_URL,
@@ -490,9 +678,111 @@ const asyncPlatformCards = computed(() => [
   }
 ])
 
+const showUpstreamAdapterSelector = computed(
+  () => form.platform === 'async_video' || form.platform === 'async_image'
+)
+
+const upstreamAdapterContainerTestId = computed(() =>
+  form.platform === 'async_image'
+    ? 'async-image-upstream-adapter'
+    : 'async-video-upstream-adapter'
+)
+
+const upstreamAdapterDescription = computed(() =>
+  form.platform === 'async_image'
+    ? t('admin.accounts.asyncAccount.upstreamAdapter.imageDescription')
+    : t('admin.accounts.asyncAccount.upstreamAdapter.description')
+)
+
+const videoAdapterOptions = computed(() => [
+  {
+    value: 'default' as AsyncUpstreamAdapter,
+    title: t('admin.accounts.asyncAccount.upstreamAdapter.defaultTitle'),
+    description: t('admin.accounts.asyncAccount.upstreamAdapter.defaultDesc'),
+    activeCardClass: 'border-fuchsia-500 bg-fuchsia-50/50 dark:bg-fuchsia-950/20',
+    activeDotBorderClass: 'border-fuchsia-600 dark:border-fuchsia-400',
+    activeDotBgClass: 'bg-fuchsia-600 dark:bg-fuchsia-400'
+  },
+  {
+    value: 'newtoken' as AsyncUpstreamAdapter,
+    title: t('admin.accounts.asyncAccount.upstreamAdapter.newtokenTitle'),
+    description: t('admin.accounts.asyncAccount.upstreamAdapter.newtokenDesc'),
+    activeCardClass: 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/25',
+    activeDotBorderClass: 'border-indigo-600 dark:border-indigo-400',
+    activeDotBgClass: 'bg-indigo-600 dark:bg-indigo-400'
+  },
+  {
+    value: 'oairegbox' as AsyncUpstreamAdapter,
+    title: t('admin.accounts.asyncAccount.upstreamAdapter.oairegboxTitle'),
+    description: t('admin.accounts.asyncAccount.upstreamAdapter.oairegboxDesc'),
+    activeCardClass: 'border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/25',
+    activeDotBorderClass: 'border-emerald-600 dark:border-emerald-400',
+    activeDotBgClass: 'bg-emerald-600 dark:bg-emerald-400'
+  }
+])
+
+const imageAdapterOptions = computed(() => [
+  {
+    value: 'default' as AsyncUpstreamAdapter,
+    title: t('admin.accounts.asyncAccount.upstreamAdapter.imageDefaultTitle'),
+    description: t('admin.accounts.asyncAccount.upstreamAdapter.imageDefaultDesc'),
+    activeCardClass: 'border-yellow-500 bg-yellow-50/60 dark:bg-yellow-950/20',
+    activeDotBorderClass: 'border-yellow-600 dark:border-yellow-400',
+    activeDotBgClass: 'bg-yellow-600 dark:bg-yellow-400'
+  },
+  {
+    value: 'oairegbox' as AsyncUpstreamAdapter,
+    title: t('admin.accounts.asyncAccount.upstreamAdapter.imageOairegboxTitle'),
+    description: t('admin.accounts.asyncAccount.upstreamAdapter.imageOairegboxDesc'),
+    activeCardClass: 'border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/25',
+    activeDotBorderClass: 'border-emerald-600 dark:border-emerald-400',
+    activeDotBgClass: 'bg-emerald-600 dark:bg-emerald-400'
+  }
+])
+
+const activeAdapterOptions = computed(() =>
+  form.platform === 'async_image' ? imageAdapterOptions.value : videoAdapterOptions.value
+)
+
+const baseUrlPlaceholder = computed(() => {
+  if (form.platform === 'async_video') {
+    if (form.upstreamAdapter === 'newtoken') return NEWTOKEN_ASYNC_BASE_URL_PLACEHOLDER
+    if (form.upstreamAdapter === 'oairegbox') return OAIREGBOX_ASYNC_BASE_URL
+  }
+  if (form.platform === 'async_image' && form.upstreamAdapter === 'oairegbox') {
+    return OAIREGBOX_ASYNC_BASE_URL
+  }
+  return DEFAULT_ASYNC_BASE_URL
+})
+
+const baseUrlHint = computed(() => {
+  if (form.platform === 'async_video') {
+    if (form.upstreamAdapter === 'newtoken') {
+      return t('admin.accounts.asyncAccount.newtokenBaseUrlHint')
+    }
+    if (form.upstreamAdapter === 'oairegbox') {
+      return t('admin.accounts.asyncAccount.oairegboxBaseUrlHint')
+    }
+  }
+  if (form.platform === 'async_image' && form.upstreamAdapter === 'oairegbox') {
+    return t('admin.accounts.asyncAccount.oairegboxImageBaseUrlHint')
+  }
+  return t('admin.accounts.asyncAccount.baseUrlHint')
+})
+
 const currentPlatformLabel = computed(() => t(`admin.accounts.platforms.${form.platform}`))
 
-const presetModels = computed(() => getModelsByPlatform(form.platform))
+const activeUpstreamAdapter = computed<AsyncUpstreamAdapter>(() =>
+  form.platform === 'async_video' || form.platform === 'async_image'
+    ? form.upstreamAdapter
+    : 'default'
+)
+
+const presetModels = computed(() =>
+  getAsyncModelsByPlatformAndAdapter(form.platform, activeUpstreamAdapter.value)
+)
+
+const customOverrideCount = computed(() => Object.keys(customUpstreamOverrides.value).length)
 
 const customSelectedModels = computed(() => {
   const presetSet = new Set(presetModels.value)
@@ -518,11 +808,139 @@ function normalizeNonNegativeNumber(value: unknown, fallback = 0): number {
 function selectPlatform(platform: AsyncMediaPlatform): void {
   if (isEditMode.value || form.platform === platform) return
   form.platform = platform
-  selectedModels.value = [...getModelsByPlatform(platform)]
+  form.upstreamAdapter = 'default'
+  const trimmedBaseUrl = form.baseUrl.trim()
+  if (
+    !trimmedBaseUrl ||
+    trimmedBaseUrl === OAIREGBOX_ASYNC_BASE_URL ||
+    trimmedBaseUrl === NEWTOKEN_ASYNC_BASE_URL_PLACEHOLDER
+  ) {
+    form.baseUrl = DEFAULT_ASYNC_BASE_URL
+  }
+  adapterSwitchedNotice.value = false
+  customUpstreamOverrides.value = {}
+  advancedMappingExpanded.value = false
+  selectedModels.value = [...getAsyncModelsByPlatformAndAdapter(platform, 'default')]
   form.groupIds = form.groupIds.filter((id) => {
     const group = props.groups.find((g) => g.id === id)
     return group?.platform === platform
   })
+}
+
+const SEEDANCE_MODEL_SET = new Set(seedanceAsyncVideoModels)
+const NON_SEEDANCE_BUILTIN_VIDEO_SET = new Set(
+  asyncVideoModels.filter((model) => !SEEDANCE_MODEL_SET.has(model))
+)
+const OAIREGBOX_MODEL_SET = new Set(OAIREGBOX_MUSE_VIDEO_MODELS)
+const NON_OAIREGBOX_BUILTIN_VIDEO_SET = new Set(
+  asyncVideoModels.filter((model) => !OAIREGBOX_MODEL_SET.has(model))
+)
+const DEFAULT_IMAGE_MODEL_SET = new Set(DEFAULT_ASYNC_IMAGE_MODELS)
+const NON_DEFAULT_BUILTIN_IMAGE_SET = new Set(
+  asyncImageModels.filter((model) => !DEFAULT_IMAGE_MODEL_SET.has(model))
+)
+const OAIREGBOX_IMAGE_MODEL_SET = new Set(OAIREGBOX_MUSE_IMAGE_MODELS)
+const NON_OAIREGBOX_BUILTIN_IMAGE_SET = new Set(
+  asyncImageModels.filter((model) => !OAIREGBOX_IMAGE_MODEL_SET.has(model))
+)
+
+function selectUpstreamAdapter(adapter: AsyncUpstreamAdapter): void {
+  if (form.platform === 'async_image') {
+    const normalizedImageAdapter = adapter === 'oairegbox' ? 'oairegbox' : 'default'
+    if (form.upstreamAdapter === normalizedImageAdapter) return
+    form.upstreamAdapter = normalizedImageAdapter
+    customUpstreamOverrides.value = {}
+    const trimmedBaseUrl = form.baseUrl.trim()
+
+    if (normalizedImageAdapter === 'oairegbox') {
+      if (
+        !isEditMode.value &&
+        (!trimmedBaseUrl ||
+          trimmedBaseUrl === DEFAULT_ASYNC_BASE_URL ||
+          trimmedBaseUrl === NEWTOKEN_ASYNC_BASE_URL_PLACEHOLDER)
+      ) {
+        form.baseUrl = OAIREGBOX_ASYNC_BASE_URL
+      }
+      const filtered = selectedModels.value.filter(
+        (model) => !NON_OAIREGBOX_BUILTIN_IMAGE_SET.has(model)
+      )
+      selectedModels.value = Array.from(new Set([...OAIREGBOX_MUSE_IMAGE_MODELS, ...filtered]))
+    } else {
+      if (
+        !isEditMode.value &&
+        (!trimmedBaseUrl ||
+          trimmedBaseUrl === OAIREGBOX_ASYNC_BASE_URL ||
+          trimmedBaseUrl === NEWTOKEN_ASYNC_BASE_URL_PLACEHOLDER)
+      ) {
+        form.baseUrl = DEFAULT_ASYNC_BASE_URL
+      }
+      const filtered = selectedModels.value.filter(
+        (model) => !NON_DEFAULT_BUILTIN_IMAGE_SET.has(model)
+      )
+      selectedModels.value = Array.from(new Set([...DEFAULT_ASYNC_IMAGE_MODELS, ...filtered]))
+    }
+
+    if (isEditMode.value) {
+      adapterSwitchedNotice.value = normalizedImageAdapter !== hydratedUpstreamAdapter.value
+    }
+    return
+  }
+
+  if (form.platform !== 'async_video' || form.upstreamAdapter === adapter) return
+  form.upstreamAdapter = adapter
+  // 切换适配器时同步刷新默认上游映射（清除旧适配器映射，允许管理员继续在高级映射中自定义）
+  customUpstreamOverrides.value = {}
+  const trimmedBaseUrl = form.baseUrl.trim()
+
+  if (adapter === 'newtoken') {
+    if (
+      !isEditMode.value &&
+      (trimmedBaseUrl === DEFAULT_ASYNC_BASE_URL || trimmedBaseUrl === OAIREGBOX_ASYNC_BASE_URL)
+    ) {
+      form.baseUrl = ''
+    }
+    const filtered = selectedModels.value.filter(
+      (model) => !NON_SEEDANCE_BUILTIN_VIDEO_SET.has(model)
+    )
+    selectedModels.value = filtered.length > 0 ? filtered : [...seedanceAsyncVideoModels]
+  } else if (adapter === 'oairegbox') {
+    if (
+      !isEditMode.value &&
+      (!trimmedBaseUrl ||
+        trimmedBaseUrl === DEFAULT_ASYNC_BASE_URL ||
+        trimmedBaseUrl === NEWTOKEN_ASYNC_BASE_URL_PLACEHOLDER)
+    ) {
+      form.baseUrl = OAIREGBOX_ASYNC_BASE_URL
+    }
+    const filtered = selectedModels.value.filter(
+      (model) => !NON_OAIREGBOX_BUILTIN_VIDEO_SET.has(model)
+    )
+    selectedModels.value = Array.from(new Set([...OAIREGBOX_MUSE_VIDEO_MODELS, ...filtered]))
+  } else {
+    if (
+      !isEditMode.value &&
+      (!trimmedBaseUrl ||
+        trimmedBaseUrl === OAIREGBOX_ASYNC_BASE_URL ||
+        trimmedBaseUrl === NEWTOKEN_ASYNC_BASE_URL_PLACEHOLDER)
+    ) {
+      form.baseUrl = DEFAULT_ASYNC_BASE_URL
+    }
+    if (!isEditMode.value) {
+      const onlyFullSeedance =
+        selectedModels.value.length === seedanceAsyncVideoModels.length &&
+        selectedModels.value.every((model) => SEEDANCE_MODEL_SET.has(model))
+      const onlyFullOairegbox =
+        selectedModels.value.length === OAIREGBOX_MUSE_VIDEO_MODELS.length &&
+        selectedModels.value.every((model) => OAIREGBOX_MODEL_SET.has(model))
+      if (onlyFullSeedance || onlyFullOairegbox) {
+        selectedModels.value = [...asyncVideoModels]
+      }
+    }
+  }
+
+  if (isEditMode.value) {
+    adapterSwitchedNotice.value = adapter !== hydratedUpstreamAdapter.value
+  }
 }
 
 function selectAllPresetModels(): void {
@@ -551,8 +969,35 @@ function removeModel(model: string): void {
   selectedModels.value = selectedModels.value.filter((item) => item !== model)
 }
 
+function getDefaultUpstreamForModel(model: string): string {
+  return getDefaultAsyncUpstreamModel(model, activeUpstreamAdapter.value)
+}
+
+function getEffectiveUpstreamModel(model: string): string {
+  return customUpstreamOverrides.value[model] ?? getDefaultUpstreamForModel(model)
+}
+
+function setCustomUpstreamOverride(model: string, rawUpstream: string): void {
+  const trimmed = rawUpstream.trim()
+  const defaultUpstream = getDefaultUpstreamForModel(model)
+  if (!trimmed || trimmed === defaultUpstream) {
+    const next = { ...customUpstreamOverrides.value }
+    delete next[model]
+    customUpstreamOverrides.value = next
+    return
+  }
+  customUpstreamOverrides.value = {
+    ...customUpstreamOverrides.value,
+    [model]: trimmed
+  }
+}
+
+function resetCustomUpstreamOverrides(): void {
+  customUpstreamOverrides.value = {}
+}
+
 function getUpstreamHint(model: string): string | null {
-  const upstream = customUpstreamOverrides.value[model] ?? getDefaultAsyncUpstreamModel(model)
+  const upstream = getEffectiveUpstreamModel(model)
   return upstream && upstream !== model ? upstream : null
 }
 
@@ -568,6 +1013,7 @@ function addCustomModel(): void {
 
 function resetCreateForm(platform: AsyncMediaPlatform): void {
   form.platform = platform
+  form.upstreamAdapter = 'default'
   form.name = ''
   form.notes = ''
   form.baseUrl = DEFAULT_ASYNC_BASE_URL
@@ -578,9 +1024,12 @@ function resetCreateForm(platform: AsyncMediaPlatform): void {
   form.rateMultiplier = 1
   form.groupIds = []
   form.artifactDeliveryMode = 'follow_global'
-  selectedModels.value = [...getModelsByPlatform(platform)]
+  selectedModels.value = [...getAsyncModelsByPlatformAndAdapter(platform, 'default')]
   preservedExtraMappings.value = []
   customUpstreamOverrides.value = {}
+  advancedMappingExpanded.value = false
+  hydratedUpstreamAdapter.value = 'default'
+  adapterSwitchedNotice.value = false
   customModelDraft.value = ''
 }
 
@@ -590,12 +1039,25 @@ function hydrateFromAccount(account: Account): void {
     : props.initialPlatform
   resetCreateForm(platform)
 
+  const asyncConfig = (account.extra?.async_config ?? {}) as Partial<AsyncAccountConfig>
+  const adapter: AsyncUpstreamAdapter = normalizeAsyncUpstreamAdapter(
+    platform,
+    asyncConfig.upstream_adapter
+  )
+  form.upstreamAdapter = adapter
+  hydratedUpstreamAdapter.value = adapter
+  form.artifactDeliveryMode = asyncConfig.artifact_delivery_mode === 'passthrough'
+    ? 'passthrough'
+    : 'follow_global'
+
   form.name = account.name || ''
   form.notes = account.notes || ''
   const credentials = (account.credentials || {}) as Record<string, unknown>
   form.baseUrl = typeof credentials.base_url === 'string' && credentials.base_url.trim()
     ? credentials.base_url.trim()
-    : DEFAULT_ASYNC_BASE_URL
+    : adapter === 'oairegbox'
+      ? OAIREGBOX_ASYNC_BASE_URL
+      : DEFAULT_ASYNC_BASE_URL
   form.apiKey = ''
   form.proxyId = account.proxy_id ?? null
   form.concurrency = account.concurrency || 10
@@ -619,9 +1081,9 @@ function hydrateFromAccount(account: Account): void {
       if (!from || !to) continue
 
       const canonicalFrom = canonicalizeAsyncModelName(from)
-      const defaultUpstream = ASYNC_MODEL_DEFAULT_UPSTREAM_MAP[canonicalFrom]
+      const defaultUpstream = getDefaultAsyncUpstreamModel(canonicalFrom, adapter)
 
-      if (defaultUpstream && presetSet.has(canonicalFrom)) {
+      if (presetSet.has(canonicalFrom)) {
         selectedSet.add(canonicalFrom)
         if (to !== defaultUpstream && to !== canonicalFrom) {
           upstreamOverrides[canonicalFrom] = to
@@ -641,11 +1103,7 @@ function hydrateFromAccount(account: Account): void {
   selectedModels.value = Array.from(selectedSet)
   preservedExtraMappings.value = extraMappings
   customUpstreamOverrides.value = upstreamOverrides
-
-  const asyncConfig = (account.extra?.async_config ?? {}) as Partial<AsyncAccountConfig>
-  form.artifactDeliveryMode = asyncConfig.artifact_delivery_mode === 'passthrough'
-    ? 'passthrough'
-    : 'follow_global'
+  advancedMappingExpanded.value = Object.keys(upstreamOverrides).length > 0
 }
 
 watch(
@@ -662,6 +1120,12 @@ watch(
 )
 
 function buildAsyncConfig(): AsyncAccountConfig {
+  if (form.platform === 'async_video' || form.platform === 'async_image') {
+    return {
+      upstream_adapter: form.upstreamAdapter,
+      artifact_delivery_mode: form.artifactDeliveryMode
+    }
+  }
   return {
     artifact_delivery_mode: form.artifactDeliveryMode
   }
@@ -669,7 +1133,12 @@ function buildAsyncConfig(): AsyncAccountConfig {
 
 function buildCredentials(existingCredentials?: Record<string, unknown>): Record<string, unknown> {
   const credentials: Record<string, unknown> = existingCredentials ? { ...existingCredentials } : {}
-  credentials.base_url = form.baseUrl.trim() || DEFAULT_ASYNC_BASE_URL
+  const fallbackBaseUrl =
+    (form.platform === 'async_video' || form.platform === 'async_image') &&
+    form.upstreamAdapter === 'oairegbox'
+      ? OAIREGBOX_ASYNC_BASE_URL
+      : DEFAULT_ASYNC_BASE_URL
+  credentials.base_url = form.baseUrl.trim() || fallbackBaseUrl
 
   const trimmedKey = form.apiKey.trim()
   if (trimmedKey) {
@@ -683,7 +1152,8 @@ function buildCredentials(existingCredentials?: Record<string, unknown>): Record
     const canonical = canonicalizeAsyncModelName(rawModel)
     if (!canonical || canonical.includes('*')) continue
     const upstream =
-      customUpstreamOverrides.value[canonical] ?? getDefaultAsyncUpstreamModel(canonical)
+      customUpstreamOverrides.value[canonical]?.trim() ||
+      getDefaultAsyncUpstreamModel(canonical, activeUpstreamAdapter.value)
     selectedEntries.push({ from: canonical, to: upstream || canonical })
   }
 

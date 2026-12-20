@@ -1344,9 +1344,18 @@ export default {
       asyncPricing: {
         video: {
           title: '异步视频按模型独立计费',
-          description: '每个视频模型独立配置时长规则与各支持分辨率的按秒单价，互不串价；未配置价格的模型或分辨率在请求提交时会被直接拦截以防亏损。',
+          description: '每个视频模型独立配置计费方式（按秒或按百万 Token）与各支持分辨率单价，互不串价；未配置价格的模型或分辨率在请求提交时会被直接拦截以防亏损。',
+          billingModeLabel: '计费方式',
+          billingModePerSecond: '按秒计费 (¥/秒)',
+          billingModePerToken: '按 Token 计费 (¥/百万 Tokens)',
           withoutVideoInputPrice: '无视频输入单价（¥/秒）',
           withVideoInputPrice: '有视频输入单价（¥/秒）',
+          withoutVideoInputTokenPrice: '无参考视频单价（¥/百万 Tokens）',
+          withVideoInputTokenPrice: '含参考视频单价（¥/百万 Tokens）',
+          withoutVideoInputTokenShort: '无参考视频（¥/百万 Tokens）',
+          withVideoInputTokenShort: '含参考视频（¥/百万 Tokens）',
+          enterTokenPricePlaceholder: '请输入元 / 百万 Tokens',
+          presetOfficialTokenPrice: '一键填入官方 Token 价',
           durationRuleTitle: '有视频输入时的计费时长规则',
           ruleOutputOnly: '按输出时长计费（如 Seedance / Muse Video 系列）',
           ruleOutputOnlyHint: '仅按生成视频的输出秒数乘以有视频输入单价结算。',
@@ -1377,12 +1386,16 @@ export default {
           title: '异步图片按模型独立计费',
           description: '为每个图片模型独立配置参考图附加单价、分辨率档位价格与图层拆解单价；未配置价格的模型在请求提交时会被拦截。',
           referenceImagePrice: '输入参考图单价（¥/张）',
+          optionalReferenceImagePrice: '参考图单价（¥/张，可选，默认 0）',
           price1k: '1K / 1.5K 档单价（¥/张）',
           price2k: '2K 档单价（¥/张）',
           layerPrice: '图层拆解单价（¥/层·张）',
           layerPriceHint: '开启图层拆解时按实际拆出的每层/张独立计费（支持填 0）；留空则沿用 1K / 2K / 默认像素档位单价。',
           defaultPrice: '默认单张单价（¥/张）',
-          tierHint: '未命中特定分辨率档位时使用该模型默认单价；携带参考图时按参考图张数叠加参考图单价；图层拆解模式优先按实际拆出的每层/张使用图层拆解单价（留空则回落至像素档位单价）。'
+          perImagePrice: '按张单价（¥/张）',
+          presetMuseImage20: 'Muse Image 2.0 预设（¥0.03/张）',
+          museImageFlatHint: '原生最高 2K 直出，按实际生成张数计费（不支持 1K/2K 像素档或图层拆解；官方参考价 ¥0.03/张，参考图默认免费）。',
+          tierHint: 'Seedream 5.5 按参考图张数 + 像素档位（或图层拆解单价）结算；Muse Image 2.0 直接按实际生成张数计费（可选叠加参考图单价）。'
         },
         sync: {
           syncedSummary: '已从本分组 {accountCount} 个账号同步 {modelCount} 个模型',
@@ -1415,6 +1428,7 @@ export default {
           remove: '移除',
           duplicateModelHint: '该模型已存在于当前定价列表中',
           resolutionTableTitle: '该模型支持的分辨率分档单价（按秒计费）',
+          resolutionTokenTableTitle: '该模型支持的分辨率单价覆盖（可选，留空沿用上方默认单价 · ¥/百万 Tokens）',
           enterPrice: '请输入单价'
         },
         legacyGlobal: {

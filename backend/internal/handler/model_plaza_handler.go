@@ -65,16 +65,21 @@ type modelPlazaTimePricing struct {
 
 // modelPlazaAsyncVideoResolutionPricing 异步视频单分辨率档位原始单价（未乘倍率）。
 type modelPlazaAsyncVideoResolutionPricing struct {
-	WithoutVideoInputPricePerSec *float64 `json:"without_video_input_price_per_sec,omitempty"`
-	WithVideoInputPricePerSec    *float64 `json:"with_video_input_price_per_sec,omitempty"`
+	WithoutVideoInputPricePerSec           *float64 `json:"without_video_input_price_per_sec,omitempty"`
+	WithVideoInputPricePerSec              *float64 `json:"with_video_input_price_per_sec,omitempty"`
+	WithoutVideoInputPricePerMillionTokens *float64 `json:"without_video_input_price_per_million_tokens,omitempty"`
+	WithVideoInputPricePerMillionTokens    *float64 `json:"with_video_input_price_per_million_tokens,omitempty"`
 }
 
 // modelPlazaAsyncVideoPricing 异步视频模型的分组原始定价与计费时长规则（未乘倍率）。
 type modelPlazaAsyncVideoPricing struct {
-	VideoInputDurationRule       string                                           `json:"video_input_duration_rule,omitempty"`
-	WithoutVideoInputPricePerSec *float64                                         `json:"without_video_input_price_per_sec,omitempty"`
-	WithVideoInputPricePerSec    *float64                                         `json:"with_video_input_price_per_sec,omitempty"`
-	ResolutionPrices             map[string]modelPlazaAsyncVideoResolutionPricing `json:"resolution_prices,omitempty"`
+	BillingMode                            string                                           `json:"billing_mode,omitempty"`
+	VideoInputDurationRule                 string                                           `json:"video_input_duration_rule,omitempty"`
+	WithoutVideoInputPricePerSec           *float64                                         `json:"without_video_input_price_per_sec,omitempty"`
+	WithVideoInputPricePerSec              *float64                                         `json:"with_video_input_price_per_sec,omitempty"`
+	WithoutVideoInputPricePerMillionTokens *float64                                         `json:"without_video_input_price_per_million_tokens,omitempty"`
+	WithVideoInputPricePerMillionTokens    *float64                                         `json:"with_video_input_price_per_million_tokens,omitempty"`
+	ResolutionPrices                       map[string]modelPlazaAsyncVideoResolutionPricing `json:"resolution_prices,omitempty"`
 }
 
 // modelPlazaAsyncAudioPricing 异步音频模型的分组原始定价（未乘倍率）。
@@ -327,16 +332,21 @@ func toModelPlazaAsyncPricing(p *service.PlazaAsyncPricing) *modelPlazaAsyncPric
 	out := &modelPlazaAsyncPricing{}
 	if p.Video != nil {
 		vp := &modelPlazaAsyncVideoPricing{
-			VideoInputDurationRule:       p.Video.VideoInputDurationRule,
-			WithoutVideoInputPricePerSec: p.Video.WithoutVideoInputPricePerSec,
-			WithVideoInputPricePerSec:    p.Video.WithVideoInputPricePerSec,
+			BillingMode:                            p.Video.EffectiveBillingMode(),
+			VideoInputDurationRule:                 p.Video.VideoInputDurationRule,
+			WithoutVideoInputPricePerSec:           p.Video.WithoutVideoInputPricePerSec,
+			WithVideoInputPricePerSec:              p.Video.WithVideoInputPricePerSec,
+			WithoutVideoInputPricePerMillionTokens: p.Video.WithoutVideoInputPricePerMillionTokens,
+			WithVideoInputPricePerMillionTokens:    p.Video.WithVideoInputPricePerMillionTokens,
 		}
 		if len(p.Video.ResolutionPrices) > 0 {
 			resPrices := make(map[string]modelPlazaAsyncVideoResolutionPricing, len(p.Video.ResolutionPrices))
 			for res, rp := range p.Video.ResolutionPrices {
 				resPrices[res] = modelPlazaAsyncVideoResolutionPricing{
-					WithoutVideoInputPricePerSec: rp.WithoutVideoInputPricePerSec,
-					WithVideoInputPricePerSec:    rp.WithVideoInputPricePerSec,
+					WithoutVideoInputPricePerSec:           rp.WithoutVideoInputPricePerSec,
+					WithVideoInputPricePerSec:              rp.WithVideoInputPricePerSec,
+					WithoutVideoInputPricePerMillionTokens: rp.WithoutVideoInputPricePerMillionTokens,
+					WithVideoInputPricePerMillionTokens:    rp.WithVideoInputPricePerMillionTokens,
 				}
 			}
 			vp.ResolutionPrices = resPrices

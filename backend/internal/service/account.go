@@ -1097,6 +1097,22 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 			}
 			return false
 		}
+		if a.Platform == PlatformAsyncVideo {
+			switch a.GetAsyncVideoUpstreamAdapter() {
+			case AsyncVideoUpstreamAdapterNewtoken:
+				return IsNewtokenSeedanceModel(requestedModel)
+			case AsyncVideoUpstreamAdapterOairegbox:
+				return IsOairegboxMuseModel(requestedModel)
+			}
+		}
+		if a.Platform == PlatformAsyncImage {
+			switch a.GetAsyncUpstreamAdapter() {
+			case AsyncVideoUpstreamAdapterOairegbox:
+				return IsOairegboxMuseImageModel(requestedModel)
+			default:
+				return IsDefaultAsyncImageModel(requestedModel)
+			}
+		}
 		return true // 无映射 = 允许所有
 	}
 	if a.IsOllamaCloud() {
@@ -1104,6 +1120,22 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 		return matched && strings.TrimSpace(mapped) != ""
 	}
 	if IsAsyncPlatform(a.Platform) {
+		if a.Platform == PlatformAsyncVideo {
+			switch a.GetAsyncVideoUpstreamAdapter() {
+			case AsyncVideoUpstreamAdapterNewtoken:
+				return asyncNewtokenMappingSupportsModel(mapping, requestedModel)
+			case AsyncVideoUpstreamAdapterOairegbox:
+				return asyncOairegboxMappingSupportsModel(mapping, requestedModel)
+			}
+		}
+		if a.Platform == PlatformAsyncImage {
+			switch a.GetAsyncUpstreamAdapter() {
+			case AsyncVideoUpstreamAdapterOairegbox:
+				return asyncOairegboxImageMappingSupportsModel(mapping, requestedModel)
+			default:
+				return asyncDefaultImageMappingSupportsModel(mapping, requestedModel)
+			}
+		}
 		return asyncMappingSupportsModel(mapping, requestedModel)
 	}
 	if mappingSupportsRequestedModel(mapping, requestedModel) {
@@ -1111,6 +1143,43 @@ func (a *Account) isModelMappingSupported(requestedModel string) bool {
 	}
 	normalized := normalizeRequestedModelForLookup(a.Platform, requestedModel)
 	return normalized != requestedModel && mappingSupportsRequestedModel(mapping, normalized)
+}
+
+// GetAsyncVideoUpstreamAdapter returns the normalized upstream adapter for an async_video account
+// ("default", "newtoken", or "oairegbox"). Returns "" for non-async_video accounts.
+func (a *Account) GetAsyncVideoUpstreamAdapter() string {
+	if a == nil || a.Platform != PlatformAsyncVideo {
+		return ""
+	}
+	cfg, err := GetAsyncAccountConfig(a)
+	if err != nil || cfg == nil {
+		return AsyncVideoUpstreamAdapterDefault
+	}
+	return cfg.EffectiveUpstreamAdapter()
+}
+
+// GetAsyncUpstreamAdapter returns the normalized upstream adapter for an async_video
+// ("default", "newtoken", or "oairegbox") or async_image ("default" or "oairegbox") account.
+// Returns "" for async_audio and non-async accounts.
+func (a *Account) GetAsyncUpstreamAdapter() string {
+	if a == nil {
+		return ""
+	}
+	switch a.Platform {
+	case PlatformAsyncVideo:
+		return a.GetAsyncVideoUpstreamAdapter()
+	case PlatformAsyncImage:
+		cfg, err := GetAsyncAccountConfig(a)
+		if err != nil || cfg == nil {
+			return AsyncVideoUpstreamAdapterDefault
+		}
+		if cfg.EffectiveUpstreamAdapter() == AsyncVideoUpstreamAdapterOairegbox {
+			return AsyncVideoUpstreamAdapterOairegbox
+		}
+		return AsyncVideoUpstreamAdapterDefault
+	default:
+		return ""
+	}
 }
 
 func asyncMappingSupportsModel(mapping map[string]string, requestedModel string) bool {
@@ -1138,6 +1207,57 @@ func asyncMappingSupportsModel(mapping map[string]string, requestedModel string)
 		}
 	}
 	return false
+}
+
+// asyncNewtokenMappingSupportsModel enforces that newtoken async_video accounts only accept the
+// 7 Seedance models via wildcard/default mappings while still honoring explicit non-wildcard entries.
+func asyncNewtokenMappingSupportsModel(mapping map[string]string, requestedModel string) bool {
+	return asyncRestrictedAdapterMappingSupportsModel(mapping, requestedModel, IsNewtokenSeedanceModel)
+}
+
+// asyncOairegboxMappingSupportsModel enforces that oairegbox async_video accounts only accept
+// muse-video-2.0 via wildcard/default mappings while still honoring explicit non-wildcard entries.
+func asyncOairegboxMappingSupportsModel(mapping map[string]string, requestedModel string) bool {
+	return asyncRestrictedAdapterMappingSupportsModel(mapping, requestedModel, IsOairegboxMuseModel)
+}
+
+// asyncOairegboxImageMappingSupportsModel enforces that oairegbox async_image accounts only accept
+// muse-image-2.0 via wildcard/default mappings while still honoring explicit non-wildcard entries.
+func asyncOairegboxImageMappingSupportsModel(mapping map[string]string, requestedModel string) bool {
+	return asyncRestrictedAdapterMappingSupportsModel(mapping, requestedModel, IsOairegboxMuseImageModel)
+}
+
+// asyncDefaultImageMappingSupportsModel enforces that default async_image accounts only accept
+// seedream-5.5 via wildcard/default mappings while still honoring explicit non-wildcard entries.
+func asyncDefaultImageMappingSupportsModel(mapping map[string]string, requestedModel string) bool {
+	return asyncRestrictedAdapterMappingSupportsModel(mapping, requestedModel, IsDefaultAsyncImageModel)
+}
+
+func asyncRestrictedAdapterMappingSupportsModel(
+	mapping map[string]string,
+	requestedModel string,
+	allowWildcard func(string) bool,
+) bool {
+	trimmed := strings.TrimSpace(requestedModel)
+	if trimmed == "" || len(mapping) == 0 {
+		return false
+	}
+	canonical := CanonicalizeAsyncModelName(trimmed)
+	// Explicit non-wildcard key in model_mapping is always honored.
+	for rawKey := range mapping {
+		k := strings.TrimSpace(rawKey)
+		if k == "" || strings.Contains(k, "*") {
+			continue
+		}
+		if strings.EqualFold(k, trimmed) || (canonical != "" && CanonicalizeAsyncModelName(k) == canonical) {
+			return true
+		}
+	}
+	// Wildcard entries only match the adapter's allowed model family to prevent cross-model misrouting.
+	if !allowWildcard(trimmed) {
+		return false
+	}
+	return asyncMappingSupportsModel(mapping, trimmed)
 }
 
 // GetMappedModel 获取映射后的模型名（支持通配符，最长优先匹配）

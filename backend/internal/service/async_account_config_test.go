@@ -326,3 +326,132 @@ func TestAsyncImageLayerPricingValidationAndBilling(t *testing.T) {
 		require.InDelta(t, 0.01+0.10+0.20, normalSettled.ActualCost, 1e-8)
 	})
 }
+
+func TestNormalizeAsyncAccountExtra_UpstreamAdapter(t *testing.T) {
+	// 1. async_video accepts empty / default / legacy "maitoken" (normalized to "default"), "newtoken", and "oairegbox"
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"", AsyncVideoUpstreamAdapterDefault},
+		{"default", AsyncVideoUpstreamAdapterDefault},
+		{" DEFAULT ", AsyncVideoUpstreamAdapterDefault},
+		{"maitoken", AsyncVideoUpstreamAdapterDefault},
+		{"newtoken", AsyncVideoUpstreamAdapterNewtoken},
+		{" NewToken ", AsyncVideoUpstreamAdapterNewtoken},
+		{"oairegbox", AsyncVideoUpstreamAdapterOairegbox},
+		{" Oairegbox ", AsyncVideoUpstreamAdapterOairegbox},
+	} {
+		extra, err := NormalizeAsyncAccountExtra(PlatformAsyncVideo, map[string]any{
+			"async_config": map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryFollowGlobal,
+				"upstream_adapter":       tc.raw,
+			},
+		})
+		require.NoError(t, err, tc.raw)
+		cfg, err := ParseAndNormalizeAsyncAccountConfig(PlatformAsyncVideo, extra[AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.Equal(t, tc.want, cfg.UpstreamAdapter)
+		require.Equal(t, tc.want, cfg.EffectiveUpstreamAdapter())
+	}
+
+	// 2. async_image accepts empty / default / legacy "maitoken" (normalized to "default") and "oairegbox",
+	// and rejects "newtoken" with 400 INVALID_ASYNC_ACCOUNT_CONFIG.
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"", AsyncVideoUpstreamAdapterDefault},
+		{"default", AsyncVideoUpstreamAdapterDefault},
+		{" DEFAULT ", AsyncVideoUpstreamAdapterDefault},
+		{"maitoken", AsyncVideoUpstreamAdapterDefault},
+		{"oairegbox", AsyncVideoUpstreamAdapterOairegbox},
+		{" Oairegbox ", AsyncVideoUpstreamAdapterOairegbox},
+	} {
+		extra, err := NormalizeAsyncAccountExtra(PlatformAsyncImage, map[string]any{
+			"async_config": map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryFollowGlobal,
+				"upstream_adapter":       tc.raw,
+			},
+		})
+		require.NoError(t, err, tc.raw)
+		cfg, err := ParseAndNormalizeAsyncAccountConfig(PlatformAsyncImage, extra[AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.Equal(t, tc.want, cfg.UpstreamAdapter)
+		require.Equal(t, tc.want, cfg.EffectiveUpstreamAdapter())
+	}
+	_, err := NormalizeAsyncAccountExtra(PlatformAsyncImage, map[string]any{
+		"async_config": map[string]any{
+			"upstream_adapter": AsyncVideoUpstreamAdapterNewtoken,
+		},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "upstream_adapter")
+
+	// 3. async_audio auto-clears upstream_adapter to ""
+	for _, adapter := range []string{AsyncVideoUpstreamAdapterDefault, AsyncVideoUpstreamAdapterNewtoken, AsyncVideoUpstreamAdapterOairegbox} {
+		extra, err := NormalizeAsyncAccountExtra(PlatformAsyncAudio, map[string]any{
+			"async_config": map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       adapter,
+			},
+		})
+		require.NoError(t, err, "%s/%s", PlatformAsyncAudio, adapter)
+		cfgMap, ok := extra[AsyncAccountConfigExtraKey].(map[string]any)
+		require.True(t, ok)
+		require.NotContains(t, cfgMap, "upstream_adapter")
+		cfg, err := ParseAndNormalizeAsyncAccountConfig(PlatformAsyncAudio, cfgMap)
+		require.NoError(t, err)
+		require.Equal(t, "", cfg.UpstreamAdapter)
+	}
+
+	// 4. Invalid upstream_adapter value rejected with 400 INVALID_ASYNC_ACCOUNT_CONFIG
+	_, err = NormalizeAsyncAccountExtra(PlatformAsyncVideo, map[string]any{
+		"async_config": map[string]any{
+			"upstream_adapter": "unsupported_vendor",
+		},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "upstream_adapter")
+}
+
+func TestAsyncVideoPerTokenPricingCalculation(t *testing.T) {
+	pricing := &AsyncVideoPricing{
+		BillingMode:                            VideoBillingModePerToken,
+		WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(70),
+		WithVideoInputPricePerMillionTokens:    AsyncPricePtr(42),
+		ResolutionPrices: map[string]VideoResolutionPricing{
+			"4k": {
+				WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(31),
+				WithVideoInputPricePerMillionTokens:    AsyncPricePtr(19),
+			},
+		},
+	}
+
+	p720NoVid, ok := pricing.LookupVideoTokenUnitPrice("720p", false)
+	require.True(t, ok)
+	require.InDelta(t, 70.0, p720NoVid, 1e-9)
+
+	p720WithVid, ok := pricing.LookupVideoTokenUnitPrice("720p", true)
+	require.True(t, ok)
+	require.InDelta(t, 42.0, p720WithVid, 1e-9)
+
+	p4kNoVid, ok := pricing.LookupVideoTokenUnitPrice("4k", false)
+	require.True(t, ok)
+	require.InDelta(t, 31.0, p4kNoVid, 1e-9)
+
+	// Conservative hold token estimates across resolutions
+	require.Equal(t, int64(55000), EstimateVideoHoldTokens("480p", 5, 0))
+	require.Equal(t, int64(110000), EstimateVideoHoldTokens("720p", 5, 0))
+	require.Equal(t, int64(245000), EstimateVideoHoldTokens("1080p", 5, 0))
+	require.Equal(t, int64(980000), EstimateVideoHoldTokens("4k", 5, 0))
+	require.Equal(t, int64(220000), EstimateVideoHoldTokens("720p", 5, 5))
+
+	// Exact settlement: 93366 tokens at 70 CNY/1M * 1.0 = 6.53562 CNY
+	cost := CalculateVideoTokenCost(pricing, "720p", 93366, false, 1.0)
+	require.Equal(t, VideoBillingModePerToken, cost.BillingRule)
+	require.Equal(t, int64(93366), cost.TotalTokens)
+	require.InDelta(t, 70.0, cost.UnitPrice, 1e-9)
+	require.InDelta(t, 6.53562, cost.BaseCost, 1e-8)
+	require.InDelta(t, 6.53562, cost.ActualCost, 1e-8)
+}

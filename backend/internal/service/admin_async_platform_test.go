@@ -272,7 +272,7 @@ func TestAdminService_CreateAndUpdateAsyncGroupsAndCandidates(t *testing.T) {
 	require.Contains(t, videoCandidates, "muse-video-2.0")
 	require.NotContains(t, videoCandidates, "sdj-2.6")
 	require.Equal(t, []string{"seed-audio-1.5"}, defaultModelsListCandidateIDs(PlatformAsyncAudio))
-	require.Equal(t, []string{"seedream-5.5"}, defaultModelsListCandidateIDs(PlatformAsyncImage))
+	require.Equal(t, []string{"seedream-5.5", "muse-image-2.0"}, defaultModelsListCandidateIDs(PlatformAsyncImage))
 
 	// composite 静态候选不包含异步模型
 	compositeCandidates := compositeDefaultModelsListCandidateIDs()
@@ -280,6 +280,7 @@ func TestAdminService_CreateAndUpdateAsyncGroupsAndCandidates(t *testing.T) {
 	require.NotContains(t, compositeCandidates, "sdj-2.6")
 	require.NotContains(t, compositeCandidates, "seed-audio-1.5")
 	require.NotContains(t, compositeCandidates, "seedream-5.5")
+	require.NotContains(t, compositeCandidates, "muse-image-2.0")
 }
 
 func TestAdminService_GetGroupAsyncModels_AggregationNormalizationAndOrdering(t *testing.T) {

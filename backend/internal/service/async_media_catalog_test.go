@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAsyncModelCatalogAllTwelveModels(t *testing.T) {
+func TestAsyncModelCatalogAllThirteenModels(t *testing.T) {
 	specs := ListAsyncModelSpecs()
-	require.Len(t, specs, 12)
+	require.Len(t, specs, 13)
 
 	expected := map[string]struct {
 		mediaType       string
@@ -30,6 +30,7 @@ func TestAsyncModelCatalogAllTwelveModels(t *testing.T) {
 		"muse-video-2.0":     {AsyncMediaTypeVideo, PlatformAsyncVideo, "muse-video-2.0", []string{"musevideo-2.0", "muse_video_2.0"}},
 		"seed-audio-1.5":     {AsyncMediaTypeAudio, PlatformAsyncAudio, "seed-audio-1.5", nil},
 		"seedream-5.5":       {AsyncMediaTypeImage, PlatformAsyncImage, "seedream-5.5", nil},
+		"muse-image-2.0":     {AsyncMediaTypeImage, PlatformAsyncImage, "muse-image-2.0", []string{"muse-image-2"}},
 	}
 
 	for id, want := range expected {
@@ -70,7 +71,7 @@ func TestAsyncModelCatalogAllTwelveModels(t *testing.T) {
 		"muse-video-2.0",
 	}, videoDefaults)
 	require.Equal(t, []string{"seed-audio-1.5"}, DefaultAsyncModelIDs(PlatformAsyncAudio))
-	require.Equal(t, []string{"seedream-5.5"}, DefaultAsyncModelIDs(PlatformAsyncImage))
+	require.Equal(t, []string{"seedream-5.5", "muse-image-2.0"}, DefaultAsyncModelIDs(PlatformAsyncImage))
 }
 
 func TestValidateAsyncVideoRequest_SDJ26Family(t *testing.T) {
@@ -101,7 +102,7 @@ func TestValidateAsyncVideoRequest_SDJ26Family(t *testing.T) {
 	require.Equal(t, "sdj-2.6-flash", reqAlias.RawModel)
 	require.Equal(t, "seedance-2.6-flash", specAlias.Name)
 
-	// seedance-2.6-flash: forbids 4k, 480p, adaptive, draft, duration=-1
+	// seedance-2.6-flash: forbids 4k, 480p, adaptive, draft; allows duration=-1 (official 2.6/2.6-flash spec)
 	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.6-flash","prompt":"hi","resolution":"4k"}`))
 	require.Error(t, err)
 	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.6-flash","prompt":"hi","resolution":"480p"}`))
@@ -110,8 +111,10 @@ func TestValidateAsyncVideoRequest_SDJ26Family(t *testing.T) {
 	require.Error(t, err)
 	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.6-flash","prompt":"hi","draft":true}`))
 	require.Error(t, err)
-	_, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.6-flash","prompt":"hi","duration":-1}`))
-	require.Error(t, err)
+	reqAutoDur, _, err := ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.6-flash","prompt":"hi","duration":-1}`))
+	require.NoError(t, err)
+	require.Equal(t, -1, reqAutoDur.DurationSeconds)
+	require.True(t, reqAutoDur.DurationProvided)
 
 	// seedance-2.6: supports 4k, forbids 480p, max total refs 50
 	req, _, err = ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.6","prompt":"hi","resolution":"4k","duration":4}`))
@@ -237,7 +240,7 @@ func TestValidateAsyncVideoRequest_HappyWanFamily(t *testing.T) {
 }
 
 func TestAsyncMediaCatalog_MuseVideo20Validation(t *testing.T) {
-	TestAsyncModelCatalogAllTwelveModels(t)
+	TestAsyncModelCatalogAllThirteenModels(t)
 	TestValidateAsyncVideoRequest_MuseVideo20(t)
 }
 
@@ -600,4 +603,72 @@ func TestValidateAsyncVideoRequest_UnifiedTaskTypeAndOptionalFields(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, "task_draft_99", req.DraftTaskID)
 	require.Equal(t, "4k", req.Resolution)
+}
+
+func TestNewtokenSeedanceCatalogAndAssetURIValidation(t *testing.T) {
+	expected := map[string]string{
+		"seedance-2.0":       "doubao-seedance-2-0-260128",
+		"seedance-2.0-fast":  "doubao-seedance-2-0-fast-260128",
+		"seedance-2.0-mini":  "doubao-seedance-2-0-mini-260615",
+		"seedance-2.5":       "doubao-seedance-2-5-260628",
+		"seedance-2.5-flash": "doubao-seedance-2-5-flash-261115",
+		"seedance-2.6":       "doubao-seedance-2-6-261215",
+		"seedance-2.6-flash": "doubao-seedance-2-6-flash-261215",
+	}
+	require.Len(t, NewtokenSeedanceModelIDs(), 7)
+	for canonical, official := range expected {
+		gotOfficial, ok := LookupNewtokenUpstreamModel(canonical)
+		require.True(t, ok, canonical)
+		require.Equal(t, official, gotOfficial)
+		require.True(t, IsNewtokenSeedanceModel(canonical))
+		require.Equal(t, canonical, CanonicalizeAsyncModelName(official))
+		require.Equal(t, official, DefaultAsyncUpstreamModelForAdapter(canonical, AsyncVideoUpstreamAdapterNewtoken))
+	}
+	for _, nonSeedance := range []string{"happywan", "happywan-prime", "muse-video-2.0", "seed-audio-1.5", "seedream-5.5"} {
+		require.False(t, IsNewtokenSeedanceModel(nonSeedance))
+	}
+
+	// Seedance accepts asset:// URIs across image/video/audio references
+	req, _, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "doubao-seedance-2-6-261215",
+		"content": [
+			{"type": "text", "text": "combine assets"},
+			{"type": "image_url", "role": "reference_image", "image_url": {"url": "asset://ast-img-1"}},
+			{"type": "video_url", "role": "reference_video", "video_url": {"url": "asset://ast-vid-1"}},
+			{"type": "audio_url", "role": "reference_audio", "audio_url": {"url": "asset://ast-aud-1"}}
+		],
+		"resolution": "1080p",
+		"duration": -1
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "seedance-2.6", req.Model)
+	require.Equal(t, -1, req.DurationSeconds)
+	require.Equal(t, []string{"asset://ast-img-1"}, req.ReferenceImageURLs)
+	require.Equal(t, []string{"asset://ast-vid-1"}, req.ReferenceVideoURLs)
+	require.Equal(t, []string{"asset://ast-aud-1"}, req.ReferenceAudioURLs)
+
+	// Non-Seedance rejects asset:// URI; invalid schemes rejected for all models
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{
+		"model": "happywan",
+		"prompt": "test",
+		"reference_images": ["asset://ast-img-1"]
+	}`))
+	require.Error(t, err)
+	_, _, err = ValidateAsyncVideoRequest([]byte(`{
+		"model": "seedance-2.6",
+		"prompt": "test",
+		"reference_images": ["ftp://example.com/a.jpg"]
+	}`))
+	require.Error(t, err)
+
+	// DraftFlag distinguishes explicit false vs omitted vs true
+	reqFalse, _, err := ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.5","prompt":"hi","draft":false,"resolution":"720p"}`))
+	require.NoError(t, err)
+	require.NotNil(t, reqFalse.DraftFlag)
+	require.False(t, *reqFalse.DraftFlag)
+	require.False(t, reqFalse.Draft)
+
+	reqOmitted, _, err := ValidateAsyncVideoRequest([]byte(`{"model":"seedance-2.5","prompt":"hi","resolution":"720p"}`))
+	require.NoError(t, err)
+	require.Nil(t, reqOmitted.DraftFlag)
 }

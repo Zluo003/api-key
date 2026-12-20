@@ -32,6 +32,8 @@ import (
 const (
 	// DefaultAsyncMediaUpstreamBaseURL 是异步多模态账号未显式配置 base_url 时的默认上游地址。
 	DefaultAsyncMediaUpstreamBaseURL = "https://api.mai-token.com"
+	// DefaultOairegboxUpstreamBaseURL 是 upstream_adapter == "oairegbox" 账号未显式配置 base_url 时的默认上游地址。
+	DefaultOairegboxUpstreamBaseURL = "https://api.oairegbox.cc"
 	// AsyncTaskUsageRequestIDPrefix 是异步多模态任务写入 usage_logs 时的强制 request_id 前缀。
 	AsyncTaskUsageRequestIDPrefix = "async_task:"
 
@@ -119,7 +121,7 @@ type asyncTaskLockEntry struct {
 	refs int
 }
 
-// AsyncMediaGatewayService 负责 12 款异步多模态生成模型的统一提交、预扣、轮询同步、
+// AsyncMediaGatewayService 负责 13 款异步多模态生成模型的统一提交、预扣、轮询同步、
 // 产物交付（透传 / 阿里云 OSS 转存 / 代理下载）、多退少补/全额退款结算与后台轮询。
 type AsyncMediaGatewayService struct {
 	taskRepo        AsyncMediaTaskRepository
@@ -447,81 +449,160 @@ func (s *AsyncMediaGatewayService) SubmitVideo(ctx context.Context, input AsyncM
 	}
 	rateMultiplier := resolveRateMultiplierWithGroup(group, input.RateMultiplier)
 	videoPricing := ResolveEffectiveAsyncVideoPricing(group, account, parsed.Model)
-	if _, priced := videoPricing.LookupVideoUnitPrice(parsed.Resolution, parsed.HasVideoInput); !priced {
-		if parsed.HasVideoInput {
+	billingMode := videoPricing.EffectiveBillingMode()
+	adapter := asyncCfg.EffectiveUpstreamAdapter()
+
+	var (
+		estOutputSec       int
+		inputVideoTotalSec float64
+		estimatedTokens    int64
+		holdAmount         float64
+		billingSeconds     int
+		billingRule        string
+		unitPrice          float64
+	)
+
+	if billingMode == VideoBillingModePerToken {
+		tokenUnitPrice, priced := videoPricing.LookupVideoTokenUnitPrice(parsed.Resolution, parsed.HasVideoInput)
+		if !priced {
+			if parsed.HasVideoInput {
+				return nil, newAsyncMediaValidationError(
+					"pricing_not_configured",
+					"token pricing is not configured for model %q (%s, with video input) in this group",
+					parsed.Model,
+					parsed.Resolution,
+				)
+			}
 			return nil, newAsyncMediaValidationError(
 				"pricing_not_configured",
-				"pricing is not configured for model %q (%s, with video input) in this group",
+				"token pricing is not configured for model %q (%s) in this group",
 				parsed.Model,
 				parsed.Resolution,
 			)
 		}
-		return nil, newAsyncMediaValidationError(
-			"pricing_not_configured",
-			"pricing is not configured for model %q (%s) in this group",
+
+		// 按 Token 预扣估算时长：duration > 0 用请求时长；duration == -1 或 0 用模型 MaxDurationSec（或保守 10s）。
+		estOutputSec = parsed.DurationSeconds
+		if estOutputSec <= 0 {
+			estOutputSec = spec.MaxDurationSec
+			if estOutputSec <= 0 {
+				estOutputSec = 10
+			}
+		}
+
+		if parsed.HasVideoInput {
+			probedSec, probeErr := s.probeReferenceVideosDuration(ctx, parsed.ReferenceVideoURLs, input.RawBody)
+			if probeErr != nil {
+				if errors.Is(probeErr, ErrAsyncMediaSSRFBlocked) {
+					return nil, probeErr
+				}
+				logger.LegacyPrintf("service.async_media_gateway", "[SubmitVideo] per-token reference video duration probe fallback (model=%s): %v", parsed.Model, probeErr)
+			} else {
+				inputVideoTotalSec = probedSec
+			}
+		}
+
+		estimatedTokens = EstimateVideoHoldTokens(parsed.Resolution, float64(estOutputSec), inputVideoTotalSec)
+		tokenHoldCalc := CalculateVideoTokenCostWithUnitPrice(parsed.Resolution, estimatedTokens, tokenUnitPrice, rateMultiplier)
+		holdAmount = tokenHoldCalc.ActualCost
+		billingSeconds = 0
+		billingRule = VideoBillingModePerToken
+		unitPrice = tokenUnitPrice
+	} else {
+		if _, priced := videoPricing.LookupVideoUnitPrice(parsed.Resolution, parsed.HasVideoInput); !priced {
+			if parsed.HasVideoInput {
+				return nil, newAsyncMediaValidationError(
+					"pricing_not_configured",
+					"pricing is not configured for model %q (%s, with video input) in this group",
+					parsed.Model,
+					parsed.Resolution,
+				)
+			}
+			return nil, newAsyncMediaValidationError(
+				"pricing_not_configured",
+				"pricing is not configured for model %q (%s) in this group",
+				parsed.Model,
+				parsed.Resolution,
+			)
+		}
+		billingRule = ResolveVideoInputDurationRule(videoPricing, parsed.Model)
+
+		// 计算提交前用于预扣的请求时长（若 duration == -1 则先按模型默认时长预扣，完成时按上游实际时长多退少补）。
+		estOutputSec = parsed.DurationSeconds
+		if estOutputSec <= 0 {
+			estOutputSec = spec.DefaultDurationSec
+			if estOutputSec <= 0 {
+				estOutputSec = 5
+			}
+		}
+
+		// 若携带参考视频且生效计费规则为 output_plus_input，使用纯 Go 防 SSRF 解析器探测参考视频总时长。
+		if parsed.HasVideoInput && billingRule == VideoInputDurationRuleOutputPlusInput {
+			probedSec, probeErr := s.probeReferenceVideosDuration(ctx, parsed.ReferenceVideoURLs, input.RawBody)
+			if probeErr != nil {
+				// SSRF 拦截必须立即硬拒绝，绝不放行。
+				if errors.Is(probeErr, ErrAsyncMediaSSRFBlocked) {
+					return nil, probeErr
+				}
+				// 非 SSRF 探测失败时（例如 WebM/MKV 或临时不支持 Range）安全回落，等待上游返回 input_video_duration 精确结算。
+				logger.LegacyPrintf("service.async_media_gateway", "[SubmitVideo] reference video duration probe fallback (model=%s): %v", parsed.Model, probeErr)
+			} else {
+				inputVideoTotalSec = probedSec
+			}
+		}
+
+		holdCalc := CalculateVideoCost(
+			videoPricing,
 			parsed.Model,
 			parsed.Resolution,
+			float64(estOutputSec),
+			inputVideoTotalSec,
+			parsed.HasVideoInput,
+			rateMultiplier,
 		)
+		holdAmount = holdCalc.ActualCost
+		billingSeconds = holdCalc.BillingSeconds
+		billingRule = holdCalc.BillingRule
+		unitPrice = holdCalc.UnitPrice
 	}
-	billingRule := ResolveVideoInputDurationRule(videoPricing, parsed.Model)
-
-	// 计算提交前用于预扣的请求时长（若 duration == -1 则先按模型默认时长预扣，完成时按上游实际时长多退少补）。
-	estOutputSec := parsed.DurationSeconds
-	if estOutputSec <= 0 {
-		estOutputSec = spec.DefaultDurationSec
-		if estOutputSec <= 0 {
-			estOutputSec = 5
-		}
-	}
-
-	// 若携带参考视频且生效计费规则为 output_plus_input，使用纯 Go 防 SSRF 解析器探测参考视频总时长。
-	var inputVideoTotalSec float64
-	if parsed.HasVideoInput && billingRule == VideoInputDurationRuleOutputPlusInput {
-		probedSec, probeErr := s.probeReferenceVideosDuration(ctx, parsed.ReferenceVideoURLs, input.RawBody)
-		if probeErr != nil {
-			// SSRF 拦截必须立即硬拒绝，绝不放行。
-			if errors.Is(probeErr, ErrAsyncMediaSSRFBlocked) {
-				return nil, probeErr
-			}
-			// 非 SSRF 探测失败时（例如 WebM/MKV 或临时不支持 Range）安全回落，等待上游返回 input_video_duration 精确结算。
-			logger.LegacyPrintf("service.async_media_gateway", "[SubmitVideo] reference video duration probe fallback (model=%s): %v", parsed.Model, probeErr)
-		} else {
-			inputVideoTotalSec = probedSec
-		}
-	}
-
-	holdCalc := CalculateVideoCost(
-		videoPricing,
-		parsed.Model,
-		parsed.Resolution,
-		float64(estOutputSec),
-		inputVideoTotalSec,
-		parsed.HasVideoInput,
-		rateMultiplier,
-	)
 
 	taskID := generateAsyncMediaTaskID()
-	held, err := s.reserveBalance(ctx, input.UserID, holdCalc.ActualCost, taskID)
+	held, err := s.reserveBalance(ctx, input.UserID, holdAmount, taskID)
 	if err != nil {
 		return nil, err
 	}
 
 	upstreamModel := resolveUpstreamMappedModel(account, parsed.Model, parsed.RawModel)
-	upstreamBody, err := buildVideoUpstreamPayload(input.RawBody, parsed, spec, upstreamModel)
+	upstreamEndpoint := "/v1/videos"
+	var upstreamBody []byte
+	switch adapter {
+	case AsyncVideoUpstreamAdapterNewtoken:
+		upstreamEndpoint = "/api/v3/contents/generations/tasks"
+		resolvedDraftTaskID := parsed.DraftTaskID
+		if spec.AllowDraft && resolvedDraftTaskID != "" {
+			resolvedDraftTaskID = s.resolveNewtokenDraftTaskID(ctx, input.UserID, resolvedDraftTaskID)
+		}
+		upstreamBody, err = buildNewtokenSeedanceUpstreamPayload(input.RawBody, parsed, spec, upstreamModel, resolvedDraftTaskID)
+	case AsyncVideoUpstreamAdapterOairegbox:
+		upstreamEndpoint = "/v1/videos"
+		upstreamBody, err = buildOairegboxMuseVideoUpstreamPayload(input.RawBody, parsed, spec, upstreamModel)
+	default:
+		upstreamBody, err = buildVideoUpstreamPayload(input.RawBody, parsed, spec, upstreamModel)
+	}
 	if err != nil {
-		s.releaseBalanceBestEffort(ctx, input.UserID, holdCalc.ActualCost, taskID, held)
+		s.releaseBalanceBestEffort(ctx, input.UserID, holdAmount, taskID, held)
 		return nil, err
 	}
 
-	respBody, err := s.doUpstreamJSON(ctx, account, http.MethodPost, "/v1/videos", upstreamBody)
+	respBody, err := s.doUpstreamJSON(ctx, account, http.MethodPost, upstreamEndpoint, upstreamBody)
 	if err != nil {
-		s.releaseBalanceBestEffort(ctx, input.UserID, holdCalc.ActualCost, taskID, held)
+		s.releaseBalanceBestEffort(ctx, input.UserID, holdAmount, taskID, held)
 		return nil, err
 	}
 
 	upstreamTaskID, status, progress, rawRespMap := parseVideoSubmitResponse(respBody)
 	if upstreamTaskID == "" {
-		s.releaseBalanceBestEffort(ctx, input.UserID, holdCalc.ActualCost, taskID, held)
+		s.releaseBalanceBestEffort(ctx, input.UserID, holdAmount, taskID, held)
 		return nil, infraerrors.ServiceUnavailable("ASYNC_MEDIA_UPSTREAM_INVALID_RESPONSE", "upstream video submit response missing task_id")
 	}
 
@@ -536,9 +617,16 @@ func (s *AsyncMediaGatewayService) SubmitVideo(ctx context.Context, input AsyncM
 		"reference_video_count": len(parsed.ReferenceVideoURLs),
 		"reference_audio_count": len(parsed.ReferenceAudioURLs),
 	}
+	if adapter == AsyncVideoUpstreamAdapterNewtoken || adapter == AsyncVideoUpstreamAdapterOairegbox {
+		summary["upstream_adapter"] = adapter
+	}
+	if billingMode == VideoBillingModePerToken {
+		summary["billing_mode"] = VideoBillingModePerToken
+		summary["estimated_tokens"] = estimatedTokens
+	}
 
 	billingStatus := AsyncTaskBillingStatusNone
-	if held && holdCalc.ActualCost > 0 {
+	if held && holdAmount > 0 {
 		billingStatus = AsyncTaskBillingStatusHeld
 	}
 	deliveryMode := s.resolveEffectiveDeliveryMode(ctx, asyncCfg)
@@ -564,11 +652,11 @@ func (s *AsyncMediaGatewayService) SubmitVideo(ctx context.Context, input AsyncM
 		InputVideoDurationSeconds: inputVideoTotalSec,
 		InputImageCount:           len(parsed.ReferenceImageURLs),
 		RequestedDurationSeconds:  estOutputSec,
-		BillingSeconds:            holdCalc.BillingSeconds,
-		BillingRule:               holdCalc.BillingRule,
-		UnitPrice:                 holdCalc.UnitPrice,
+		BillingSeconds:            billingSeconds,
+		BillingRule:               billingRule,
+		UnitPrice:                 unitPrice,
 		RateMultiplier:            rateMultiplier,
-		HoldAmount:                holdCalc.ActualCost,
+		HoldAmount:                holdAmount,
 		BillingStatus:             billingStatus,
 		DeliveryMode:              deliveryMode,
 		ArtifactURLs:              []AsyncMediaArtifact{},
@@ -708,7 +796,7 @@ func (s *AsyncMediaGatewayService) SubmitAudio(ctx context.Context, input AsyncM
 	return created, nil
 }
 
-// SubmitImage 校验、预扣并向上游提交异步图片生成任务（seedream-5.5，含图层拆解）。
+// SubmitImage 校验、预扣并向上游提交异步图片生成任务（seedream-5.5 含图层拆解，以及 muse-image-2.0）。
 func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncMediaSubmitInput) (*AsyncMediaTask, error) {
 	if err := s.ensureSubmitDeps(); err != nil {
 		return nil, err
@@ -735,38 +823,64 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 	}
 	rateMultiplier := resolveRateMultiplierWithGroup(group, input.RateMultiplier)
 	imagePricing := ResolveEffectiveAsyncImagePricing(group, account, parsed.Model)
-	var unitPrice float64
-	var priced bool
-	if parsed.Layer {
-		unitPrice, priced = LookupImageLayerUnitPrice(imagePricing, parsed.Resolution)
-		if !priced {
-			return nil, newAsyncMediaValidationError(
-				"pricing_not_configured",
-				"pricing is not configured for model %q (layer, %s) in this group",
-				parsed.Model,
-				parsed.Resolution,
-			)
-		}
-	} else {
-		unitPrice, priced = LookupImageOutputUnitPrice(imagePricing, parsed.Resolution)
-		if !priced {
-			return nil, newAsyncMediaValidationError(
-				"pricing_not_configured",
-				"pricing is not configured for model %q (%s) in this group",
-				parsed.Model,
-				parsed.Resolution,
-			)
-		}
-	}
-	holdAmount := EstimateImageHoldCost(
-		imagePricing,
-		len(parsed.ReferenceImageURLs),
-		parsed.Resolution,
-		parsed.N,
-		parsed.Layer,
-		parsed.LayerMaxCount,
-		rateMultiplier,
+	adapter := asyncCfg.EffectiveUpstreamAdapter()
+	isFlatPricing := IsFlatPerImageAsyncModel(parsed.Model)
+
+	var (
+		unitPrice   float64
+		priced      bool
+		holdAmount  float64
+		billingRule string
 	)
+	if isFlatPricing {
+		unitPrice, priced = LookupFlatImageUnitPrice(imagePricing)
+		if !priced {
+			return nil, newAsyncMediaValidationError(
+				"pricing_not_configured",
+				"pricing is not configured for model %q in this group",
+				parsed.Model,
+			)
+		}
+		holdAmount = EstimateFlatImageHoldCost(
+			imagePricing,
+			len(parsed.ReferenceImageURLs),
+			parsed.N,
+			rateMultiplier,
+		)
+		billingRule = "image_per_image"
+	} else {
+		if parsed.Layer {
+			unitPrice, priced = LookupImageLayerUnitPrice(imagePricing, parsed.Resolution)
+			if !priced {
+				return nil, newAsyncMediaValidationError(
+					"pricing_not_configured",
+					"pricing is not configured for model %q (layer, %s) in this group",
+					parsed.Model,
+					parsed.Resolution,
+				)
+			}
+		} else {
+			unitPrice, priced = LookupImageOutputUnitPrice(imagePricing, parsed.Resolution)
+			if !priced {
+				return nil, newAsyncMediaValidationError(
+					"pricing_not_configured",
+					"pricing is not configured for model %q (%s) in this group",
+					parsed.Model,
+					parsed.Resolution,
+				)
+			}
+		}
+		holdAmount = EstimateImageHoldCost(
+			imagePricing,
+			len(parsed.ReferenceImageURLs),
+			parsed.Resolution,
+			parsed.N,
+			parsed.Layer,
+			parsed.LayerMaxCount,
+			rateMultiplier,
+		)
+		billingRule = "image_tier"
+	}
 
 	taskID := generateAsyncMediaTaskID()
 	held, err := s.reserveBalance(ctx, input.UserID, holdAmount, taskID)
@@ -775,32 +889,60 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 	}
 
 	upstreamModel := resolveUpstreamMappedModel(account, parsed.Model, parsed.RawModel)
-	upstreamBody, err := rewritePayloadModel(input.RawBody, upstreamModel)
+	upstreamEndpoint := "/v1/images/tasks"
+	var upstreamBody []byte
+	if adapter == AsyncVideoUpstreamAdapterOairegbox {
+		upstreamEndpoint = "/v1/images/generations"
+		upstreamBody, err = buildOairegboxMuseImageUpstreamPayload(input.RawBody, parsed, upstreamModel)
+	} else {
+		upstreamBody, err = rewritePayloadModel(input.RawBody, upstreamModel)
+	}
 	if err != nil {
 		s.releaseBalanceBestEffort(ctx, input.UserID, holdAmount, taskID, held)
 		return nil, err
 	}
 
-	respBody, err := s.doUpstreamJSON(ctx, account, http.MethodPost, "/v1/images/tasks", upstreamBody)
+	respBody, err := s.doUpstreamJSON(ctx, account, http.MethodPost, upstreamEndpoint, upstreamBody)
 	if err != nil {
 		s.releaseBalanceBestEffort(ctx, input.UserID, holdAmount, taskID, held)
 		return nil, err
 	}
 
-	upstreamTaskID, status, progress, rawRespMap := parseImageSubmitResponse(respBody)
-	if upstreamTaskID == "" {
+	submitParsed := parseImageSubmitResponseDetailed(respBody, adapter == AsyncVideoUpstreamAdapterOairegbox)
+	if !submitParsed.immediateCompleted && submitParsed.upstreamTaskID == "" {
 		s.releaseBalanceBestEffort(ctx, input.UserID, holdAmount, taskID, held)
 		return nil, infraerrors.ServiceUnavailable("ASYNC_MEDIA_UPSTREAM_INVALID_RESPONSE", "upstream image submit response missing task_id")
 	}
+	if submitParsed.immediateCompleted && submitParsed.upstreamTaskID == "" {
+		submitParsed.upstreamTaskID = taskID
+	}
 
-	billingRule := "image_tier"
-	summary := map[string]any{
-		"prompt":                truncateRunes(parsed.Prompt, maxAsyncPromptSummaryRunes),
-		"resolution":            parsed.Resolution,
-		"n":                     parsed.N,
-		"layer":                 parsed.Layer,
-		"layer_max_count":       parsed.LayerMaxCount,
-		"reference_image_count": len(parsed.ReferenceImageURLs),
+	var summary map[string]any
+	if isFlatPricing {
+		summary = map[string]any{
+			"prompt":                truncateRunes(parsed.Prompt, maxAsyncPromptSummaryRunes),
+			"n":                     parsed.N,
+			"reference_image_count": len(parsed.ReferenceImageURLs),
+		}
+		if parsed.AspectRatio != "" {
+			summary["aspect_ratio"] = parsed.AspectRatio
+			summary["ratio"] = parsed.AspectRatio
+		}
+		if parsed.OutputFormat != "" {
+			summary["output_format"] = parsed.OutputFormat
+		}
+	} else {
+		summary = map[string]any{
+			"prompt":                truncateRunes(parsed.Prompt, maxAsyncPromptSummaryRunes),
+			"resolution":            parsed.Resolution,
+			"n":                     parsed.N,
+			"layer":                 parsed.Layer,
+			"layer_max_count":       parsed.LayerMaxCount,
+			"reference_image_count": len(parsed.ReferenceImageURLs),
+		}
+	}
+	if adapter == AsyncVideoUpstreamAdapterOairegbox {
+		summary["upstream_adapter"] = adapter
 	}
 
 	billingStatus := AsyncTaskBillingStatusNone
@@ -812,7 +954,7 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 
 	task := &AsyncMediaTask{
 		TaskID:               taskID,
-		UpstreamTaskID:       upstreamTaskID,
+		UpstreamTaskID:       submitParsed.upstreamTaskID,
 		IdempotencyKey:       optionalTrimmedStringPtr(input.IdempotencyKey),
 		MediaType:            AsyncMediaTypeImage,
 		Platform:             PlatformAsyncImage,
@@ -822,8 +964,8 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 		APIKeyID:             input.APIKeyID,
 		GroupID:              input.GroupID,
 		AccountID:            &accountID,
-		Status:               status,
-		Progress:             progress,
+		Status:               submitParsed.status,
+		Progress:             submitParsed.progress,
 		RequestEndpoint:      strings.TrimSpace(input.RequestEndpoint),
 		RequestSummary:       summary,
 		InputImageCount:      len(parsed.ReferenceImageURLs),
@@ -835,7 +977,45 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 		DeliveryMode:         deliveryMode,
 		ArtifactURLs:         []AsyncMediaArtifact{},
 		UpstreamArtifactURLs: []AsyncMediaArtifact{},
-		UpstreamResponse:     rawRespMap,
+		UpstreamResponse:     submitParsed.raw,
+	}
+
+	if submitParsed.immediateCompleted {
+		deliveredArts, deliverErr := s.deliverArtifacts(ctx, task, deliveryMode, submitParsed.artifacts)
+		if deliverErr != nil {
+			s.releaseBalanceBestEffort(ctx, input.UserID, holdAmount, taskID, held)
+			return nil, deliverErr
+		}
+		now := s.nowUTC()
+		polled := parsedUpstreamPollResult{
+			Status:      AsyncTaskStatusCompleted,
+			Progress:    100,
+			Artifacts:   submitParsed.artifacts,
+			RawResponse: submitParsed.raw,
+		}
+		calc := s.calculateCompletedBilling(task, group, account, polled, submitParsed.artifacts)
+		task.Status = AsyncTaskStatusCompleted
+		task.Progress = 100
+		task.BillingRule = calc.billingRule
+		task.UnitPrice = calc.unitPrice
+		task.ArtifactURLs = deliveredArts
+		task.UpstreamArtifactURLs = submitParsed.artifacts
+		task.CompletedAt = &now
+
+		created, err := s.createTaskOrFallbackIdempotency(ctx, task, held)
+		if err != nil {
+			return nil, err
+		}
+		if created.TaskID == task.TaskID {
+			settled, settleErr := s.settleCompletedTask(ctx, created, account, calc)
+			if settleErr != nil {
+				logger.LegacyPrintf("service.async_media_gateway", "[SubmitImage] immediate settle failed for task %s: %v", created.TaskID, settleErr)
+			} else if settled != nil {
+				created = settled
+			}
+		}
+		_ = s.accountRepo.UpdateLastUsed(ctx, account.ID)
+		return created, nil
 	}
 
 	created, err := s.createTaskOrFallbackIdempotency(ctx, task, held)
@@ -974,7 +1154,8 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 	// 若任务尚未进入终态，向原提交账号对应的上游轮询状态。
 	var polled parsedUpstreamPollResult
 	if !isTerminalAsyncTaskStatus(task.Status) {
-		queryPath, pathErr := buildUpstreamPollPath(task.MediaType, task.UpstreamTaskID)
+		upstreamAdapter := resolveTaskUpstreamAdapter(task, asyncCfg)
+		queryPath, pathErr := buildUpstreamPollPath(task.MediaType, upstreamAdapter, task.UpstreamTaskID)
 		if pathErr != nil {
 			return nil, pathErr
 		}
@@ -988,11 +1169,14 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 		polled = parseUpstreamPollResponse(task.MediaType, respBody)
 	} else {
 		// 已经处于终态但处于补做产物交付或补做账务结算场景。
+		storedTotalTokens, storedCompletionTokens := ExtractAsyncTaskTokenUsage(task)
 		polled = parsedUpstreamPollResult{
 			Status:            task.Status,
 			Progress:          task.Progress,
 			OutputDurationSec: task.ActualDurationSeconds,
 			InputVideoSec:     task.InputVideoDurationSeconds,
+			TotalTokens:       storedTotalTokens,
+			CompletionTokens:  storedCompletionTokens,
 			Artifacts:         cloneArtifacts(task.UpstreamArtifactURLs),
 			ErrorCode:         task.ErrorCode,
 			ErrorMessage:      task.ErrorMessage,
@@ -1073,9 +1257,21 @@ func (s *AsyncMediaGatewayService) SyncTask(ctx context.Context, taskID string) 
 			inputVideoDurPtr = &v
 		}
 
+		var updatedSummary map[string]any
+		if calc.totalTokens > 0 || calc.completionTokens > 0 {
+			updatedSummary = cloneSummaryMap(task.RequestSummary)
+			if calc.totalTokens > 0 {
+				updatedSummary["total_tokens"] = calc.totalTokens
+			}
+			if calc.completionTokens > 0 {
+				updatedSummary["completion_tokens"] = calc.completionTokens
+			}
+		}
+
 		updated, updErr := s.taskRepo.UpdateStatusAndResult(ctx, task.TaskID, &AsyncMediaTaskUpdateStatusInput{
 			Status:                    AsyncTaskStatusCompleted,
 			Progress:                  &prog,
+			RequestSummary:            updatedSummary,
 			InputVideoDurationSeconds: inputVideoDurPtr,
 			ActualDurationSeconds:     &actualDur,
 			BillingSeconds:            &billingSec,
@@ -1225,6 +1421,8 @@ type completedBillingCalc struct {
 	unitPrice             float64
 	baseCost              float64
 	actualCost            float64
+	totalTokens           int64
+	completionTokens      int64
 	outputSizes           []string
 }
 
@@ -1243,6 +1441,11 @@ func (s *AsyncMediaGatewayService) calculateCompletedBilling(
 	switch task.MediaType {
 	case AsyncMediaTypeVideo:
 		res := stringFromSummary(task.RequestSummary, "resolution")
+		if res == "" && polled.Resolution != "" {
+			if normRes, ok := NormalizeAsyncVideoResolution(polled.Resolution); ok {
+				res = normRes
+			}
+		}
 		if res == "" {
 			res = "720p"
 		}
@@ -1258,6 +1461,36 @@ func (s *AsyncMediaGatewayService) calculateCompletedBilling(
 			inputSec = task.InputVideoDurationSeconds
 		}
 		videoPricing := ResolveEffectiveAsyncVideoPricing(group, account, task.Model)
+		if isPerTokenVideoTask(task) {
+			unitPrice, ok := videoPricing.LookupVideoTokenUnitPrice(res, task.HasVideoInput)
+			if !ok {
+				unitPrice = task.UnitPrice
+			}
+			totalTokens := polled.TotalTokens
+			completionTokens := polled.CompletionTokens
+			if totalTokens <= 0 && completionTokens > 0 {
+				totalTokens = completionTokens
+			}
+			if totalTokens <= 0 {
+				totalTokens = int64FromSummary(task.RequestSummary, "estimated_tokens")
+			}
+			if completionTokens <= 0 && totalTokens > 0 {
+				completionTokens = totalTokens
+			}
+			tokCalc := CalculateVideoTokenCostWithUnitPrice(res, totalTokens, unitPrice, rate)
+			return completedBillingCalc{
+				inputVideoDurationSec: inputSec,
+				actualDurationSec:     outputSec,
+				billingSeconds:        0,
+				billingRule:           VideoBillingModePerToken,
+				unitPrice:             tokCalc.UnitPrice,
+				baseCost:              tokCalc.BaseCost,
+				actualCost:            tokCalc.ActualCost,
+				totalTokens:           totalTokens,
+				completionTokens:      completionTokens,
+			}
+		}
+
 		resCalc := CalculateVideoCost(
 			videoPricing,
 			task.Model,
@@ -1275,6 +1508,8 @@ func (s *AsyncMediaGatewayService) calculateCompletedBilling(
 			unitPrice:             resCalc.UnitPrice,
 			baseCost:              resCalc.BaseCost,
 			actualCost:            resCalc.ActualCost,
+			totalTokens:           polled.TotalTokens,
+			completionTokens:      polled.CompletionTokens,
 		}
 
 	case AsyncMediaTypeAudio:
@@ -1301,6 +1536,41 @@ func (s *AsyncMediaGatewayService) calculateCompletedBilling(
 		}
 
 	case AsyncMediaTypeImage:
+		imagePricing := ResolveEffectiveAsyncImagePricing(group, account, task.Model)
+		if IsFlatPerImageAsyncModel(task.Model) || task.BillingRule == "image_per_image" {
+			actualCount := len(upstreamArts)
+			unitPrice, priced := LookupFlatImageUnitPrice(imagePricing)
+			if !priced {
+				unitPrice = task.UnitPrice
+				if imagePricing == nil {
+					imagePricing = &AsyncImagePricing{}
+				} else {
+					imagePricing = cloneAsyncImagePricing(imagePricing)
+				}
+				imagePricing.DefaultPrice = AsyncPricePtr(unitPrice)
+			}
+			fallbackRatio := stringFromSummary(task.RequestSummary, "aspect_ratio")
+			if fallbackRatio == "" {
+				fallbackRatio = stringFromSummary(task.RequestSummary, "ratio")
+			}
+			sizes := make([]string, 0, actualCount)
+			for _, art := range upstreamArts {
+				sz := strings.TrimSpace(art.Size)
+				if sz == "" {
+					sz = fallbackRatio
+				}
+				sizes = append(sizes, sz)
+			}
+			resCalc := CalculateFlatImageCost(imagePricing, task.InputImageCount, actualCount, rate)
+			return completedBillingCalc{
+				billingRule: "image_per_image",
+				unitPrice:   unitPrice,
+				baseCost:    resCalc.BaseCost,
+				actualCost:  resCalc.ActualCost,
+				outputSizes: sizes,
+			}
+		}
+
 		fallbackRes := stringFromSummary(task.RequestSummary, "resolution")
 		isLayer := boolFromSummary(task.RequestSummary, "layer")
 		sizes := make([]string, 0, len(upstreamArts))
@@ -1314,7 +1584,6 @@ func (s *AsyncMediaGatewayService) calculateCompletedBilling(
 		if len(sizes) == 0 && fallbackRes != "" {
 			sizes = append(sizes, fallbackRes)
 		}
-		imagePricing := ResolveEffectiveAsyncImagePricing(group, account, task.Model)
 		resCalc := CalculateImageCostWithLayer(imagePricing, task.InputImageCount, sizes, isLayer, rate)
 		unitPrice := ResolveImageOutputUnitPrice(imagePricing, fallbackRes)
 		if isLayer {
@@ -1445,7 +1714,7 @@ func (s *AsyncMediaGatewayService) recordUsageLog(
 		ep := task.RequestEndpoint
 		inboundPtr = &ep
 	}
-	upstreamEP := upstreamSubmitEndpointForMediaType(task.MediaType)
+	upstreamEP := upstreamSubmitEndpointForTask(task)
 	upstreamEPPtr := &upstreamEP
 
 	logEntry := &UsageLog{
@@ -1479,6 +1748,9 @@ func (s *AsyncMediaGatewayService) recordUsageLog(
 			sec := calc.billingSeconds
 			logEntry.VideoDurationSeconds = &sec
 		}
+		if calc.totalTokens > 0 {
+			logEntry.OutputTokens = int(calc.totalTokens)
+		}
 	case AsyncMediaTypeImage:
 		count := len(calc.outputSizes)
 		if count <= 0 {
@@ -1490,6 +1762,8 @@ func (s *AsyncMediaGatewayService) recordUsageLog(
 		logEntry.ImageCount = count
 		if res := stringFromSummary(task.RequestSummary, "resolution"); res != "" {
 			logEntry.ImageSize = &res
+		} else if ratio := stringFromSummary(task.RequestSummary, "aspect_ratio"); ratio != "" {
+			logEntry.ImageSize = &ratio
 		}
 		if len(calc.outputSizes) > 0 {
 			breakdown := make(map[string]int)
@@ -1881,6 +2155,10 @@ func resolveAsyncAccountBaseURL(account *Account) string {
 		if raw := strings.TrimRight(strings.TrimSpace(account.GetCredential("base_url")), "/"); raw != "" {
 			return raw
 		}
+		if (account.Platform == PlatformAsyncVideo || account.Platform == PlatformAsyncImage) &&
+			account.GetAsyncUpstreamAdapter() == AsyncVideoUpstreamAdapterOairegbox {
+			return DefaultOairegboxUpstreamBaseURL
+		}
 	}
 	return DefaultAsyncMediaUpstreamBaseURL
 }
@@ -1891,9 +2169,15 @@ func resolveUpstreamMappedModel(account *Account, canonicalModel, rawModel strin
 		spec, hasSpec = LookupAsyncModelSpec(rawModel)
 	}
 
+	adapter := ""
+	if account != nil {
+		adapter = account.GetAsyncUpstreamAdapter()
+	}
+	isNewtoken := adapter == AsyncVideoUpstreamAdapterNewtoken
+
 	defaultUpstream := strings.TrimSpace(canonicalModel)
-	if hasSpec && strings.TrimSpace(spec.DefaultUpstreamModel) != "" {
-		defaultUpstream = spec.DefaultUpstreamModel
+	if hasSpec {
+		defaultUpstream = DefaultAsyncUpstreamModelForAdapter(spec.Name, adapter)
 	}
 
 	if account == nil {
@@ -1906,7 +2190,7 @@ func resolveUpstreamMappedModel(account *Account, canonicalModel, rawModel strin
 	}
 
 	// Build prioritized candidate keys: canonical spec name -> raw requested model -> legacy aliases.
-	candidates := make([]string, 0, 4)
+	candidates := make([]string, 0, 5)
 	addCandidate := func(v string) {
 		v = strings.TrimSpace(v)
 		if v == "" {
@@ -1968,12 +2252,298 @@ func resolveUpstreamMappedModel(account *Account, canonicalModel, rawModel strin
 	}
 
 	// If mapping resolves back to the public canonical name (e.g. "seedance-2.0": "seedance-2.0"
-	// or wildcard passthrough) while the spec defines a distinct default upstream name ("sdj-2.0"),
-	// automatically translate to the default upstream model so mai-token upstream receives "sdj-*".
-	if hasSpec && spec.DefaultUpstreamModel != "" && strings.EqualFold(mapped, spec.Name) {
-		return spec.DefaultUpstreamModel
+	// or wildcard passthrough) while the adapter defines a distinct upstream model ID, automatically
+	// translate to the adapter's default upstream model. For newtoken accounts, also translate
+	// legacy "sdj-*" aliases to the official "doubao-seedance-*" ID.
+	if hasSpec && defaultUpstream != "" {
+		if strings.EqualFold(mapped, spec.Name) {
+			return defaultUpstream
+		}
+		if isNewtoken && spec.DefaultUpstreamModel != "" && strings.EqualFold(mapped, spec.DefaultUpstreamModel) {
+			return defaultUpstream
+		}
 	}
 	return mapped
+}
+
+func (s *AsyncMediaGatewayService) resolveNewtokenDraftTaskID(ctx context.Context, userID int64, draftTaskID string) string {
+	trimmed := strings.TrimSpace(draftTaskID)
+	if trimmed == "" || s == nil || s.taskRepo == nil {
+		return trimmed
+	}
+	draftTask, err := s.taskRepo.GetByTaskID(ctx, trimmed)
+	if err != nil || draftTask == nil {
+		return trimmed
+	}
+	// 仅替换归属当前用户的站内任务 ID，防止跨用户引用他人草稿。
+	if draftTask.UserID != userID {
+		return trimmed
+	}
+	if upID := strings.TrimSpace(draftTask.UpstreamTaskID); upID != "" {
+		return upID
+	}
+	return trimmed
+}
+
+// buildNewtokenSeedanceUpstreamPayload 按 NewToken 官方 Seedance 任务协议
+// (POST /api/v3/contents/generations/tasks) 构造上游请求体。
+func buildNewtokenSeedanceUpstreamPayload(
+	rawBody []byte,
+	parsed *ParsedAsyncVideoRequest,
+	spec AsyncModelSpec,
+	upstreamModel string,
+	resolvedDraftTaskID string,
+) ([]byte, error) {
+	if parsed == nil {
+		return rewritePayloadModel(rawBody, upstreamModel)
+	}
+	root := gjson.ParseBytes(rawBody)
+	payload := make(map[string]any, 16)
+	payload["model"] = upstreamModel
+
+	// 按官方文档 resolution 为必填，省略会返回 invalid_resolution。
+	res := strings.ToLower(strings.TrimSpace(parsed.Resolution))
+	if res == "" {
+		res = strings.ToLower(strings.TrimSpace(spec.DefaultResolution))
+	}
+	if res == "" {
+		res = "720p"
+	}
+	payload["resolution"] = res
+
+	isDraftUpgrade := spec.AllowDraft && strings.TrimSpace(resolvedDraftTaskID) != ""
+	content := buildNormalizedVideoContent(root, parsed)
+	if isDraftUpgrade {
+		content = append(content, map[string]any{
+			"type":       "draft_task",
+			"draft_task": map[string]any{"id": strings.TrimSpace(resolvedDraftTaskID)},
+		})
+	}
+	if len(content) > 0 {
+		payload["content"] = content
+	}
+
+	// ratio 仅转发官方支持的 6 种比例，adaptive / auto 一律省略避免上游报错。
+	if isNewtokenSupportedRatio(parsed.Ratio) {
+		payload["ratio"] = strings.ToLower(strings.TrimSpace(parsed.Ratio))
+	}
+
+	// duration：普通请求存在或非零时透传；草稿升级仅在显式提供时透传。
+	if isDraftUpgrade {
+		if parsed.DurationProvided && parsed.DurationSeconds != 0 {
+			payload["duration"] = parsed.DurationSeconds
+		}
+	} else if parsed.DurationProvided || parsed.DurationSeconds != 0 {
+		payload["duration"] = parsed.DurationSeconds
+	}
+
+	// draft 仅 seedance-2.5 且显式传入（true 或 false）时转发，省略时不发送。
+	if spec.AllowDraft && !isDraftUpgrade && parsed.DraftFlag != nil {
+		payload["draft"] = *parsed.DraftFlag
+	}
+
+	// omni_reference_task_type 仅 seedance-2.5 / seedance-2.6 / seedance-2.6-flash 且携带参考视频时转发。
+	if !isDraftUpgrade && parsed.HasVideoInput && newtokenSupportsOmniReferenceTaskType(spec.Name) && isNewtokenSupportedOmniTaskType(parsed.OmniTaskType) {
+		payload["omni_reference_task_type"] = strings.ToLower(strings.TrimSpace(parsed.OmniTaskType))
+	}
+
+	if parsed.GenerateAudio != nil {
+		payload["generate_audio"] = *parsed.GenerateAudio
+	}
+	if parsed.Seed != nil {
+		payload["seed"] = *parsed.Seed
+	}
+	if parsed.Watermark != nil {
+		payload["watermark"] = *parsed.Watermark
+	}
+
+	copyOptionalJSONFields(payload, root,
+		"output_format",
+		"return_last_frame",
+		"priority",
+		"execution_expires_after",
+		"tools",
+		"safety_identifier",
+	)
+	return json.Marshal(payload)
+}
+
+func isNewtokenSupportedRatio(ratio string) bool {
+	switch strings.ToLower(strings.TrimSpace(ratio)) {
+	case "16:9", "9:16", "1:1", "21:9", "4:3", "3:4":
+		return true
+	default:
+		return false
+	}
+}
+
+func newtokenSupportsOmniReferenceTaskType(canonicalModel string) bool {
+	switch CanonicalizeAsyncModelName(canonicalModel) {
+	case "seedance-2.5", "seedance-2.6", "seedance-2.6-flash":
+		return true
+	default:
+		return false
+	}
+}
+
+func isNewtokenSupportedOmniTaskType(taskType string) bool {
+	switch strings.ToLower(strings.TrimSpace(taskType)) {
+	case "auto", "reference", "edit", "extend":
+		return true
+	default:
+		return false
+	}
+}
+
+// buildOairegboxMuseVideoUpstreamPayload 按 Oairegbox Muse Video 2.0 协议
+// (POST /v1/videos) 将统一下游视频请求精准转译为上游 JSON：
+//   - seconds 严格以字符串形式发送（例如 "5" / "15" / "30"），绝不发送整型 duration；
+//   - aspect_ratio 仅透传 16:9 / 9:16 / 1:1 / 4:3 / 3:4（严禁 21:9，adaptive 或首尾帧场景省略）；
+//   - 参考素材统一使用 snake_case（first_frame / last_frame / reference_images / reference_videos / reference_audios）；
+//   - 始终固定写入 style_preset="none" 与 skill_preset="none"，绝不透传下游任何画风或电影学技能字段。
+func buildOairegboxMuseVideoUpstreamPayload(
+	rawBody []byte,
+	parsed *ParsedAsyncVideoRequest,
+	spec AsyncModelSpec,
+	upstreamModel string,
+) ([]byte, error) {
+	if parsed == nil {
+		return nil, newAsyncMediaValidationError("invalid_request", "parsed video request is required")
+	}
+	root := gjson.ParseBytes(rawBody)
+	payload := make(map[string]any, 16)
+
+	model := strings.TrimSpace(upstreamModel)
+	if model == "" {
+		model = "muse-video-2.0"
+	}
+	payload["model"] = model
+	if parsed.Prompt != "" {
+		payload["prompt"] = parsed.Prompt
+	}
+
+	sec := parsed.DurationSeconds
+	if sec <= 0 {
+		sec = spec.DefaultDurationSec
+	}
+	if sec > 0 {
+		payload["seconds"] = strconv.Itoa(sec)
+	}
+
+	hasFirstOrLastFrame := parsed.HasFirstOrLastFrame || len(parsed.FirstFrameURLs) > 0 || len(parsed.LastFrameURLs) > 0
+	if !hasFirstOrLastFrame && isOairegboxMuseSupportedAspectRatio(parsed.Ratio) {
+		payload["aspect_ratio"] = strings.ToLower(strings.TrimSpace(parsed.Ratio))
+	}
+
+	if len(parsed.FirstFrameURLs) > 0 {
+		payload["first_frame"] = parsed.FirstFrameURLs[0]
+	}
+	if len(parsed.LastFrameURLs) > 0 {
+		payload["last_frame"] = parsed.LastFrameURLs[0]
+	}
+	if !hasFirstOrLastFrame {
+		if len(parsed.ReferenceImageURLs) > 0 {
+			payload["reference_images"] = parsed.ReferenceImageURLs
+		}
+		if len(parsed.ReferenceVideoURLs) > 0 {
+			payload["reference_videos"] = parsed.ReferenceVideoURLs
+		}
+		if len(parsed.ReferenceAudioURLs) > 0 {
+			payload["reference_audios"] = parsed.ReferenceAudioURLs
+		}
+	}
+
+	if parsed.Seed != nil {
+		payload["seed"] = *parsed.Seed
+	} else {
+		copyOptionalJSONFields(payload, root, "seed")
+	}
+
+	copyOptionalJSONFields(payload, root,
+		"negative_prompt",
+		"camera_motion",
+		"motion",
+		"previous_video",
+		"mute_voice",
+		"mute_speech",
+		"mute_character",
+		"silent_speech",
+		"no_speech",
+		"mute",
+		"prompt_policy",
+		"use_proxy",
+	)
+
+	// 强制关闭 Oairegbox 上游内置视觉画风与电影学运镜/导演技能注入，100% 按用户原始 prompt 与参考素材执行。
+	payload["style_preset"] = "none"
+	payload["skill_preset"] = "none"
+
+	return json.Marshal(payload)
+}
+
+func isOairegboxMuseSupportedAspectRatio(ratio string) bool {
+	switch strings.ToLower(strings.TrimSpace(ratio)) {
+	case "16:9", "9:16", "1:1", "4:3", "3:4":
+		return true
+	default:
+		return false
+	}
+}
+
+// buildOairegboxMuseImageUpstreamPayload 按 Oairegbox Muse Image 2.0 协议
+// (POST /v1/images/generations) 将统一下游异步图片请求精准转译为上游 JSON：
+//   - 始终写入 response_format="url" 与 async=true；
+//   - 仅透传上游认可字段（model / prompt / aspect_ratio / images / n / output_format / negative_prompt / seed）；
+//   - 严禁转发 style / style_preset / custom_style / skill_preset / layer / provider_options。
+func buildOairegboxMuseImageUpstreamPayload(
+	rawBody []byte,
+	parsed *ParsedAsyncImageRequest,
+	upstreamModel string,
+) ([]byte, error) {
+	if parsed == nil {
+		return nil, newAsyncMediaValidationError("invalid_request", "parsed image request is required")
+	}
+	payload := make(map[string]any, 10)
+
+	model := strings.TrimSpace(upstreamModel)
+	if model == "" {
+		model = "muse-image-2.0"
+	}
+	payload["model"] = model
+	payload["prompt"] = parsed.Prompt
+
+	if parsed.AspectRatio != "" {
+		payload["aspect_ratio"] = parsed.AspectRatio
+	}
+	if len(parsed.ReferenceImageURLs) > 0 {
+		payload["images"] = parsed.ReferenceImageURLs
+	}
+	n := parsed.N
+	if n <= 0 {
+		n = 1
+	}
+	payload["n"] = n
+
+	if parsed.OutputFormat != "" {
+		payload["output_format"] = parsed.OutputFormat
+	}
+	if parsed.NegativePrompt != "" {
+		payload["negative_prompt"] = parsed.NegativePrompt
+	} else if len(rawBody) > 0 {
+		if np := strings.TrimSpace(gjson.GetBytes(rawBody, "negative_prompt").String()); np != "" {
+			payload["negative_prompt"] = np
+		}
+	}
+	if parsed.Seed != nil {
+		payload["seed"] = *parsed.Seed
+	} else if len(rawBody) > 0 {
+		root := gjson.ParseBytes(rawBody)
+		copyOptionalJSONFields(payload, root, "seed")
+	}
+
+	payload["response_format"] = "url"
+	payload["async"] = true
+	return json.Marshal(payload)
 }
 
 func rewritePayloadModel(rawBody []byte, model string) ([]byte, error) {
@@ -2146,7 +2716,7 @@ func buildNormalizedVideoContent(root gjson.Result, parsed *ParsedAsyncVideoRequ
 					continue
 				}
 				switch role {
-				case "first_frame", "firstframe":
+				case "first_frame", "firstframe", "first_image", "firstimage":
 					if _, dup := seenFirstFrame[u]; dup {
 						continue
 					}
@@ -2156,7 +2726,7 @@ func buildNormalizedVideoContent(root gjson.Result, parsed *ParsedAsyncVideoRequ
 						"role":      "first_frame",
 						"image_url": map[string]any{"url": u},
 					})
-				case "last_frame", "lastframe":
+				case "last_frame", "lastframe", "last_image", "lastimage":
 					if _, dup := seenLastFrame[u]; dup {
 						continue
 					}
@@ -2308,16 +2878,21 @@ func (s *AsyncMediaGatewayService) probeReferenceVideosDuration(
 	if len(videoURLs) == 0 {
 		return 0, nil
 	}
-	// 预先校验全部 URL 防 SSRF，任一命中私网/回环/元数据立即拒绝。
+	// 过滤出 HTTP(S) URL 并预先校验全部非 asset:// URL 防 SSRF，任一命中私网/回环/元数据立即拒绝。
+	httpURLs := make([]string, 0, len(videoURLs))
 	for _, rawURL := range videoURLs {
+		if isSeedanceAssetURI(rawURL) {
+			continue
+		}
 		if err := validateUpstreamArtifactURL(rawURL); err != nil {
 			return 0, err
 		}
+		httpURLs = append(httpURLs, rawURL)
 	}
 
 	var total float64
 	var probeErr error
-	for _, rawURL := range videoURLs {
+	for _, rawURL := range httpURLs {
 		dur, err := s.ProbeMP4DurationSeconds(ctx, rawURL)
 		if err != nil {
 			if errors.Is(err, ErrAsyncMediaSSRFBlocked) {
@@ -2338,6 +2913,9 @@ func (s *AsyncMediaGatewayService) probeReferenceVideosDuration(
 	}
 	if explicit := gjson.GetBytes(rawBody, "reference_video_duration").Float(); explicit > 0 {
 		return explicit, nil
+	}
+	if len(httpURLs) == 0 {
+		return 0, nil
 	}
 	return 0, probeErr
 }
@@ -2596,6 +3174,9 @@ type parsedUpstreamPollResult struct {
 	Progress          int
 	OutputDurationSec float64
 	InputVideoSec     float64
+	TotalTokens       int64
+	CompletionTokens  int64
+	Resolution        string
 	Artifacts         []AsyncMediaArtifact
 	ErrorCode         string
 	ErrorMessage      string
@@ -2626,33 +3207,109 @@ func parseAudioSubmitResponse(body []byte) (upstreamTaskID, status string, progr
 	return upstreamTaskID, status, progress, raw
 }
 
-func parseImageSubmitResponse(body []byte) (upstreamTaskID, status string, progress int, raw map[string]any) {
-	raw = unmarshalJSONMap(body)
-	root := gjson.ParseBytes(body)
-	upstreamTaskID = firstNonEmptyGJSON(root, "task_id", "id", "data.task_id", "data.id")
-	status = normalizeUpstreamStatus(firstNonEmptyGJSON(root, "status", "data.status"))
-	if status == "" {
-		status = AsyncTaskStatusQueued
-	}
-	progress = int(firstIntGJSON(root, "progress", "data.progress"))
-	return upstreamTaskID, status, progress, raw
+type parsedImageSubmitResult struct {
+	upstreamTaskID     string
+	status             string
+	progress           int
+	immediateCompleted bool
+	artifacts          []AsyncMediaArtifact
+	raw                map[string]any
 }
 
-func buildUpstreamPollPath(mediaType, upstreamTaskID string) (string, error) {
+func parseImageSubmitResponseDetailed(body []byte, allowImmediateArtifacts bool) parsedImageSubmitResult {
+	raw := unmarshalJSONMap(body)
+	root := gjson.ParseBytes(body)
+	upstreamTaskID := firstNonEmptyGJSON(root, "task_id", "id", "data.task_id", "data.id")
+	rawStatus := firstNonEmptyGJSON(root, "status", "data.status")
+	status := normalizeUpstreamStatus(rawStatus)
+	progress := int(firstIntGJSON(root, "progress", "data.progress"))
+
+	var artifacts []AsyncMediaArtifact
+	if allowImmediateArtifacts {
+		artifacts = extractImageArtifacts(root)
+	}
+	immediateCompleted := allowImmediateArtifacts &&
+		len(artifacts) > 0 &&
+		status != AsyncTaskStatusQueued &&
+		status != AsyncTaskStatusInProgress &&
+		status != AsyncTaskStatusFailed
+	if immediateCompleted {
+		status = AsyncTaskStatusCompleted
+		progress = 100
+	} else if status == "" {
+		status = AsyncTaskStatusQueued
+	}
+	return parsedImageSubmitResult{
+		upstreamTaskID:     upstreamTaskID,
+		status:             status,
+		progress:           progress,
+		immediateCompleted: immediateCompleted,
+		artifacts:          artifacts,
+		raw:                raw,
+	}
+}
+
+func resolveTaskUpstreamAdapter(task *AsyncMediaTask, asyncCfg *AsyncAccountConfig) string {
+	if task != nil {
+		if adapter := strings.ToLower(strings.TrimSpace(stringFromSummary(task.RequestSummary, "upstream_adapter"))); adapter != "" {
+			switch adapter {
+			case AsyncVideoUpstreamAdapterNewtoken:
+				return AsyncVideoUpstreamAdapterNewtoken
+			case AsyncVideoUpstreamAdapterOairegbox:
+				return AsyncVideoUpstreamAdapterOairegbox
+			default:
+				return AsyncVideoUpstreamAdapterDefault
+			}
+		}
+	}
+	if task != nil && asyncCfg != nil {
+		switch task.MediaType {
+		case AsyncMediaTypeVideo:
+			return asyncCfg.EffectiveUpstreamAdapter()
+		case AsyncMediaTypeImage:
+			if asyncCfg.EffectiveUpstreamAdapter() == AsyncVideoUpstreamAdapterOairegbox {
+				return AsyncVideoUpstreamAdapterOairegbox
+			}
+		}
+	}
+	return AsyncVideoUpstreamAdapterDefault
+}
+
+func buildUpstreamPollPath(mediaType, upstreamAdapter, upstreamTaskID string) (string, error) {
 	escaped := url.PathEscape(strings.TrimSpace(upstreamTaskID))
 	if escaped == "" {
 		return "", infraerrors.BadRequest("ASYNC_MEDIA_INVALID_UPSTREAM_TASK_ID", "missing upstream_task_id")
 	}
 	switch mediaType {
 	case AsyncMediaTypeVideo:
+		if upstreamAdapter == AsyncVideoUpstreamAdapterNewtoken {
+			return "/api/v3/contents/generations/tasks/" + escaped, nil
+		}
 		return "/v1/videos/" + escaped, nil
 	case AsyncMediaTypeAudio:
 		return "/v1/audio/tasks/" + escaped, nil
 	case AsyncMediaTypeImage:
+		if upstreamAdapter == AsyncVideoUpstreamAdapterOairegbox {
+			return "/v1/images/generations/" + escaped, nil
+		}
 		return "/v1/images/tasks/" + escaped, nil
 	default:
 		return "", infraerrors.BadRequest("ASYNC_MEDIA_INVALID_MEDIA_TYPE", "unsupported media_type")
 	}
+}
+
+func upstreamSubmitEndpointForTask(task *AsyncMediaTask) string {
+	if task == nil {
+		return "/v1/videos"
+	}
+	adapter := resolveTaskUpstreamAdapter(task, nil)
+	if task.MediaType == AsyncMediaTypeVideo && adapter == AsyncVideoUpstreamAdapterNewtoken {
+		return "/api/v3/contents/generations/tasks"
+	}
+	if task.MediaType == AsyncMediaTypeImage && adapter == AsyncVideoUpstreamAdapterOairegbox {
+		return "/v1/images/generations"
+	}
+	return upstreamSubmitEndpointForMediaType(task.MediaType)
 }
 
 func upstreamSubmitEndpointForMediaType(mediaType string) string {
@@ -2695,6 +3352,16 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 			"data.usage.input_video_duration",
 			"input_video_duration",
 		)
+		res.TotalTokens = firstPositiveInt64GJSON(root,
+			"usage.total_tokens",
+			"data.usage.total_tokens",
+			"total_tokens",
+		)
+		res.CompletionTokens = firstPositiveInt64GJSON(root,
+			"usage.completion_tokens",
+			"data.usage.completion_tokens",
+			"completion_tokens",
+		)
 		videoURL := firstNonEmptyGJSON(root,
 			"video_url",
 			"url",
@@ -2702,12 +3369,19 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 			"data.result_url",
 			"data.video_url",
 			"data.url",
+			"data.0.video_url",
+			"data.0.url",
 			"content.video_url",
 			"content.url",
 			"metadata.url",
+			"share_url",
+			"data.share_url",
+			"data.0.share_url",
 		)
 		jmURL := firstNonEmptyGJSON(root, "jm_video_url", "metadata.jm_video_url", "data.jm_video_url")
+		lastFrameURL := firstNonEmptyGJSON(root, "content.last_frame_url", "last_frame_url", "data.content.last_frame_url")
 		resolution := firstNonEmptyGJSON(root, "resolution", "data.resolution")
+		res.Resolution = resolution
 		seenURLs := make(map[string]struct{}, 4)
 		if videoURL != "" {
 			seenURLs[videoURL] = struct{}{}
@@ -2727,6 +3401,17 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 				Size:     resolution,
 				Duration: res.OutputDurationSec,
 			})
+		}
+		if lastFrameURL != "" {
+			if _, dup := seenURLs[lastFrameURL]; !dup {
+				seenURLs[lastFrameURL] = struct{}{}
+				res.Artifacts = append(res.Artifacts, AsyncMediaArtifact{
+					URL:   lastFrameURL,
+					Kind:  AsyncMediaTypeImage,
+					Label: "last_frame",
+					Size:  resolution,
+				})
+			}
 		}
 		for _, art := range extractVideoArtifacts(root, resolution, res.OutputDurationSec) {
 			if _, dup := seenURLs[art.URL]; dup {
@@ -2793,9 +3478,12 @@ func parseUpstreamPollResponse(mediaType string, body []byte) parsedUpstreamPoll
 	case AsyncMediaTypeImage:
 		rawStatus := firstNonEmptyGJSON(root, "status", "data.status")
 		res.Status = normalizeUpstreamStatus(rawStatus)
-		res.Progress = clampProgress(int(firstIntGJSON(root, "progress", "data.progress")), res.Status)
 		res.Artifacts = extractImageArtifacts(root)
 		res.ErrorCode, res.ErrorMessage = extractPollError(root)
+		if res.Status == "" && len(res.Artifacts) > 0 && res.ErrorCode == "" && res.ErrorMessage == "" {
+			res.Status = AsyncTaskStatusCompleted
+		}
+		res.Progress = clampProgress(int(firstIntGJSON(root, "progress", "data.progress")), res.Status)
 		if res.Status == AsyncTaskStatusFailed && res.ErrorCode == "" && res.ErrorMessage == "" {
 			if code, msg := fallbackTerminalStatusError(rawStatus); code != "" {
 				res.ErrorCode = code
@@ -2861,7 +3549,7 @@ func extractVideoArtifacts(root gjson.Result, fallbackResolution string, fallbac
 }
 
 func extractImageArtifacts(root gjson.Result) []AsyncMediaArtifact {
-	candidates := []string{"images", "data", "result.images"}
+	candidates := []string{"images", "data", "result.images", "data.images", "data.data"}
 	for _, field := range candidates {
 		arr := root.Get(field)
 		if !arr.IsArray() {
@@ -2869,7 +3557,7 @@ func extractImageArtifacts(root gjson.Result) []AsyncMediaArtifact {
 		}
 		var arts []AsyncMediaArtifact
 		arr.ForEach(func(_, item gjson.Result) bool {
-			u := strings.TrimSpace(item.Get("url").String())
+			u := firstNonEmptyGJSON(item, "url", "image_url")
 			if u == "" && item.Type == gjson.String {
 				u = strings.TrimSpace(item.String())
 			}
@@ -2904,20 +3592,34 @@ func extractImageArtifacts(root gjson.Result) []AsyncMediaArtifact {
 		}
 	}
 
-	if urls := root.Get("urls"); urls.IsArray() {
-		var arts []AsyncMediaArtifact
-		urls.ForEach(func(_, item gjson.Result) bool {
-			u := strings.TrimSpace(item.String())
-			if u == "" {
+	for _, field := range []string{"urls", "data.urls", "result.urls"} {
+		if urls := root.Get(field); urls.IsArray() {
+			var arts []AsyncMediaArtifact
+			urls.ForEach(func(_, item gjson.Result) bool {
+				u := strings.TrimSpace(item.String())
+				if u == "" {
+					return true
+				}
+				arts = append(arts, AsyncMediaArtifact{
+					URL:  u,
+					Kind: AsyncMediaTypeImage,
+				})
 				return true
-			}
-			arts = append(arts, AsyncMediaArtifact{
-				URL:  u,
-				Kind: AsyncMediaTypeImage,
 			})
-			return true
-		})
-		return arts
+			if len(arts) > 0 {
+				return arts
+			}
+		}
+	}
+
+	if singleURL := firstNonEmptyGJSON(root, "url", "image_url", "result_url", "data.url", "data.image_url", "data.result_url"); singleURL != "" {
+		return []AsyncMediaArtifact{
+			{
+				URL:  singleURL,
+				Kind: AsyncMediaTypeImage,
+				Size: firstNonEmptyGJSON(root, "size", "data.size"),
+			},
+		}
 	}
 	return nil
 }
@@ -3088,6 +3790,139 @@ func firstPositiveFloatGJSON(root gjson.Result, paths ...string) float64 {
 		}
 	}
 	return 0
+}
+
+func firstPositiveInt64GJSON(root gjson.Result, paths ...string) int64 {
+	for _, p := range paths {
+		r := root.Get(p)
+		if r.Exists() && r.Type != gjson.Null {
+			if v := r.Int(); v > 0 {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+func isPerTokenVideoTask(task *AsyncMediaTask) bool {
+	if task == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(task.BillingRule), VideoBillingModePerToken) {
+		return true
+	}
+	return strings.EqualFold(stringFromSummary(task.RequestSummary, "billing_mode"), VideoBillingModePerToken)
+}
+
+func cloneSummaryMap(summary map[string]any) map[string]any {
+	out := make(map[string]any, len(summary)+2)
+	for k, v := range summary {
+		out[k] = v
+	}
+	return out
+}
+
+func int64FromAny(v any) int64 {
+	if v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int32:
+		return int64(n)
+	case int64:
+		return n
+	case uint:
+		return int64(n)
+	case uint32:
+		return int64(n)
+	case uint64:
+		if n > math.MaxInt64 {
+			return 0
+		}
+		return int64(n)
+	case float32:
+		f := float64(n)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0
+		}
+		return int64(f)
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0
+		}
+		return int64(n)
+	case json.Number:
+		if iv, err := n.Int64(); err == nil {
+			return iv
+		}
+		if fv, err := n.Float64(); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+			return int64(fv)
+		}
+		return 0
+	case string:
+		iv, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		if err == nil {
+			return iv
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
+func int64FromSummary(summary map[string]any, key string) int64 {
+	if summary == nil {
+		return 0
+	}
+	return int64FromAny(summary[key])
+}
+
+func nestedInt64FromMap(m map[string]any, keys ...string) int64 {
+	cur := any(m)
+	for _, key := range keys {
+		asMap, ok := cur.(map[string]any)
+		if !ok || asMap == nil {
+			return 0
+		}
+		cur = asMap[key]
+	}
+	return int64FromAny(cur)
+}
+
+// ExtractAsyncTaskTokenUsage extracts total_tokens and completion_tokens from task.RequestSummary
+// with fallback to task.UpstreamResponse["usage"] / task.UpstreamResponse["data"]["usage"].
+func ExtractAsyncTaskTokenUsage(task *AsyncMediaTask) (totalTokens, completionTokens int64) {
+	if task == nil {
+		return 0, 0
+	}
+	totalTokens = int64FromSummary(task.RequestSummary, "total_tokens")
+	completionTokens = int64FromSummary(task.RequestSummary, "completion_tokens")
+	if totalTokens <= 0 && task.UpstreamResponse != nil {
+		if v := nestedInt64FromMap(task.UpstreamResponse, "usage", "total_tokens"); v > 0 {
+			totalTokens = v
+		} else if v := nestedInt64FromMap(task.UpstreamResponse, "data", "usage", "total_tokens"); v > 0 {
+			totalTokens = v
+		}
+	}
+	if completionTokens <= 0 && task.UpstreamResponse != nil {
+		if v := nestedInt64FromMap(task.UpstreamResponse, "usage", "completion_tokens"); v > 0 {
+			completionTokens = v
+		} else if v := nestedInt64FromMap(task.UpstreamResponse, "data", "usage", "completion_tokens"); v > 0 {
+			completionTokens = v
+		}
+	}
+	if totalTokens <= 0 && completionTokens > 0 {
+		totalTokens = completionTokens
+	}
+	return totalTokens, completionTokens
+}
+
+// ExtractAsyncTaskTotalTokens returns the effective total_tokens count for an async media task.
+func ExtractAsyncTaskTotalTokens(task *AsyncMediaTask) int64 {
+	total, _ := ExtractAsyncTaskTokenUsage(task)
+	return total
 }
 
 func stringFromSummary(summary map[string]any, key string) string {

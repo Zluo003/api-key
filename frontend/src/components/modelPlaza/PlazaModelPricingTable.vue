@@ -87,7 +87,15 @@
                     {{ m.duration_range }}
                   </span>
                   <span
-                    v-if="videoDurationRule(m)"
+                    v-if="isVideoPerToken(m)"
+                    class="inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-900/25 dark:text-indigo-300"
+                    :title="t('modelPlaza.table.billingRulePerTokenHint')"
+                    data-testid="async-billing-mode-per-token"
+                  >
+                    {{ t('modelPlaza.table.billingRulePerToken') }}
+                  </span>
+                  <span
+                    v-else-if="videoDurationRule(m)"
                     :class="[
                       'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium',
                       videoDurationRule(m) === 'output_plus_input'
@@ -117,8 +125,13 @@
                 <span
                   v-else-if="asyncMediaType(m) === 'image'"
                   class="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-900/25 dark:text-amber-300"
+                  data-testid="async-image-billing-hint"
                 >
-                  {{ t('modelPlaza.table.imageTierHint') }}
+                  {{
+                    isFlatPerImagePlazaModel(m)
+                      ? t('modelPlaza.table.imagePerImageHint')
+                      : t('modelPlaza.table.imageTierHint')
+                  }}
                 </span>
               </div>
             </div>
@@ -155,7 +168,7 @@
                   <template v-if="tier.withoutVideo != null">
                     {{ paidAsyncPrice(tier.withoutVideo)
                     }}<span class="ml-0.5 font-sans text-[11px] font-normal text-gray-400 dark:text-dark-400">{{
-                      t('modelPlaza.table.perSecond')
+                      videoUnitSuffix(m)
                     }}</span>
                   </template>
                   <span v-else class="font-normal text-gray-400 dark:text-dark-500">-</span>
@@ -164,7 +177,7 @@
                   <template v-if="tier.withVideo != null">
                     {{ paidAsyncPrice(tier.withVideo)
                     }}<span class="ml-0.5 font-sans text-[11px] font-normal text-gray-400 dark:text-dark-400">{{
-                      t('modelPlaza.table.perSecond')
+                      videoUnitSuffix(m)
                     }}</span>
                   </template>
                   <span v-else class="font-normal text-gray-400 dark:text-dark-500">-</span>
@@ -210,7 +223,10 @@
               >
                 <span class="text-gray-500 dark:text-dark-400">{{ item.label }}</span>
                 <span class="font-mono font-semibold text-gray-900 dark:text-gray-50">
-                  <template v-if="item.price != null">
+                  <template v-if="item.freeText">
+                    <span class="font-sans font-medium text-emerald-600 dark:text-emerald-400">{{ item.freeText }}</span>
+                  </template>
+                  <template v-else-if="item.price != null">
                     {{ paidAsyncPrice(item.price)
                     }}<span class="ml-0.5 font-sans text-[11px] font-normal text-gray-400 dark:text-dark-400">{{
                       item.unitSuffix
@@ -480,7 +496,15 @@
                 {{ m.duration_range }}
               </span>
               <span
-                v-if="isAsyncModel(m) && videoDurationRule(m)"
+                v-if="isAsyncModel(m) && isVideoPerToken(m)"
+                class="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-900/25 dark:text-indigo-300"
+                :title="t('modelPlaza.table.billingRulePerTokenHint')"
+                data-testid="async-billing-mode-per-token"
+              >
+                {{ t('modelPlaza.table.billingRulePerToken') }}
+              </span>
+              <span
+                v-else-if="isAsyncModel(m) && videoDurationRule(m)"
                 class="rounded-md bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-900/25 dark:text-teal-300"
               >
                 {{
@@ -490,7 +514,7 @@
                 }}
               </span>
               <span
-                v-else-if="billingMode(m) !== BILLING_MODE_TOKEN"
+                v-else-if="!isAsyncModel(m) && billingMode(m) !== BILLING_MODE_TOKEN"
                 class="rounded-md bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700/70 dark:text-dark-300"
               >
                 {{ billingModeLabel(m) }}
@@ -544,11 +568,11 @@
                   <span class="w-11 font-mono font-medium text-gray-600 dark:text-dark-300">{{ tier.label }}</span>
                   <span class="font-mono text-gray-900 dark:text-gray-50">
                     <span class="mr-1 font-sans text-gray-400 dark:text-dark-400">{{ t('modelPlaza.table.withoutVideoInput') }}</span>
-                    {{ tier.withoutVideo != null ? `${paidAsyncPrice(tier.withoutVideo)}${t('modelPlaza.table.perSecond')}` : '-' }}
+                    {{ tier.withoutVideo != null ? `${paidAsyncPrice(tier.withoutVideo)} ${videoUnitSuffix(m)}` : '-' }}
                   </span>
                   <span class="font-mono text-gray-900 dark:text-gray-50">
                     <span class="mr-1 font-sans text-gray-400 dark:text-dark-400">{{ t('modelPlaza.table.withVideoInput') }}</span>
-                    {{ tier.withVideo != null ? `${paidAsyncPrice(tier.withVideo)}${t('modelPlaza.table.perSecond')}` : '-' }}
+                    {{ tier.withVideo != null ? `${paidAsyncPrice(tier.withVideo)} ${videoUnitSuffix(m)}` : '-' }}
                   </span>
                 </div>
               </div>
@@ -578,7 +602,13 @@
                   class="inline-flex items-center gap-1 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-800 dark:bg-dark-700/60 dark:text-gray-200"
                 >
                   <span class="font-sans text-gray-400 dark:text-dark-400">{{ item.label }}</span>
-                  {{ item.price != null ? `${paidAsyncPrice(item.price)} ${item.unitSuffix}` : '-' }}
+                  <span
+                    v-if="item.freeText"
+                    class="font-sans font-medium text-emerald-600 dark:text-emerald-400"
+                  >{{ item.freeText }}</span>
+                  <template v-else>
+                    {{ item.price != null ? `${paidAsyncPrice(item.price)} ${item.unitSuffix}` : '-' }}
+                  </template>
                 </span>
               </div>
             </td>
@@ -749,7 +779,8 @@ const BUILTIN_ASYNC_DOC_MODELS = new Set([
   'happywan-prime',
   'muse-video-2.0',
   'seed-audio-1.5',
-  'seedream-5.5'
+  'seedream-5.5',
+  'muse-image-2.0'
 ])
 
 const ASYNC_MODEL_ORDER: Record<string, number> = {
@@ -764,7 +795,8 @@ const ASYNC_MODEL_ORDER: Record<string, number> = {
   'happywan-prime': 9,
   'muse-video-2.0': 10,
   'seed-audio-1.5': 11,
-  'seedream-5.5': 12
+  'seedream-5.5': 12,
+  'muse-image-2.0': 13
 }
 
 const VIDEO_RES_ORDER: ModelPlazaAsyncVideoResolution[] = ['480p', '720p', '1080p', '4k']
@@ -841,12 +873,50 @@ const isPureSyncImageGroup = computed(
     props.models.every((m) => !isAsyncModel(m) && billingMode(m) === BILLING_MODE_IMAGE)
 )
 
+function isVideoPerToken(m: PlazaModel): boolean {
+  if (asyncMediaType(m) !== 'video') return false
+  const vp = m.async_pricing?.video
+  if (!vp) return false
+  if (vp.billing_mode === 'per_token') return true
+  if (vp.billing_mode === 'per_second') return false
+  const hasSecPrice =
+    isFinitePrice(vp.without_video_input_price_per_sec) ||
+    isFinitePrice(vp.with_video_input_price_per_sec) ||
+    Object.values(vp.resolution_prices ?? {}).some(
+      (tier) =>
+        isFinitePrice(tier?.without_video_input_price_per_sec) ||
+        isFinitePrice(tier?.with_video_input_price_per_sec)
+    )
+  const hasTokenPrice =
+    isFinitePrice(vp.without_video_input_price_per_million_tokens) ||
+    isFinitePrice(vp.with_video_input_price_per_million_tokens) ||
+    Object.values(vp.resolution_prices ?? {}).some(
+      (tier) =>
+        isFinitePrice(tier?.without_video_input_price_per_million_tokens) ||
+        isFinitePrice(tier?.with_video_input_price_per_million_tokens)
+    )
+  return !hasSecPrice && hasTokenPrice
+}
+
+function videoUnitSuffix(m: PlazaModel): string {
+  return isVideoPerToken(m)
+    ? t('modelPlaza.table.perMillionTokens')
+    : t('modelPlaza.table.perSecond')
+}
+
 const pureAsyncUnitLabel = computed(() => {
   if (!isPureAsyncGroup.value) return ''
   const types = new Set(props.models.map((m) => asyncMediaType(m)).filter(Boolean))
   if (types.size !== 1) return ''
   const only = [...types][0]
-  if (only === 'video' || only === 'audio') return t('modelPlaza.table.unitPerSecond')
+  if (only === 'video') {
+    const allPerToken = props.models.every((m) => isVideoPerToken(m))
+    const allPerSecond = props.models.every((m) => !isVideoPerToken(m))
+    if (allPerToken) return t('modelPlaza.table.unitPerMillionTokens')
+    if (allPerSecond) return t('modelPlaza.table.unitPerSecond')
+    return ''
+  }
+  if (only === 'audio') return t('modelPlaza.table.unitPerSecond')
   if (only === 'image') return t('modelPlaza.table.unitPerImage')
   return ''
 })
@@ -858,9 +928,15 @@ function displayPlatformLabel(p: string): string {
   return platformLabel(p)
 }
 
+function isFlatPerImagePlazaModel(m: PlazaModel): boolean {
+  const name = m.name.trim().toLowerCase()
+  return name === 'muse-image-2.0' || name === 'muse-image-2'
+}
+
 function hasModelDoc(m: PlazaModel): boolean {
   if (typeof m.has_doc === 'boolean') return m.has_doc
-  return BUILTIN_ASYNC_DOC_MODELS.has(m.name.trim().toLowerCase())
+  const normalized = m.name.trim().toLowerCase()
+  return BUILTIN_ASYNC_DOC_MODELS.has(normalized) || normalized === 'muse-image-2'
 }
 
 function modelDocPath(m: PlazaModel): string {
@@ -910,16 +986,19 @@ interface AsyncVideoPriceRow {
 function asyncVideoPriceRows(m: PlazaModel): AsyncVideoPriceRow[] {
   const vp = m.async_pricing?.video
   if (!vp) return []
+  const perToken = isVideoPerToken(m)
   const rpMap = vp.resolution_prices ?? {}
   const orderedRes = modelResolutions(m)
+  const baseWithout = perToken
+    ? vp.without_video_input_price_per_million_tokens
+    : vp.without_video_input_price_per_sec
+  const baseWith = perToken
+    ? vp.with_video_input_price_per_million_tokens
+    : vp.with_video_input_price_per_sec
 
   if (orderedRes.length === 0) {
-    const withoutVal = isFinitePrice(vp.without_video_input_price_per_sec)
-      ? vp.without_video_input_price_per_sec
-      : null
-    const withVal = isFinitePrice(vp.with_video_input_price_per_sec)
-      ? vp.with_video_input_price_per_sec
-      : null
+    const withoutVal = isFinitePrice(baseWithout) ? baseWithout : null
+    const withVal = isFinitePrice(baseWith) ? baseWith : null
     if (withoutVal == null && withVal == null) return []
     return [
       {
@@ -933,15 +1012,21 @@ function asyncVideoPriceRows(m: PlazaModel): AsyncVideoPriceRow[] {
 
   return orderedRes.map((res) => {
     const tier = rpMap[res as ModelPlazaAsyncVideoResolution]
-    const withoutVal = isFinitePrice(tier?.without_video_input_price_per_sec)
-      ? tier.without_video_input_price_per_sec
-      : isFinitePrice(vp.without_video_input_price_per_sec)
-        ? vp.without_video_input_price_per_sec
+    const tierWithout = perToken
+      ? tier?.without_video_input_price_per_million_tokens
+      : tier?.without_video_input_price_per_sec
+    const tierWith = perToken
+      ? tier?.with_video_input_price_per_million_tokens
+      : tier?.with_video_input_price_per_sec
+    const withoutVal = isFinitePrice(tierWithout)
+      ? tierWithout
+      : isFinitePrice(baseWithout)
+        ? baseWithout
         : null
-    const withVal = isFinitePrice(tier?.with_video_input_price_per_sec)
-      ? tier.with_video_input_price_per_sec
-      : isFinitePrice(vp.with_video_input_price_per_sec)
-        ? vp.with_video_input_price_per_sec
+    const withVal = isFinitePrice(tierWith)
+      ? tierWith
+      : isFinitePrice(baseWith)
+        ? baseWith
         : null
     return {
       resolution: res,
@@ -957,11 +1042,42 @@ interface AsyncImagePriceItem {
   label: string
   price: number | null
   unitSuffix: string
+  freeText?: string
 }
 
 function asyncImagePriceItems(m: PlazaModel): AsyncImagePriceItem[] {
   const ip = m.async_pricing?.image
   const perImage = t('modelPlaza.table.perUnitImage')
+  if (isFlatPerImagePlazaModel(m)) {
+    const items: AsyncImagePriceItem[] = []
+    if (isFinitePrice(ip?.default_price)) {
+      items.push({
+        key: 'default',
+        label: t('modelPlaza.table.imagePerImagePrice'),
+        price: ip.default_price,
+        unitSuffix: perImage
+      })
+    }
+    if (isFinitePrice(ip?.reference_image_price)) {
+      if (ip.reference_image_price > 0) {
+        items.push({
+          key: 'reference',
+          label: t('modelPlaza.table.imageReferencePrice'),
+          price: ip.reference_image_price,
+          unitSuffix: perImage
+        })
+      } else {
+        items.push({
+          key: 'reference',
+          label: t('modelPlaza.table.imageReferencePrice'),
+          price: null,
+          unitSuffix: '',
+          freeText: t('modelPlaza.table.imageReferenceFree')
+        })
+      }
+    }
+    return items
+  }
   const items: AsyncImagePriceItem[] = [
     {
       key: 'reference',
@@ -1014,6 +1130,9 @@ function hasConfiguredAsyncPrice(m: PlazaModel): boolean {
   }
   if (media === 'image') {
     const ip = m.async_pricing?.image
+    if (isFlatPerImagePlazaModel(m)) {
+      return isFinitePrice(ip?.default_price) || isFinitePrice(ip?.reference_image_price)
+    }
     return (
       isFinitePrice(ip?.reference_image_price) ||
       isFinitePrice(ip?.price_1k) ||

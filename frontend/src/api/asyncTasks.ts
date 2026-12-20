@@ -11,6 +11,13 @@ export const ASYNC_MEDIA_MAX_UPLOAD_BYTES = 50 * 1024 * 1024 // 50 MB hard limit
 
 export type AsyncMediaType = 'video' | 'audio' | 'image'
 export type AsyncMediaTaskStatus = 'queued' | 'in_progress' | 'completed' | 'failed'
+export type AsyncMediaTaskBillingRule =
+  | 'output_only'
+  | 'output_plus_input'
+  | 'per_token'
+  | 'audio_ceil_sec'
+  | 'image_tier'
+  | (string & {})
 
 export interface AsyncMediaArtifactLayer {
   name?: string
@@ -51,7 +58,8 @@ export interface AsyncMediaTaskItem {
   input_video_duration_seconds: number
   actual_duration_seconds: number
   billing_seconds: number
-  billing_rule: string
+  total_tokens?: number
+  billing_rule: AsyncMediaTaskBillingRule
   unit_price: number
   rate_multiplier: number
   hold_amount: number

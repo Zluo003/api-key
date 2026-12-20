@@ -312,17 +312,44 @@ export const asyncVideoModels = [
   'muse-video-2.0'
 ]
 
+// Seedance 全系 7 款标准公开模型名（NewToken 官方任务协议支持范围）
+export const seedanceAsyncVideoModels = [
+  'seedance-2.6-flash',
+  'seedance-2.6',
+  'seedance-2.5',
+  'seedance-2.5-flash',
+  'seedance-2.0',
+  'seedance-2.0-fast',
+  'seedance-2.0-mini'
+]
+
+// Muse Video 2.0 标准公开模型名（Oairegbox Muse 协议支持范围）
+export const OAIREGBOX_MUSE_VIDEO_MODELS = [
+  'muse-video-2.0'
+]
+
 // 异步音频生成（1 款）
 export const asyncAudioModels = [
   'seed-audio-1.5'
 ]
 
-// 异步图片生成（1 款）
+// 异步图片生成（2 款）
 export const asyncImageModels = [
+  'seedream-5.5',
+  'muse-image-2.0'
+]
+
+// Maitoken 默认异步图片协议支持模型（seedream-5.5）
+export const DEFAULT_ASYNC_IMAGE_MODELS = [
   'seedream-5.5'
 ]
 
-// 异步多模态标准公开模型名 -> 默认上游模型名映射
+// Muse Image 2.0 标准公开模型名（Oairegbox Muse 图像协议支持范围）
+export const OAIREGBOX_MUSE_IMAGE_MODELS = [
+  'muse-image-2.0'
+]
+
+// 异步多模态标准公开模型名 -> 默认上游模型名映射（default 协议）
 export const ASYNC_MODEL_DEFAULT_UPSTREAM_MAP: Record<string, string> = {
   'seedance-2.6-flash': 'sdj-2.6-flash',
   'seedance-2.6': 'sdj-2.6',
@@ -335,7 +362,34 @@ export const ASYNC_MODEL_DEFAULT_UPSTREAM_MAP: Record<string, string> = {
   'happywan-prime': 'happywan-prime',
   'muse-video-2.0': 'muse-video-2.0',
   'seed-audio-1.5': 'seed-audio-1.5',
+  'seedream-5.5': 'seedream-5.5',
+  'muse-image-2.0': 'muse-image-2.0'
+}
+
+// Seedance 7 款标准公开模型名 -> NewToken 官方任务协议上游模型名映射
+export const NEWTOKEN_SEEDANCE_MODEL_MAPPINGS: Record<string, string> = {
+  'seedance-2.0': 'doubao-seedance-2-0-260128',
+  'seedance-2.0-fast': 'doubao-seedance-2-0-fast-260128',
+  'seedance-2.0-mini': 'doubao-seedance-2-0-mini-260615',
+  'seedance-2.5': 'doubao-seedance-2-5-260628',
+  'seedance-2.5-flash': 'doubao-seedance-2-5-flash-261115',
+  'seedance-2.6': 'doubao-seedance-2-6-261215',
+  'seedance-2.6-flash': 'doubao-seedance-2-6-flash-261215'
+}
+
+// Muse Video 2.0 -> Oairegbox Muse 协议上游模型名映射（固定 muse-video-2.0）
+export const OAIREGBOX_MUSE_MODEL_MAPPINGS: Record<string, string> = {
+  'muse-video-2.0': 'muse-video-2.0'
+}
+
+// Maitoken 默认异步图片协议模型映射（seedream-5.5）
+export const DEFAULT_ASYNC_IMAGE_MODEL_MAPPINGS: Record<string, string> = {
   'seedream-5.5': 'seedream-5.5'
+}
+
+// Muse Image 2.0 -> Oairegbox Muse 图像协议上游模型名映射（固定 muse-image-2.0）
+export const OAIREGBOX_MUSE_IMAGE_MODEL_MAPPINGS: Record<string, string> = {
+  'muse-image-2.0': 'muse-image-2.0'
 }
 
 const ASYNC_MODEL_ALIAS_TO_CANONICAL: Record<string, string> = {
@@ -346,6 +400,13 @@ const ASYNC_MODEL_ALIAS_TO_CANONICAL: Record<string, string> = {
   'sdj-2.0': 'seedance-2.0',
   'sdj-2.0-fast': 'seedance-2.0-fast',
   'sdj-2.0-mini': 'seedance-2.0-mini',
+  'doubao-seedance-2-0-260128': 'seedance-2.0',
+  'doubao-seedance-2-0-fast-260128': 'seedance-2.0-fast',
+  'doubao-seedance-2-0-mini-260615': 'seedance-2.0-mini',
+  'doubao-seedance-2-5-260628': 'seedance-2.5',
+  'doubao-seedance-2-5-flash-261115': 'seedance-2.5-flash',
+  'doubao-seedance-2-6-261215': 'seedance-2.6',
+  'doubao-seedance-2-6-flash-261215': 'seedance-2.6-flash',
   'seedance-2.6-flash': 'seedance-2.6-flash',
   'seedance-2.6': 'seedance-2.6',
   'seedance-2.5': 'seedance-2.5',
@@ -359,11 +420,93 @@ const ASYNC_MODEL_ALIAS_TO_CANONICAL: Record<string, string> = {
   'musevideo-2.0': 'muse-video-2.0',
   'muse_video_2.0': 'muse-video-2.0',
   'seed-audio-1.5': 'seed-audio-1.5',
-  'seedream-5.5': 'seedream-5.5'
+  'seedream-5.5': 'seedream-5.5',
+  'muse-image-2.0': 'muse-image-2.0',
+  'muse-image-2': 'muse-image-2.0',
+  'museimage-2.0': 'muse-image-2.0',
+  'museimage-2': 'muse-image-2.0',
+  'muse_image_2.0': 'muse-image-2.0',
+  'muse_image_2': 'muse-image-2.0'
+}
+
+export type AsyncUpstreamAdapterType = 'default' | 'newtoken' | 'oairegbox'
+export type AsyncVideoAdapterType = AsyncUpstreamAdapterType
+export type AsyncImageAdapterType = 'default' | 'oairegbox'
+
+/**
+ * 归一化异步视频上游适配器类型，仅允许 'default'（Maitoken 默认协议）| 'newtoken'（NewToken 官方任务协议）| 'oairegbox'（Oairegbox Muse 协议），
+ * 历史空值或 'maitoken' 均回落归一化为 'default'。
+ */
+export function normalizeAsyncVideoUpstreamAdapter(adapter?: string | null): AsyncVideoAdapterType {
+  const normalized = (adapter ?? '').trim().toLowerCase()
+  if (normalized === 'newtoken') return 'newtoken'
+  if (normalized === 'oairegbox') return 'oairegbox'
+  return 'default'
 }
 
 /**
- * 将历史或上游异步模型别名（如 sdj-2.0）标准化为对外公开模型名（如 seedance-2.0）。
+ * 归一化异步图片上游适配器类型，仅允许 'default'（Maitoken 默认协议）| 'oairegbox'（Oairegbox Muse 图像协议），
+ * 其余均回落归一化为 'default'。
+ */
+export function normalizeAsyncImageUpstreamAdapter(adapter?: string | null): AsyncImageAdapterType {
+  const normalized = (adapter ?? '').trim().toLowerCase()
+  if (normalized === 'oairegbox') return 'oairegbox'
+  return 'default'
+}
+
+/**
+ * 按异步平台归一化上游适配器类型。
+ */
+export function normalizeAsyncUpstreamAdapter(
+  platform: string,
+  adapter?: string | null
+): AsyncUpstreamAdapterType {
+  if (platform === 'async_video') {
+    return normalizeAsyncVideoUpstreamAdapter(adapter)
+  }
+  if (platform === 'async_image') {
+    return normalizeAsyncImageUpstreamAdapter(adapter)
+  }
+  return 'default'
+}
+
+/**
+ * 按异步视频上游适配器返回可选预设模型列表。
+ */
+export function getAsyncVideoModelsByAdapter(adapter?: string | null): string[] {
+  const normalized = normalizeAsyncVideoUpstreamAdapter(adapter)
+  if (normalized === 'newtoken') return seedanceAsyncVideoModels
+  if (normalized === 'oairegbox') return OAIREGBOX_MUSE_VIDEO_MODELS
+  return asyncVideoModels
+}
+
+/**
+ * 按异步图片上游适配器返回可选预设模型列表（default -> seedream-5.5，oairegbox -> muse-image-2.0）。
+ */
+export function getAsyncImageModelsByAdapter(adapter?: string | null): string[] {
+  const normalized = normalizeAsyncImageUpstreamAdapter(adapter)
+  if (normalized === 'oairegbox') return OAIREGBOX_MUSE_IMAGE_MODELS
+  return DEFAULT_ASYNC_IMAGE_MODELS
+}
+
+/**
+ * 按异步平台与上游适配器返回对应的可选预设模型列表。
+ */
+export function getAsyncModelsByPlatformAndAdapter(
+  platform: string,
+  adapter?: string | null
+): string[] {
+  if (platform === 'async_video') {
+    return getAsyncVideoModelsByAdapter(adapter)
+  }
+  if (platform === 'async_image') {
+    return getAsyncImageModelsByAdapter(adapter)
+  }
+  return getModelsByPlatform(platform)
+}
+
+/**
+ * 将历史或上游异步模型别名（如 sdj-2.0、doubao-seedance-2-0-260128、muse-image-2）标准化为对外公开模型名。
  * 非内置异步模型名保持原样（仅去除首尾空白）。
  */
 export function canonicalizeAsyncModelName(model: string): string {
@@ -378,12 +521,65 @@ export function canonicalizeAsyncModelName(model: string): string {
 }
 
 /**
- * 获取异步模型默认上游模型名（标准名未配置特殊映射时原样返回）。
+ * 获取异步模型在指定上游适配器下的默认上游模型名（标准名未配置特殊映射时原样返回）。
  */
-export function getDefaultAsyncUpstreamModel(model: string): string {
+export function getDefaultAsyncUpstreamModel(
+  model: string,
+  adapter?: string | null
+): string {
   const canonical = canonicalizeAsyncModelName(model)
   if (!canonical) return ''
+  const normalized = normalizeAsyncVideoUpstreamAdapter(adapter)
+  if (normalized === 'newtoken') {
+    return NEWTOKEN_SEEDANCE_MODEL_MAPPINGS[canonical] ?? canonical
+  }
+  if (normalized === 'oairegbox') {
+    return (
+      OAIREGBOX_MUSE_MODEL_MAPPINGS[canonical] ??
+      OAIREGBOX_MUSE_IMAGE_MODEL_MAPPINGS[canonical] ??
+      canonical
+    )
+  }
   return ASYNC_MODEL_DEFAULT_UPSTREAM_MAP[canonical] ?? canonical
+}
+
+/**
+ * 按异步视频上游适配器批量生成默认模型映射表（canonical -> upstream）。
+ */
+export function getDefaultAsyncUpstreamMapByAdapter(
+  adapter?: string | null
+): Record<string, string> {
+  const normalized = normalizeAsyncVideoUpstreamAdapter(adapter)
+  if (normalized === 'newtoken') {
+    return { ...NEWTOKEN_SEEDANCE_MODEL_MAPPINGS }
+  }
+  if (normalized === 'oairegbox') {
+    return { ...OAIREGBOX_MUSE_MODEL_MAPPINGS }
+  }
+  return { ...ASYNC_MODEL_DEFAULT_UPSTREAM_MAP }
+}
+
+/**
+ * 按异步平台与上游适配器批量生成默认模型映射表（canonical -> upstream）。
+ */
+export function getDefaultAsyncUpstreamMapByPlatformAndAdapter(
+  platform: string,
+  adapter?: string | null
+): Record<string, string> {
+  if (platform === 'async_video') {
+    return getDefaultAsyncUpstreamMapByAdapter(adapter)
+  }
+  if (platform === 'async_image') {
+    const normalized = normalizeAsyncImageUpstreamAdapter(adapter)
+    if (normalized === 'oairegbox') {
+      return { ...OAIREGBOX_MUSE_IMAGE_MODEL_MAPPINGS }
+    }
+    return { ...DEFAULT_ASYNC_IMAGE_MODEL_MAPPINGS }
+  }
+  if (platform === 'async_audio') {
+    return { 'seed-audio-1.5': 'seed-audio-1.5' }
+  }
+  return { ...ASYNC_MODEL_DEFAULT_UPSTREAM_MAP }
 }
 
 // 所有模型（去重）

@@ -105,6 +105,12 @@ func (r *memAsyncMediaTaskRepo) UpdateStatusAndResult(_ context.Context, taskID 
 	if in.Progress != nil {
 		t.Progress = *in.Progress
 	}
+	if in.RequestSummary != nil {
+		t.RequestSummary = make(map[string]any, len(in.RequestSummary))
+		for k, v := range in.RequestSummary {
+			t.RequestSummary[k] = v
+		}
+	}
 	if in.InputVideoDurationSeconds != nil {
 		t.InputVideoDurationSeconds = *in.InputVideoDurationSeconds
 	}

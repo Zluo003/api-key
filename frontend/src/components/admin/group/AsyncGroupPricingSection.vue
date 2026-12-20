@@ -210,33 +210,46 @@
 
             <!-- Card Actions -->
             <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                v-if="getVideoModelReferencePreset(row.model)?.key === 'seedance26'"
-                type="button"
-                class="btn btn-secondary btn-xs"
-                :data-testid="`async-group-model-${row.model}-preset-seedance-26`"
-                @click="applyModelVideoPreset(row, 'seedance26')"
-              >
-                {{ t('admin.groups.asyncPricing.video.presetSeedance26') }}
-              </button>
-              <button
-                v-else-if="getVideoModelReferencePreset(row.model)?.key === 'seedance26Flash'"
-                type="button"
-                class="btn btn-secondary btn-xs"
-                :data-testid="`async-group-model-${row.model}-preset-seedance-26-flash`"
-                @click="applyModelVideoPreset(row, 'seedance26Flash')"
-              >
-                {{ t('admin.groups.asyncPricing.video.presetSeedance26Flash') }}
-              </button>
-              <button
-                v-else-if="getVideoModelReferencePreset(row.model)?.key === 'museVideo20'"
-                type="button"
-                class="btn btn-secondary btn-xs"
-                :data-testid="`async-group-model-${row.model}-preset-muse-video-20`"
-                @click="applyModelVideoPreset(row, 'museVideo20')"
-              >
-                {{ t('admin.groups.asyncPricing.video.presetMuseVideo20') }}
-              </button>
+              <template v-if="row.billingMode === 'per_token'">
+                <button
+                  v-if="getVideoModelTokenPricingPreset(row.model)"
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  :data-testid="`async-group-model-${row.model}-preset-official-token`"
+                  @click="applyModelOfficialTokenPreset(row)"
+                >
+                  {{ t('admin.groups.asyncPricing.video.presetOfficialTokenPrice') }}
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  v-if="getVideoModelReferencePreset(row.model)?.key === 'seedance26'"
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  :data-testid="`async-group-model-${row.model}-preset-seedance-26`"
+                  @click="applyModelVideoPreset(row, 'seedance26')"
+                >
+                  {{ t('admin.groups.asyncPricing.video.presetSeedance26') }}
+                </button>
+                <button
+                  v-else-if="getVideoModelReferencePreset(row.model)?.key === 'seedance26Flash'"
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  :data-testid="`async-group-model-${row.model}-preset-seedance-26-flash`"
+                  @click="applyModelVideoPreset(row, 'seedance26Flash')"
+                >
+                  {{ t('admin.groups.asyncPricing.video.presetSeedance26Flash') }}
+                </button>
+                <button
+                  v-else-if="getVideoModelReferencePreset(row.model)?.key === 'museVideo20'"
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  :data-testid="`async-group-model-${row.model}-preset-muse-video-20`"
+                  @click="applyModelVideoPreset(row, 'museVideo20')"
+                >
+                  {{ t('admin.groups.asyncPricing.video.presetMuseVideo20') }}
+                </button>
+              </template>
               <button
                 v-if="getVideoRowStatus(row) !== 'unconfigured'"
                 type="button"
@@ -271,6 +284,144 @@
             }}
           </p>
 
+          <!-- Per-model Billing Mode Switcher -->
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200/80 bg-gray-50/70 px-2.5 py-2 dark:border-dark-700 dark:bg-dark-900/40">
+            <span class="text-xs font-medium text-gray-600 dark:text-gray-300">
+              {{ t('admin.groups.asyncPricing.video.billingModeLabel') }}
+            </span>
+            <div class="inline-flex rounded-lg bg-gray-200/70 p-0.5 dark:bg-dark-700/80">
+              <button
+                type="button"
+                data-testid="video-billing-mode-per-second"
+                :data-model="row.model"
+                :aria-pressed="row.billingMode === 'per_second'"
+                :class="[
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition-all',
+                  row.billingMode === 'per_second'
+                    ? 'bg-white text-fuchsia-700 shadow-sm dark:bg-dark-800 dark:text-fuchsia-300'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+                ]"
+                @click="setVideoBillingMode(row, 'per_second')"
+              >
+                {{ t('admin.groups.asyncPricing.video.billingModePerSecond') }}
+              </button>
+              <button
+                type="button"
+                data-testid="video-billing-mode-per-token"
+                :data-model="row.model"
+                :aria-pressed="row.billingMode === 'per_token'"
+                :class="[
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition-all',
+                  row.billingMode === 'per_token'
+                    ? 'bg-white text-indigo-700 shadow-sm dark:bg-dark-800 dark:text-indigo-300'
+                    : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
+                ]"
+                @click="setVideoBillingMode(row, 'per_token')"
+              >
+                {{ t('admin.groups.asyncPricing.video.billingModePerToken') }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Per-Token Billing Mode Inputs -->
+          <template v-if="row.billingMode === 'per_token'">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label class="input-label text-xs">
+                  {{ t('admin.groups.asyncPricing.video.withoutVideoInputTokenPrice') }}
+                </label>
+                <input
+                  v-model="row.tokenWithout"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  class="input py-1.5 font-mono text-xs"
+                  :data-testid="`async-group-model-${row.model}-token-without`"
+                  :placeholder="t('admin.groups.asyncPricing.video.enterTokenPricePlaceholder')"
+                  @input="emitCurrentConfig"
+                />
+              </div>
+              <div>
+                <label class="input-label text-xs">
+                  {{ t('admin.groups.asyncPricing.video.withVideoInputTokenPrice') }}
+                </label>
+                <input
+                  v-model="row.tokenWith"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  class="input py-1.5 font-mono text-xs"
+                  :data-testid="`async-group-model-${row.model}-token-with`"
+                  :placeholder="t('admin.groups.asyncPricing.video.enterTokenPricePlaceholder')"
+                  @input="emitCurrentConfig"
+                />
+              </div>
+            </div>
+
+            <!-- Per-model resolution token price overrides -->
+            <div class="rounded-md border border-indigo-200/70 bg-indigo-50/30 p-2.5 dark:border-indigo-900/40 dark:bg-indigo-950/15">
+              <div class="mb-2 text-xs font-medium text-gray-600 dark:text-gray-300">
+                {{ t('admin.groups.asyncPricing.modelOverrides.resolutionTokenTableTitle') }}
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-xs">
+                  <thead>
+                    <tr class="border-b border-gray-200/80 text-left text-gray-500 dark:border-dark-700 dark:text-gray-400">
+                      <th class="w-16 pb-1.5 pr-2">
+                        {{ t('admin.groups.asyncPricing.video.resolution') }}
+                      </th>
+                      <th class="pb-1.5 pr-2">
+                        {{ t('admin.groups.asyncPricing.video.withoutVideoInputTokenShort') }}
+                      </th>
+                      <th class="pb-1.5">
+                        {{ t('admin.groups.asyncPricing.video.withVideoInputTokenShort') }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+                    <tr
+                      v-for="res in row.supportedResolutions"
+                      :key="res"
+                      :data-testid="`async-group-model-${row.model}-token-res-row-${res}`"
+                    >
+                      <td class="py-1.5 pr-2">
+                        <span class="inline-flex rounded bg-indigo-100/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200">
+                          {{ res }}
+                        </span>
+                      </td>
+                      <td class="py-1.5 pr-2">
+                        <input
+                          v-model="row.tokenResolutions[res].without"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          class="input py-1 font-mono text-xs"
+                          :data-testid="`async-group-model-${row.model}-token-res-${res}-without`"
+                          :placeholder="formatModelFallbackPlaceholder(row.tokenWithout)"
+                          @input="emitCurrentConfig"
+                        />
+                      </td>
+                      <td class="py-1.5">
+                        <input
+                          v-model="row.tokenResolutions[res].with"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          class="input py-1 font-mono text-xs"
+                          :data-testid="`async-group-model-${row.model}-token-res-${res}-with`"
+                          :placeholder="formatModelFallbackPlaceholder(row.tokenWith)"
+                          @input="emitCurrentConfig"
+                        />
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </template>
+
+          <!-- Per-Second Billing Mode Inputs -->
+          <template v-else>
           <!-- Per-model duration rule -->
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label
@@ -443,6 +594,7 @@
               </div>
             </div>
           </div>
+          </template>
         </div>
       </div>
 
@@ -603,7 +755,16 @@
               </span>
             </div>
 
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                v-if="getImageModelReferencePreset(row.model)?.key === 'museImage20'"
+                type="button"
+                class="btn btn-secondary btn-xs"
+                :data-testid="`async-group-model-${row.model}-preset-muse-image-20`"
+                @click="applyModelImagePreset(row, 'museImage20')"
+              >
+                {{ t('admin.groups.asyncPricing.image.presetMuseImage20') }}
+              </button>
               <button
                 v-if="getImageRowStatus(row) !== 'unconfigured'"
                 type="button"
@@ -637,7 +798,49 @@
             }}
           </p>
 
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <!-- Flat Per-Image Pricing Card (e.g. muse-image-2.0) -->
+          <div
+            v-if="isFlatPerImageModel(row.model)"
+            class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            :data-testid="`async-group-image-model-${row.model}-flat-pricing`"
+          >
+            <div>
+              <label class="input-label text-xs">
+                {{ t('admin.groups.asyncPricing.image.perImagePrice') }}
+              </label>
+              <input
+                v-model="row.defaultPrice"
+                type="number"
+                min="0"
+                step="0.0001"
+                class="input py-1.5 font-mono text-xs"
+                :data-testid="`async-group-image-model-${row.model}-default`"
+                :placeholder="t('admin.groups.asyncPricing.modelOverrides.enterPrice')"
+                @input="emitCurrentConfig"
+              />
+            </div>
+            <div>
+              <label class="input-label text-xs">
+                {{ t('admin.groups.asyncPricing.image.optionalReferenceImagePrice') }}
+              </label>
+              <input
+                v-model="row.reference"
+                type="number"
+                min="0"
+                step="0.0001"
+                class="input py-1.5 font-mono text-xs"
+                :data-testid="`async-group-image-model-${row.model}-reference`"
+                placeholder="0"
+                @input="emitCurrentConfig"
+              />
+            </div>
+            <p class="text-[11px] text-gray-500 dark:text-gray-400 sm:col-span-2">
+              {{ t('admin.groups.asyncPricing.image.museImageFlatHint') }}
+            </p>
+          </div>
+
+          <!-- Pixel-Tier & Layer Decomposition Pricing Card (e.g. seedream-5.5) -->
+          <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label class="input-label text-xs">
                 {{ t('admin.groups.asyncPricing.image.referenceImagePrice') }}
@@ -1035,6 +1238,7 @@ import type {
   AsyncGroupPricingConfig,
   AsyncImagePricing,
   AsyncMediaPlatform,
+  AsyncVideoBillingMode,
   AsyncVideoInputDurationRule,
   AsyncVideoPricing,
   AsyncVideoResolution,
@@ -1042,15 +1246,20 @@ import type {
 } from '@/types'
 import {
   ASYNC_VIDEO_RESOLUTIONS,
+  MUSE_IMAGE_20_IMAGE_PRICING_PRESET,
   MUSE_VIDEO_20_VIDEO_PRICING_PRESET,
   SEEDANCE_26_FLASH_VIDEO_PRICING_PRESET,
   SEEDANCE_26_VIDEO_PRICING_PRESET,
   getAsyncPresetModels,
   getDefaultVideoDurationRule,
+  getImageModelReferencePreset,
   getVideoModelReferencePreset,
   getVideoModelSupportedResolutions,
+  getVideoModelTokenPricingPreset,
+  isFlatPerImageModel,
   isValidOptionalNonNegativeValue,
-  parseOptionalNonNegativeNumber
+  parseOptionalNonNegativeNumber,
+  resolveVideoBillingMode
 } from './asyncGroupPricing'
 
 let sectionUidCounter = 0
@@ -1069,11 +1278,15 @@ interface SyncRowMeta {
 interface VideoModelRow extends SyncRowMeta {
   key: string
   model: string
+  billingMode: AsyncVideoBillingMode
   without: NumericInput
   with: NumericInput
   rule: AsyncVideoInputDurationRule
   supportedResolutions: AsyncVideoResolution[]
   resolutions: ResolutionDraftMap
+  tokenWithout: NumericInput
+  tokenWith: NumericInput
+  tokenResolutions: ResolutionDraftMap
   fallbackExpanded: boolean
 }
 
@@ -1134,15 +1347,22 @@ function createEmptyResolutionDrafts(): ResolutionDraftMap {
 }
 
 function hydrateResolutionDrafts(
-  source?: Partial<Record<AsyncVideoResolution, AsyncVideoResolutionPricing>>
+  source?: Partial<Record<AsyncVideoResolution, AsyncVideoResolutionPricing>>,
+  mode: AsyncVideoBillingMode = 'per_second'
 ): ResolutionDraftMap {
   const drafts = createEmptyResolutionDrafts()
   if (!source) return drafts
   for (const res of ASYNC_VIDEO_RESOLUTIONS) {
     const entry = source[res]
     if (!entry) continue
-    const withoutVal = parseOptionalNonNegativeNumber(entry.without_video_input_price_per_sec)
-    const withVal = parseOptionalNonNegativeNumber(entry.with_video_input_price_per_sec)
+    const withoutVal =
+      mode === 'per_token'
+        ? parseOptionalNonNegativeNumber(entry.without_video_input_price_per_million_tokens)
+        : parseOptionalNonNegativeNumber(entry.without_video_input_price_per_sec)
+    const withVal =
+      mode === 'per_token'
+        ? parseOptionalNonNegativeNumber(entry.with_video_input_price_per_million_tokens)
+        : parseOptionalNonNegativeNumber(entry.with_video_input_price_per_sec)
     drafts[res].without = withoutVal !== undefined ? withoutVal : ''
     drafts[res].with = withVal !== undefined ? withVal : ''
   }
@@ -1151,7 +1371,8 @@ function hydrateResolutionDrafts(
 
 function serializeResolutionDrafts(
   drafts: ResolutionDraftMap,
-  resolutions: readonly AsyncVideoResolution[] = ASYNC_VIDEO_RESOLUTIONS
+  resolutions: readonly AsyncVideoResolution[] = ASYNC_VIDEO_RESOLUTIONS,
+  mode: AsyncVideoBillingMode = 'per_second'
 ): Partial<Record<AsyncVideoResolution, AsyncVideoResolutionPricing>> | undefined {
   const result: Partial<Record<AsyncVideoResolution, AsyncVideoResolutionPricing>> = {}
   for (const res of resolutions) {
@@ -1159,8 +1380,17 @@ function serializeResolutionDrafts(
     const withVal = parseOptionalNonNegativeNumber(drafts[res].with)
     if (withoutVal !== undefined || withVal !== undefined) {
       const entry: AsyncVideoResolutionPricing = {}
-      if (withoutVal !== undefined) entry.without_video_input_price_per_sec = withoutVal
-      if (withVal !== undefined) entry.with_video_input_price_per_sec = withVal
+      if (mode === 'per_token') {
+        if (withoutVal !== undefined) {
+          entry.without_video_input_price_per_million_tokens = withoutVal
+        }
+        if (withVal !== undefined) {
+          entry.with_video_input_price_per_million_tokens = withVal
+        }
+      } else {
+        if (withoutVal !== undefined) entry.without_video_input_price_per_sec = withoutVal
+        if (withVal !== undefined) entry.with_video_input_price_per_sec = withVal
+      }
       result[res] = entry
     }
   }
@@ -1278,14 +1508,19 @@ const existingModelNames = computed(() => {
 })
 
 function getVideoRowStatus(row: VideoModelRow): RowPricingStatus {
-  const hasFallbackWithout = parseOptionalNonNegativeNumber(row.without) !== undefined
-  const hasFallbackWith = parseOptionalNonNegativeNumber(row.with) !== undefined
+  const isToken = row.billingMode === 'per_token'
+  const baseWithout = isToken ? row.tokenWithout : row.without
+  const baseWith = isToken ? row.tokenWith : row.with
+  const resMap = isToken ? row.tokenResolutions : row.resolutions
+
+  const hasFallbackWithout = parseOptionalNonNegativeNumber(baseWithout) !== undefined
+  const hasFallbackWith = parseOptionalNonNegativeNumber(baseWith) !== undefined
   let anyPrice = hasFallbackWithout || hasFallbackWith
   let allCovered = row.supportedResolutions.length > 0
 
   for (const res of row.supportedResolutions) {
-    const resWithout = parseOptionalNonNegativeNumber(row.resolutions[res].without)
-    const resWith = parseOptionalNonNegativeNumber(row.resolutions[res].with)
+    const resWithout = parseOptionalNonNegativeNumber(resMap[res].without)
+    const resWith = parseOptionalNonNegativeNumber(resMap[res].with)
     if (resWithout !== undefined || resWith !== undefined) {
       anyPrice = true
     }
@@ -1310,10 +1545,14 @@ function getAudioRowStatus(row: AudioModelRow): RowPricingStatus {
 
 function getImageRowStatus(row: ImageModelRow): RowPricingStatus {
   const hasRef = parseOptionalNonNegativeNumber(row.reference) !== undefined
+  const hasDefault = parseOptionalNonNegativeNumber(row.defaultPrice) !== undefined
+  if (isFlatPerImageModel(row.model)) {
+    if (!hasDefault && !hasRef) return 'unconfigured'
+    return hasDefault ? 'configured' : 'partial'
+  }
   const has1k = parseOptionalNonNegativeNumber(row.price1k) !== undefined
   const has2k = parseOptionalNonNegativeNumber(row.price2k) !== undefined
   const hasLayer = parseOptionalNonNegativeNumber(row.layerPrice) !== undefined
-  const hasDefault = parseOptionalNonNegativeNumber(row.defaultPrice) !== undefined
   if (!hasRef && !has1k && !has2k && !hasLayer && !hasDefault) return 'unconfigured'
   if (hasDefault || (has1k && has2k)) return 'configured'
   return 'partial'
@@ -1423,16 +1662,27 @@ function hydrateState(
     }
 
     videoModelRows.value = Array.from(deduped.entries()).map(([model, mp]) => {
+      const billingMode = resolveVideoBillingMode(mp)
       const withoutVal = parseOptionalNonNegativeNumber(mp?.without_video_input_price_per_sec)
       const withVal = parseOptionalNonNegativeNumber(mp?.with_video_input_price_per_sec)
+      const tokenWithoutVal = parseOptionalNonNegativeNumber(
+        mp?.without_video_input_price_per_million_tokens
+      )
+      const tokenWithVal = parseOptionalNonNegativeNumber(
+        mp?.with_video_input_price_per_million_tokens
+      )
       return {
         key: nextRowKey(),
         model,
+        billingMode,
         without: withoutVal !== undefined ? withoutVal : '',
         with: withVal !== undefined ? withVal : '',
         rule: getDefaultVideoDurationRule(model, mp?.video_input_duration_rule),
         supportedResolutions: getVideoModelSupportedResolutions(model),
-        resolutions: hydrateResolutionDrafts(mp?.resolution_prices),
+        resolutions: hydrateResolutionDrafts(mp?.resolution_prices, 'per_second'),
+        tokenWithout: tokenWithoutVal !== undefined ? tokenWithoutVal : '',
+        tokenWith: tokenWithVal !== undefined ? tokenWithVal : '',
+        tokenResolutions: hydrateResolutionDrafts(mp?.resolution_prices, 'per_token'),
         fallbackExpanded: withoutVal !== undefined || withVal !== undefined,
         synced: false,
         accountCount: 0,
@@ -1557,11 +1807,15 @@ function reconcileSyncedModels(): void {
         nextSyncedRows.push({
           key: nextRowKey(),
           model,
+          billingMode: 'per_second',
           without: '',
           with: '',
           rule: getDefaultVideoDurationRule(model, item.default_duration_rule),
           supportedResolutions,
           resolutions: createEmptyResolutionDrafts(),
+          tokenWithout: '',
+          tokenWith: '',
+          tokenResolutions: createEmptyResolutionDrafts(),
           fallbackExpanded: false,
           synced: true,
           accountCount: item.account_count,
@@ -1718,9 +1972,39 @@ function buildConfigFromState(): AsyncGroupPricingConfig {
     for (const row of videoModelRows.value) {
       const modelKey = canonicalizeAsyncModelName(row.model)
       if (!modelKey) continue
+
+      if (row.billingMode === 'per_token') {
+        const rowTokenWithout = parseOptionalNonNegativeNumber(row.tokenWithout)
+        const rowTokenWith = parseOptionalNonNegativeNumber(row.tokenWith)
+        const rowTokenRes = serializeResolutionDrafts(
+          row.tokenResolutions,
+          row.supportedResolutions,
+          'per_token'
+        )
+        if (rowTokenWithout === undefined && rowTokenWith === undefined && !rowTokenRes) {
+          continue
+        }
+        const entry: AsyncVideoPricing = {
+          billing_mode: 'per_token'
+        }
+        if (rowTokenWithout !== undefined) {
+          entry.without_video_input_price_per_million_tokens = rowTokenWithout
+        }
+        if (rowTokenWith !== undefined) {
+          entry.with_video_input_price_per_million_tokens = rowTokenWith
+        }
+        if (rowTokenRes) entry.resolution_prices = rowTokenRes
+        modelPrices[modelKey] = entry
+        continue
+      }
+
       const rowWithout = parseOptionalNonNegativeNumber(row.without)
       const rowWith = parseOptionalNonNegativeNumber(row.with)
-      const rowRes = serializeResolutionDrafts(row.resolutions, row.supportedResolutions)
+      const rowRes = serializeResolutionDrafts(
+        row.resolutions,
+        row.supportedResolutions,
+        'per_second'
+      )
       if (rowWithout === undefined && rowWith === undefined && !rowRes) {
         continue
       }
@@ -1804,14 +2088,16 @@ function buildConfigFromState(): AsyncGroupPricingConfig {
     if (!modelKey) continue
     const entry: AsyncImagePricing = {}
     const rowRef = parseOptionalNonNegativeNumber(row.reference)
-    const row1k = parseOptionalNonNegativeNumber(row.price1k)
-    const row2k = parseOptionalNonNegativeNumber(row.price2k)
-    const rowLayer = parseOptionalNonNegativeNumber(row.layerPrice)
     const rowDef = parseOptionalNonNegativeNumber(row.defaultPrice)
     if (rowRef !== undefined) entry.reference_image_price = rowRef
-    if (row1k !== undefined) entry.price_1k = row1k
-    if (row2k !== undefined) entry.price_2k = row2k
-    if (rowLayer !== undefined) entry.layer_price = rowLayer
+    if (!isFlatPerImageModel(modelKey)) {
+      const row1k = parseOptionalNonNegativeNumber(row.price1k)
+      const row2k = parseOptionalNonNegativeNumber(row.price2k)
+      const rowLayer = parseOptionalNonNegativeNumber(row.layerPrice)
+      if (row1k !== undefined) entry.price_1k = row1k
+      if (row2k !== undefined) entry.price_2k = row2k
+      if (rowLayer !== undefined) entry.layer_price = rowLayer
+    }
     if (rowDef !== undefined) entry.default_price = rowDef
     if (Object.keys(entry).length > 0) {
       modelPrices[modelKey] = entry
@@ -1830,6 +2116,22 @@ function emitCurrentConfig(): void {
   emit('update:modelValue', next)
 }
 
+function setVideoBillingMode(row: VideoModelRow, mode: AsyncVideoBillingMode): void {
+  if (row.billingMode === mode) return
+  row.billingMode = mode
+  emitCurrentConfig()
+}
+
+function applyModelOfficialTokenPreset(row: VideoModelRow): void {
+  const preset = getVideoModelTokenPricingPreset(row.model)
+  if (!preset) return
+  row.billingMode = 'per_token'
+  row.tokenWithout = preset.without_video_input_price_per_million_tokens ?? ''
+  row.tokenWith = preset.with_video_input_price_per_million_tokens ?? ''
+  row.tokenResolutions = hydrateResolutionDrafts(preset.resolution_prices, 'per_token')
+  emitCurrentConfig()
+}
+
 function applyModelVideoPreset(
   row: VideoModelRow,
   presetKey: 'seedance26' | 'seedance26Flash' | 'museVideo20'
@@ -1840,23 +2142,39 @@ function applyModelVideoPreset(
       : presetKey === 'seedance26Flash'
         ? SEEDANCE_26_FLASH_VIDEO_PRICING_PRESET
         : MUSE_VIDEO_20_VIDEO_PRICING_PRESET
+  row.billingMode = 'per_second'
   row.without = preset.without_video_input_price_per_sec ?? ''
   row.with = preset.with_video_input_price_per_sec ?? ''
   row.rule = preset.video_input_duration_rule ?? 'output_only'
-  row.resolutions = hydrateResolutionDrafts(preset.resolution_prices)
+  row.resolutions = hydrateResolutionDrafts(preset.resolution_prices, 'per_second')
   emitCurrentConfig()
 }
 
 function clearVideoModelPricing(row: VideoModelRow): void {
-  row.without = ''
-  row.with = ''
-  row.resolutions = createEmptyResolutionDrafts()
+  if (row.billingMode === 'per_token') {
+    row.tokenWithout = ''
+    row.tokenWith = ''
+    row.tokenResolutions = createEmptyResolutionDrafts()
+  } else {
+    row.without = ''
+    row.with = ''
+    row.resolutions = createEmptyResolutionDrafts()
+  }
   emitCurrentConfig()
 }
 
 function clearAudioModelPricing(row: AudioModelRow): void {
   row.without = ''
   row.with = ''
+  emitCurrentConfig()
+}
+
+function applyModelImagePreset(row: ImageModelRow, _presetKey: 'museImage20'): void {
+  row.defaultPrice = MUSE_IMAGE_20_IMAGE_PRICING_PRESET.default_price ?? ''
+  row.reference = MUSE_IMAGE_20_IMAGE_PRICING_PRESET.reference_image_price ?? ''
+  row.price1k = ''
+  row.price2k = ''
+  row.layerPrice = ''
   emitCurrentConfig()
 }
 
@@ -1887,11 +2205,15 @@ function addModelOverride(rawName: string): boolean {
     videoModelRows.value.push({
       key: nextRowKey(),
       model: canonical,
+      billingMode: 'per_second',
       without: '',
       with: '',
       rule: getDefaultVideoDurationRule(canonical),
       supportedResolutions: getVideoModelSupportedResolutions(canonical),
       resolutions: createEmptyResolutionDrafts(),
+      tokenWithout: '',
+      tokenWith: '',
+      tokenResolutions: createEmptyResolutionDrafts(),
       fallbackExpanded: false,
       synced: false,
       accountCount: 0,
@@ -1980,18 +2302,35 @@ function validate(): boolean {
       }
     }
     for (const row of videoModelRows.value) {
-      if (
-        !isValidOptionalNonNegativeValue(row.without) ||
-        !isValidOptionalNonNegativeValue(row.with)
-      ) {
-        return false
-      }
-      for (const res of row.supportedResolutions) {
+      if (row.billingMode === 'per_token') {
         if (
-          !isValidOptionalNonNegativeValue(row.resolutions[res].without) ||
-          !isValidOptionalNonNegativeValue(row.resolutions[res].with)
+          !isValidOptionalNonNegativeValue(row.tokenWithout) ||
+          !isValidOptionalNonNegativeValue(row.tokenWith)
         ) {
           return false
+        }
+        for (const res of row.supportedResolutions) {
+          if (
+            !isValidOptionalNonNegativeValue(row.tokenResolutions[res].without) ||
+            !isValidOptionalNonNegativeValue(row.tokenResolutions[res].with)
+          ) {
+            return false
+          }
+        }
+      } else {
+        if (
+          !isValidOptionalNonNegativeValue(row.without) ||
+          !isValidOptionalNonNegativeValue(row.with)
+        ) {
+          return false
+        }
+        for (const res of row.supportedResolutions) {
+          if (
+            !isValidOptionalNonNegativeValue(row.resolutions[res].without) ||
+            !isValidOptionalNonNegativeValue(row.resolutions[res].with)
+          ) {
+            return false
+          }
         }
       }
     }
@@ -2028,6 +2367,15 @@ function validate(): boolean {
     return false
   }
   for (const row of imageModelRows.value) {
+    if (isFlatPerImageModel(row.model)) {
+      if (
+        !isValidOptionalNonNegativeValue(row.reference) ||
+        !isValidOptionalNonNegativeValue(row.defaultPrice)
+      ) {
+        return false
+      }
+      continue
+    }
     if (
       !isValidOptionalNonNegativeValue(row.reference) ||
       !isValidOptionalNonNegativeValue(row.price1k) ||

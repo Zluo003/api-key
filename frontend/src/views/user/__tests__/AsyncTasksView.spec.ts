@@ -230,7 +230,7 @@ describe('User AsyncTasksView', () => {
     )
   })
 
-  it('renders API docs link without web reference upload button or modal and exposes muse-video-2.0 in model filter', async () => {
+  it('renders API docs link without web reference upload button or modal and exposes muse-video-2.0 & muse-image-2.0 in model filter', async () => {
     const wrapper = mountView()
     await flushPromises()
 
@@ -250,5 +250,68 @@ describe('User AsyncTasksView', () => {
       (opt) => opt.value
     )
     expect(optionValues).toContain('muse-video-2.0')
+    expect(optionValues).toContain('muse-image-2.0')
+    expect(wrapper.text().toLowerCase()).not.toContain('oairegbox')
+  })
+
+  it('displays formatted token usage and actual cost for per_token tasks without exposing internal adapter info', async () => {
+    const tokenTask: AsyncMediaTaskItem = {
+      id: 202,
+      task_id: 'user_token_video_002',
+      media_type: 'video',
+      platform: 'async_video',
+      model: 'seedance-2.5',
+      status: 'completed',
+      progress: 100,
+      user_id: 99,
+      api_key_id: 22,
+      group_id: 5,
+      has_video_input: false,
+      requested_duration_seconds: 5,
+      input_video_duration_seconds: 0,
+      actual_duration_seconds: 5,
+      billing_seconds: 0,
+      total_tokens: 93366,
+      billing_rule: 'per_token',
+      unit_price: 70,
+      rate_multiplier: 1,
+      hold_amount: 7.7,
+      actual_cost: 6.5356,
+      billing_status: 'settled',
+      artifacts: [
+        {
+          url: 'https://cdn.example.com/video/user_token_video_002.mp4',
+          kind: 'video',
+          duration: 5,
+        },
+      ],
+      created_at: '2026-12-20T11:00:00Z',
+      updated_at: '2026-12-20T11:02:00Z',
+      completed_at: '2026-12-20T11:02:00Z',
+    }
+
+    mocks.listUserAsyncTasks.mockResolvedValueOnce({
+      items: [tokenTask],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    mocks.getUserAsyncTask.mockResolvedValueOnce(tokenTask)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="billing-tokens-usage"]').text()).toContain('93,366 tokens')
+    expect(wrapper.text()).toContain('¥6.5356')
+    expect(wrapper.text().toLowerCase()).not.toContain('newtoken')
+    expect(wrapper.text().toLowerCase()).not.toContain('maitoken')
+
+    await wrapper.get('[data-testid="user-row-detail-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="detail-total-tokens"]').text()).toContain('93,366 tokens')
+    expect(wrapper.text()).toContain('按 Token 计费')
+    expect(wrapper.text()).toContain('/ 百万 Tokens')
   })
 })

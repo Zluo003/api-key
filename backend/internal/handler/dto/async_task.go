@@ -25,6 +25,7 @@ type AsyncMediaTaskUserDTO struct {
 	InputVideoDurationSeconds float64                      `json:"input_video_duration_seconds"`
 	ActualDurationSeconds     float64                      `json:"actual_duration_seconds"`
 	BillingSeconds            int                          `json:"billing_seconds"`
+	TotalTokens               int64                        `json:"total_tokens,omitempty"`
 	BillingRule               string                       `json:"billing_rule"`
 	UnitPrice                 float64                      `json:"unit_price"`
 	RateMultiplier            float64                      `json:"rate_multiplier"`
@@ -84,6 +85,7 @@ func AsyncMediaTaskFromServiceUser(task *service.AsyncMediaTask, groupName strin
 		InputVideoDurationSeconds: task.InputVideoDurationSeconds,
 		ActualDurationSeconds:     task.ActualDurationSeconds,
 		BillingSeconds:            task.BillingSeconds,
+		TotalTokens:               service.ExtractAsyncTaskTotalTokens(task),
 		BillingRule:               task.BillingRule,
 		UnitPrice:                 task.UnitPrice,
 		RateMultiplier:            task.RateMultiplier,
@@ -91,13 +93,30 @@ func AsyncMediaTaskFromServiceUser(task *service.AsyncMediaTask, groupName strin
 		ActualCost:                task.ActualCost,
 		BillingStatus:             task.BillingStatus,
 		Artifacts:                 artifacts,
-		RequestSummary:            task.RequestSummary,
+		RequestSummary:            sanitizeUserRequestSummary(task.RequestSummary),
 		ErrorCode:                 task.ErrorCode,
 		ErrorMessage:              task.ErrorMessage,
 		CreatedAt:                 task.CreatedAt,
 		UpdatedAt:                 task.UpdatedAt,
 		CompletedAt:               task.CompletedAt,
 	}
+}
+
+func sanitizeUserRequestSummary(summary map[string]any) map[string]any {
+	if len(summary) == 0 {
+		return summary
+	}
+	if _, hasAdapter := summary["upstream_adapter"]; !hasAdapter {
+		return summary
+	}
+	cleaned := make(map[string]any, len(summary)-1)
+	for k, v := range summary {
+		if k == "upstream_adapter" {
+			continue
+		}
+		cleaned[k] = v
+	}
+	return cleaned
 }
 
 // AsyncMediaTaskFromServiceAdmin 将领域 AsyncMediaTask 转换为管理端完整 DTO。
@@ -109,6 +128,7 @@ func AsyncMediaTaskFromServiceAdmin(
 		return nil
 	}
 	base := AsyncMediaTaskFromServiceUser(task, groupName)
+	base.RequestSummary = task.RequestSummary
 	upstream := task.UpstreamArtifactURLs
 	if upstream == nil {
 		upstream = []service.AsyncMediaArtifact{}

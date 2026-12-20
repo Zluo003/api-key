@@ -47,19 +47,27 @@ export interface PlazaTimePricing {
 /** 异步视频含参考视频时的计费时长规则。 */
 export type ModelPlazaAsyncVideoDurationRule = 'output_only' | 'output_plus_input'
 
-/** 异步视频单分辨率档位单价（USD / 秒，原始分组价，未乘倍率）。 */
+/** 异步视频模型计费方式：按秒或按百万 Token。 */
+export type ModelPlazaAsyncVideoBillingMode = 'per_second' | 'per_token'
+
+/** 异步视频单分辨率档位单价（¥ / 秒 或 ¥ / 百万 Tokens，原始分组价，未乘倍率）。 */
 export interface ModelPlazaAsyncVideoResolutionPricing {
   without_video_input_price_per_sec?: number
   with_video_input_price_per_sec?: number
+  without_video_input_price_per_million_tokens?: number
+  with_video_input_price_per_million_tokens?: number
 }
 
 export type ModelPlazaAsyncVideoResolution = '480p' | '720p' | '1080p' | '4k'
 
 /** 异步视频模型分组定价（原始单价，实付需乘生效倍率）。 */
 export interface ModelPlazaAsyncVideoPricing {
+  billing_mode?: ModelPlazaAsyncVideoBillingMode
   video_input_duration_rule?: ModelPlazaAsyncVideoDurationRule
   without_video_input_price_per_sec?: number
   with_video_input_price_per_sec?: number
+  without_video_input_price_per_million_tokens?: number
+  with_video_input_price_per_million_tokens?: number
   resolution_prices?: Partial<Record<ModelPlazaAsyncVideoResolution, ModelPlazaAsyncVideoResolutionPricing>>
 }
 
@@ -106,7 +114,7 @@ export interface PlazaModel {
   resolutions?: string[]
   /** 异步视频模型支持的时长范围（如 '4~30s'）。 */
   duration_range?: string
-  /** 是否有内置接口文档（12 款内置异步模型为 true）。 */
+  /** 是否有内置接口文档（13 款内置异步模型为 true）。 */
   has_doc?: boolean
   /** 异步模型是否在分组中配置了有效定价。 */
   pricing_configured?: boolean

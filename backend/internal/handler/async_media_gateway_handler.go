@@ -17,7 +17,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// AsyncMediaGatewayHandler 处理 12 款异步多模态生成模型的网关 HTTP 入口与参考素材直传预签名。
+// AsyncMediaGatewayHandler 处理 13 款异步多模态生成模型的网关 HTTP 入口与参考素材直传预签名。
 type AsyncMediaGatewayHandler struct {
 	gatewayService *service.AsyncMediaGatewayService
 	ossService     *service.AliyunOSSDirectService
@@ -157,6 +157,9 @@ func (h *AsyncMediaGatewayHandler) GetVideoArkTask(c *gin.Context) {
 	if jmURL != "" {
 		contentObj["jm_video_url"] = jmURL
 	}
+	if lastFrameURL := extractDeliveredLastFrameURL(task); lastFrameURL != "" {
+		contentObj["last_frame_url"] = lastFrameURL
+	}
 	durationVal := resolvedVideoDisplayDuration(task)
 
 	resp := map[string]any{
@@ -255,7 +258,7 @@ func (h *AsyncMediaGatewayHandler) GetAudioContent(c *gin.Context) {
 	h.serveContent(c, service.AsyncMediaTypeAudio)
 }
 
-// ─── 图片网关端点（seedream-5.5） ───
+// ─── 图片网关端点（seedream-5.5 / muse-image-2.0） ───
 
 // CreateImage 处理 POST /v1/images/tasks、/v1/images/generations、/v1/images/edits
 func (h *AsyncMediaGatewayHandler) CreateImage(c *gin.Context) {
@@ -679,7 +682,10 @@ func formatVideoUsage(task *service.AsyncMediaTask) map[string]any {
 	videoCount := 0
 	if task != nil && task.Status == service.AsyncTaskStatusCompleted {
 		for _, art := range task.ArtifactURLs {
-			if strings.TrimSpace(art.URL) == "" || art.Kind == "jm_video" {
+			if strings.TrimSpace(art.URL) == "" {
+				continue
+			}
+			if art.Kind != "" && art.Kind != service.AsyncMediaTypeVideo {
 				continue
 			}
 			videoCount++
@@ -712,6 +718,13 @@ func formatVideoUsage(task *service.AsyncMediaTask) map[string]any {
 	if inputDur > 0 {
 		usage["input_video_duration"] = inputDur
 	}
+	if totalTokens, completionTokens := service.ExtractAsyncTaskTokenUsage(task); totalTokens > 0 {
+		usage["total_tokens"] = totalTokens
+		if completionTokens <= 0 {
+			completionTokens = totalTokens
+		}
+		usage["completion_tokens"] = completionTokens
+	}
 	return usage
 }
 
@@ -725,13 +738,25 @@ func extractDeliveredVideoURLs(task *service.AsyncMediaTask) (videoURL, jmURL st
 			if jmURL == "" {
 				jmURL = art.URL
 			}
-		default:
+		case "", service.AsyncMediaTypeVideo:
 			if videoURL == "" {
 				videoURL = art.URL
 			}
 		}
 	}
 	return videoURL, jmURL
+}
+
+func extractDeliveredLastFrameURL(task *service.AsyncMediaTask) string {
+	if task == nil {
+		return ""
+	}
+	for _, art := range task.ArtifactURLs {
+		if art.Kind == service.AsyncMediaTypeImage && art.Label == "last_frame" && strings.TrimSpace(art.URL) != "" {
+			return art.URL
+		}
+	}
+	return ""
 }
 
 func mapArkVideoStatus(status string) string {

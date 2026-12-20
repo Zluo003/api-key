@@ -409,12 +409,20 @@
 
                   <span
                     v-if="currentDoc.mediaType === 'video' && gp.pricingConfigured && gp.asyncPricing?.video"
-                    class="rounded-md bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-700 dark:bg-purple-900/30 dark:text-purple-300"
+                    :class="[
+                      'rounded-md px-2 py-0.5 text-xs font-medium',
+                      isLiveVideoPricingPerToken(gp.asyncPricing.video)
+                        ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+                        : 'bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300'
+                    ]"
+                    data-testid="api-docs-video-billing-rule"
                   >
                     {{
-                      (gp.asyncPricing.video.video_input_duration_rule ?? currentDoc.billingRule) === 'output_plus_input'
-                        ? t('apiDocs.pricing.videoRuleOutputPlusInput')
-                        : t('apiDocs.pricing.videoRuleOutputOnly')
+                      isLiveVideoPricingPerToken(gp.asyncPricing.video)
+                        ? t('apiDocs.pricing.videoRulePerToken')
+                        : (gp.asyncPricing.video.video_input_duration_rule ?? currentDoc.billingRule) === 'output_plus_input'
+                          ? t('apiDocs.pricing.videoRuleOutputPlusInput')
+                          : t('apiDocs.pricing.videoRuleOutputOnly')
                     }}
                   </span>
                   <span
@@ -422,6 +430,13 @@
                     class="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
                   >
                     {{ t('apiDocs.pricing.audioRuleCeil') }}
+                  </span>
+                  <span
+                    v-else-if="currentDoc.mediaType === 'image' && currentDoc.billingRule === 'image_per_image' && gp.pricingConfigured"
+                    class="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
+                    data-testid="api-docs-image-per-image-rule"
+                  >
+                    {{ t('apiDocs.pricing.imageRulePerImage') }}
                   </span>
                   <span
                     v-else-if="currentDoc.mediaType === 'sync_image' && gp.pricingConfigured"
@@ -492,8 +507,20 @@
                     <thead>
                       <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
                         <th class="py-2 pr-4 font-semibold">{{ t('apiDocs.pricing.columns.resolution') }}</th>
-                        <th class="px-4 py-2 text-right font-semibold">{{ t('apiDocs.pricing.columns.withoutVideo') }}</th>
-                        <th class="py-2 pl-4 text-right font-semibold">{{ t('apiDocs.pricing.columns.withVideo') }}</th>
+                        <th class="px-4 py-2 text-right font-semibold">
+                          {{
+                            isLiveVideoPricingPerToken(gp.asyncPricing.video)
+                              ? t('apiDocs.pricing.columns.withoutVideoPerToken')
+                              : t('apiDocs.pricing.columns.withoutVideo')
+                          }}
+                        </th>
+                        <th class="py-2 pl-4 text-right font-semibold">
+                          {{
+                            isLiveVideoPricingPerToken(gp.asyncPricing.video)
+                              ? t('apiDocs.pricing.columns.withVideoPerToken')
+                              : t('apiDocs.pricing.columns.withVideo')
+                          }}
+                        </th>
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-gray-200/70 dark:divide-dark-700/70">
@@ -548,36 +575,57 @@
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-gray-200/70 dark:divide-dark-700/70">
-                      <tr>
-                        <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageRefPrice') }}</td>
-                        <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
-                          {{ formatAsyncPrice(gp.asyncPricing.image.reference_image_price, gp.effectiveRate) }}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.image1kPrice') }}</td>
-                        <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
-                          {{ formatAsyncPrice(gp.asyncPricing.image.price_1k, gp.effectiveRate) }}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.image2kPrice') }}</td>
-                        <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
-                          {{ formatAsyncPrice(gp.asyncPricing.image.price_2k, gp.effectiveRate) }}
-                        </td>
-                      </tr>
-                      <tr data-testid="api-docs-image-layer-price-row">
-                        <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageLayerPrice') }}</td>
-                        <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
-                          {{ formatAsyncPrice(gp.asyncPricing.image.layer_price, gp.effectiveRate) }}
-                        </td>
-                      </tr>
-                      <tr>
-                        <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageDefaultPrice') }}</td>
-                        <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
-                          {{ formatAsyncPrice(gp.asyncPricing.image.default_price, gp.effectiveRate) }}
-                        </td>
-                      </tr>
+                      <template v-if="currentDoc.billingRule === 'image_per_image'">
+                        <tr data-testid="api-docs-image-per-image-price-row">
+                          <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imagePerImagePrice') }}</td>
+                          <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                            {{ formatAsyncPrice(gp.asyncPricing.image.default_price, gp.effectiveRate) }}
+                          </td>
+                        </tr>
+                        <tr data-testid="api-docs-image-ref-price-row">
+                          <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageRefPrice') }}</td>
+                          <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                            {{
+                              gp.asyncPricing.image.reference_image_price != null &&
+                              gp.asyncPricing.image.reference_image_price > 0
+                                ? formatAsyncPrice(gp.asyncPricing.image.reference_image_price, gp.effectiveRate)
+                                : t('apiDocs.pricing.imageRefFree')
+                            }}
+                          </td>
+                        </tr>
+                      </template>
+                      <template v-else>
+                        <tr>
+                          <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageRefPrice') }}</td>
+                          <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                            {{ formatAsyncPrice(gp.asyncPricing.image.reference_image_price, gp.effectiveRate) }}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.image1kPrice') }}</td>
+                          <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                            {{ formatAsyncPrice(gp.asyncPricing.image.price_1k, gp.effectiveRate) }}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.image2kPrice') }}</td>
+                          <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                            {{ formatAsyncPrice(gp.asyncPricing.image.price_2k, gp.effectiveRate) }}
+                          </td>
+                        </tr>
+                        <tr data-testid="api-docs-image-layer-price-row">
+                          <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageLayerPrice') }}</td>
+                          <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                            {{ formatAsyncPrice(gp.asyncPricing.image.layer_price, gp.effectiveRate) }}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td class="py-2 pr-4 text-gray-700 dark:text-gray-200">{{ t('apiDocs.pricing.imageDefaultPrice') }}</td>
+                          <td class="py-2 pl-4 text-right font-mono font-semibold text-gray-900 dark:text-white">
+                            {{ formatAsyncPrice(gp.asyncPricing.image.default_price, gp.effectiveRate) }}
+                          </td>
+                        </tr>
+                      </template>
                     </tbody>
                   </table>
                 </div>
@@ -1534,6 +1582,7 @@ import {
   formatSyncImageModelSummary,
   generateModelDocMarkdown,
   getAsyncModelDoc,
+  isLiveVideoPricingPerToken,
   normalizeBaseUrl,
   pickText,
   type AsyncDocLocale,
@@ -1787,12 +1836,27 @@ function syncBillingModeLabel(billingMode: string): string {
 function buildVideoPriceRows(gp: LiveModelGroupPrice) {
   const vp = gp.asyncPricing?.video
   if (!vp) return []
+  const perToken = isLiveVideoPricingPerToken(vp)
   const allowed = (gp.resolutions?.length ? gp.resolutions : currentDoc.value.resolutions).filter((r) =>
     (VIDEO_RESOLUTION_ORDER as readonly string[]).includes(r)
   ) as Array<'480p' | '720p' | '1080p' | '4k'>
 
   return allowed.map((resolution) => {
     const tier = vp.resolution_prices?.[resolution]
+    if (perToken) {
+      const wo =
+        tier?.without_video_input_price_per_million_tokens ??
+        vp.without_video_input_price_per_million_tokens
+      const wi =
+        tier?.with_video_input_price_per_million_tokens ??
+        vp.with_video_input_price_per_million_tokens
+      const suffix = t('apiDocs.pricing.perMillionTokensSuffix')
+      return {
+        resolution,
+        withoutVideo: wo !== undefined ? `${formatAsyncPrice(wo, gp.effectiveRate)} ${suffix}` : '-',
+        withVideo: wi !== undefined ? `${formatAsyncPrice(wi, gp.effectiveRate)} ${suffix}` : '-',
+      }
+    }
     const wo = tier?.without_video_input_price_per_sec ?? vp.without_video_input_price_per_sec
     const wi = tier?.with_video_input_price_per_sec ?? vp.with_video_input_price_per_sec
     return {

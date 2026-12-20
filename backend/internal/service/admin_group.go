@@ -201,13 +201,18 @@ func (s *adminServiceImpl) GetGroupAsyncModels(ctx context.Context, groupID int6
 		if accName == "" {
 			accName = fmt.Sprintf("account#%d", acc.ID)
 		}
+		adapter := acc.GetAsyncUpstreamAdapter()
+		accountDefaults := DefaultAsyncModelIDsForAdapter(group.Platform, adapter)
+		if len(accountDefaults) == 0 {
+			accountDefaults = defaultModels
+		}
 
 		// Per-account deduplicated canonical model set -> optional explicit upstream target.
 		accModels := make(map[string]string)
 		mapping := acc.GetModelMapping()
 		if len(mapping) == 0 {
-			for _, m := range defaultModels {
-				accModels[m] = ""
+			for _, m := range accountDefaults {
+				accModels[m] = DefaultAsyncUpstreamModelForAdapter(m, adapter)
 			}
 		} else {
 			for _, rawKey := range sortedCanonicalPriorityKeys(mapping) {
@@ -217,10 +222,10 @@ func (s *adminServiceImpl) GetGroupAsyncModels(ctx context.Context, groupID int6
 				}
 				target := strings.TrimSpace(mapping[rawKey])
 				if strings.Contains(trimmedKey, "*") {
-					for _, defModel := range defaultModels {
+					for _, defModel := range accountDefaults {
 						if asyncMappingSupportsModel(map[string]string{trimmedKey: target}, defModel) {
 							if _, exists := accModels[defModel]; !exists {
-								accModels[defModel] = ""
+								accModels[defModel] = DefaultAsyncUpstreamModelForAdapter(defModel, adapter)
 							}
 						}
 					}
@@ -229,6 +234,9 @@ func (s *adminServiceImpl) GetGroupAsyncModels(ctx context.Context, groupID int6
 				canon := CanonicalizeAsyncModelName(trimmedKey)
 				if canon == "" {
 					continue
+				}
+				if target == "" || strings.EqualFold(target, canon) {
+					target = DefaultAsyncUpstreamModelForAdapter(canon, adapter)
 				}
 				accModels[canon] = target
 			}
@@ -261,7 +269,9 @@ func (s *adminServiceImpl) GetGroupAsyncModels(ctx context.Context, groupID int6
 			AccountNames: agg.accountNames,
 		}
 		if spec, ok := LookupAsyncModelSpec(model); ok {
-			if spec.DefaultUpstreamModel != "" {
+			if agg.upstreamModel != "" {
+				item.UpstreamModel = agg.upstreamModel
+			} else if spec.DefaultUpstreamModel != "" {
 				item.UpstreamModel = spec.DefaultUpstreamModel
 			} else {
 				item.UpstreamModel = spec.Name

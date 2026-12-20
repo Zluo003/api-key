@@ -1701,7 +1701,6 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	// Collect unique models from all accounts
 	modelSet := make(map[string]struct{})
 	hasAnyMapping := false
-	hasUnmappedAsync := false
 
 	for _, acc := range accounts {
 		// Default passthrough accepts models independently of model_mapping, so a
@@ -1728,16 +1727,11 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 						continue
 					}
 					if strings.Contains(trimmedKey, "*") {
-						matchedAny := false
-						for _, defID := range DefaultAsyncModelIDs(acc.Platform) {
+						for _, defID := range DefaultAsyncModelIDsForAdapter(acc.Platform, acc.GetAsyncUpstreamAdapter()) {
 							if asyncMappingSupportsModel(map[string]string{trimmedKey: trimmedKey}, defID) {
 								modelSet[defID] = struct{}{}
 								hasAnyMapping = true
-								matchedAny = true
 							}
-						}
-						if matchedAny {
-							continue
 						}
 						continue
 					}
@@ -1750,7 +1744,10 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 				hasAnyMapping = true
 			}
 		} else if IsAsyncPlatform(platform) && acc.Platform == platform {
-			hasUnmappedAsync = true
+			for _, defID := range DefaultAsyncModelIDsForAdapter(acc.Platform, acc.GetAsyncUpstreamAdapter()) {
+				modelSet[defID] = struct{}{}
+			}
+			hasAnyMapping = true
 		} else if acc.IsOllamaCloud() {
 			// ollama_cloud 空 mapping：extra.allowed_models 清单即公开模型
 			// 列表（空映射下公开名=出站名）；无清单（deny-all）账号不贡献
@@ -1762,13 +1759,6 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 				}
 			}
 		}
-	}
-
-	if IsAsyncPlatform(platform) && hasUnmappedAsync {
-		for _, defID := range DefaultAsyncModelIDs(platform) {
-			modelSet[defID] = struct{}{}
-		}
-		hasAnyMapping = true
 	}
 
 	// If no account has model_mapping, return nil (use default)

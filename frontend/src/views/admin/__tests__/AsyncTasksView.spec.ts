@@ -344,7 +344,7 @@ describe('Admin AsyncTasksView', () => {
     expect(cards[3]!.text()).toContain('前景层')
   })
 
-  it('does not render web direct upload button or upload modal and exposes muse-video-2.0 in model filter', async () => {
+  it('does not render web direct upload button or upload modal and exposes muse-video-2.0 & muse-image-2.0 in model filter', async () => {
     const wrapper = mountView()
     await flushPromises()
 
@@ -360,5 +360,71 @@ describe('Admin AsyncTasksView', () => {
       (opt) => opt.value
     )
     expect(optionValues).toContain('muse-video-2.0')
+    expect(optionValues).toContain('muse-image-2.0')
+  })
+
+  it('displays formatted token usage and actual cost for per_token video tasks in table and detail modal', async () => {
+    const tokenTask: AsyncMediaTaskItem = {
+      id: 103,
+      task_id: 'task_token_video_003',
+      media_type: 'video',
+      platform: 'async_video',
+      model: 'seedance-2.6',
+      status: 'completed',
+      progress: 100,
+      user_id: 9,
+      user_email: 'studio@example.com',
+      api_key_id: 18,
+      group_id: 6,
+      group_name: 'video-token-prod',
+      account_id: 50,
+      account_name: 'seedance-official-1',
+      has_video_input: false,
+      requested_duration_seconds: 5,
+      input_video_duration_seconds: 0,
+      actual_duration_seconds: 5,
+      billing_seconds: 0,
+      total_tokens: 93366,
+      billing_rule: 'per_token',
+      unit_price: 70,
+      rate_multiplier: 1,
+      hold_amount: 7.7,
+      actual_cost: 6.5356,
+      billing_status: 'settled',
+      delivery_mode: 'passthrough',
+      artifacts: [
+        {
+          url: 'https://cdn.example.com/async-artifacts/task_token_video_003.mp4',
+          kind: 'video',
+          duration: 5,
+        },
+      ],
+      created_at: '2026-12-20T10:00:00Z',
+      updated_at: '2026-12-20T10:02:00Z',
+      completed_at: '2026-12-20T10:02:00Z',
+    }
+
+    mocks.list.mockResolvedValueOnce({
+      items: [tokenTask],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    mocks.getByTaskId.mockResolvedValueOnce(tokenTask)
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="billing-tokens-usage"]').text()).toContain('93,366 tokens')
+    expect(wrapper.text()).toContain('¥6.5356')
+
+    await wrapper.get('[data-testid="row-detail-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="detail-total-tokens"]').text()).toContain('93,366 tokens')
+    expect(wrapper.text()).toContain('按 Token 计费')
+    expect(wrapper.text()).toContain('¥70.0000')
+    expect(wrapper.text()).toContain('/ 百万 Tokens')
   })
 })

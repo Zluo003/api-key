@@ -234,13 +234,23 @@ func TestAsyncMediaTaskRepository_InputVideoDurationAndCrashRecoveryPoll(t *test
 	})
 	require.NoError(t, err)
 
-	// 4. UpdateStatusAndResult 回写 InputVideoDurationSeconds
+	// 4. UpdateStatusAndResult 回写 InputVideoDurationSeconds 与 RequestSummary（持久化 total_tokens）
 	inDur1 := 6.4
 	updated, err := repo.UpdateStatusAndResult(ctx, "vid_crash_completed", &service.AsyncMediaTaskUpdateStatusInput{
 		InputVideoDurationSeconds: &inDur1,
+		RequestSummary: map[string]any{
+			"billing_mode":      service.VideoBillingModePerToken,
+			"total_tokens":      int64(93366),
+			"completion_tokens": int64(93366),
+		},
 	})
 	require.NoError(t, err)
 	require.InDelta(t, 6.4, updated.InputVideoDurationSeconds, 1e-6)
+	require.Equal(t, int64(93366), service.ExtractAsyncTaskTotalTokens(updated))
+
+	reloaded, err := repo.GetByTaskID(ctx, "vid_crash_completed")
+	require.NoError(t, err)
+	require.Equal(t, int64(93366), service.ExtractAsyncTaskTotalTokens(reloaded))
 
 	// ListPendingForPoll 必须捞出上述两条终态 held 任务，忽略已 refunded 任务
 	pending, err := repo.ListPendingForPoll(ctx, 20)

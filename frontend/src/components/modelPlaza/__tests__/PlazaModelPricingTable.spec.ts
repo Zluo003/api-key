@@ -1263,4 +1263,219 @@ describe('PlazaModelPricingTable 异步多模态定价与文档跳转', () => {
     expect(museRow.findComponent(RouterLinkStub).props('to')).toBe('/api-docs/muse-video-2.0')
     wrapper.unmount()
   })
+
+  it('异步视频按 Token 计费：表头展示 ¥/百万 Tokens，规则徽章展示按 Token 计费，分辨率单价折算倍率且绝不显示 / 秒或泄露适配器名', () => {
+    const seedance26: PlazaModel = {
+      name: 'seedance-2.6',
+      platform: 'async_video',
+      pricing: null,
+      official_pricing: null,
+      media_type: 'video',
+      billing_mode: 'async_video',
+      resolutions: ['720p', '1080p', '4k'],
+      duration_range: '4~30s',
+      has_doc: true,
+      pricing_configured: true,
+      async_pricing: {
+        video: {
+          billing_mode: 'per_token',
+          without_video_input_price_per_million_tokens: 70,
+          with_video_input_price_per_million_tokens: 42,
+          resolution_prices: {
+            '720p': {
+              without_video_input_price_per_million_tokens: 70,
+              with_video_input_price_per_million_tokens: 42
+            },
+            '1080p': {
+              without_video_input_price_per_million_tokens: 77,
+              with_video_input_price_per_million_tokens: 46
+            },
+            '4k': {
+              without_video_input_price_per_million_tokens: 31,
+              with_video_input_price_per_million_tokens: 19
+            }
+          }
+        }
+      }
+    }
+
+    const wrapper = mountAsyncTable([seedance26], 1, 0.5, { platform: 'async_video' })
+    expect(wrapper.find('[data-testid="plaza-async-table"]').exists()).toBe(true)
+
+    // 表头单位为 ¥/百万 Tokens，绝不是 ¥/秒
+    const headerText = wrapper.find('thead').text()
+    expect(headerText).toContain('modelPlaza.table.unitPerMillionTokens')
+    expect(headerText).not.toContain('modelPlaza.table.unitPerSecond')
+
+    // 规则徽章为「按 Token 计费」，不展示按秒时长规则
+    expect(wrapper.get('[data-testid="async-billing-mode-per-token"]').text()).toBe(
+      'modelPlaza.table.billingRulePerToken'
+    )
+    expect(wrapper.find('[data-testid="async-duration-rule"]').exists()).toBe(false)
+
+    // 折后单价（× 0.5）：720p ¥35.00 / ¥21.00；1080p ¥38.50 / ¥23.00；4k ¥15.50 / ¥9.50，均带 perMillionTokens 后缀
+    const row720 = wrapper.get('[data-video-resolution="720p"]').text()
+    expect(row720).toContain('¥35.00')
+    expect(row720).toContain('¥21.00')
+    expect(row720).toContain('modelPlaza.table.perMillionTokens')
+    expect(row720).not.toContain('modelPlaza.table.perSecond')
+
+    const row1080 = wrapper.get('[data-video-resolution="1080p"]').text()
+    expect(row1080).toContain('¥38.50')
+    expect(row1080).toContain('¥23.00')
+
+    const row4k = wrapper.get('[data-video-resolution="4k"]').text()
+    expect(row4k).toContain('¥15.50')
+    expect(row4k).toContain('¥9.50')
+
+    // 绝不向用户端暴露任何上游适配器名称
+    expect(wrapper.text().toLowerCase()).not.toContain('newtoken')
+    expect(wrapper.text().toLowerCase()).not.toContain('maitoken')
+    wrapper.unmount()
+  })
+
+  it('同分组混排按 Token 与按秒视频模型时：表头不误标单一种单位，每行精准渲染各自单位与规则', () => {
+    const tokenVideo: PlazaModel = {
+      name: 'seedance-2.5',
+      platform: 'async_video',
+      pricing: null,
+      official_pricing: null,
+      media_type: 'video',
+      billing_mode: 'async_video',
+      resolutions: ['480p', '720p', '4k'],
+      pricing_configured: true,
+      async_pricing: {
+        video: {
+          billing_mode: 'per_token',
+          without_video_input_price_per_million_tokens: 70,
+          with_video_input_price_per_million_tokens: 42,
+          resolution_prices: {
+            '4k': {
+              without_video_input_price_per_million_tokens: 31,
+              with_video_input_price_per_million_tokens: 19
+            }
+          }
+        }
+      }
+    }
+    const secVideo: PlazaModel = {
+      name: 'happywan',
+      platform: 'async_video',
+      pricing: null,
+      official_pricing: null,
+      media_type: 'video',
+      billing_mode: 'async_video',
+      resolutions: ['720p'],
+      pricing_configured: true,
+      async_pricing: {
+        video: {
+          billing_mode: 'per_second',
+          video_input_duration_rule: 'output_plus_input',
+          resolution_prices: {
+            '720p': { without_video_input_price_per_sec: 0.2, with_video_input_price_per_sec: 0.4 }
+          }
+        }
+      }
+    }
+
+    const wrapper = mountAsyncTable([tokenVideo, secVideo], 1, null, { platform: 'async_video' })
+    const headerText = wrapper.find('thead').text()
+    expect(headerText).not.toContain('modelPlaza.table.unitPerSecond')
+    expect(headerText).not.toContain('modelPlaza.table.unitPerMillionTokens')
+
+    const rows = wrapper.findAll('tbody tr')
+    // seedance-2.5: 480p 回落默认 ¥70.00 / ¥42.00；4k 使用覆盖 ¥31.00 / ¥19.00
+    expect(rows[0].get('[data-testid="async-billing-mode-per-token"]').text()).toBe(
+      'modelPlaza.table.billingRulePerToken'
+    )
+    expect(rows[0].get('[data-video-resolution="480p"]').text()).toContain('¥70.00')
+    expect(rows[0].get('[data-video-resolution="480p"]').text()).toContain('modelPlaza.table.perMillionTokens')
+    expect(rows[0].get('[data-video-resolution="4k"]').text()).toContain('¥31.00')
+
+    // happywan 保持按秒计费
+    expect(rows[1].get('[data-testid="async-duration-rule"]').text()).toBe(
+      'modelPlaza.table.durationRuleOutputPlusInput'
+    )
+    expect(rows[1].get('[data-video-resolution="720p"]').text()).toContain('¥0.20')
+    expect(rows[1].get('[data-video-resolution="720p"]').text()).toContain('modelPlaza.table.perSecond')
+    wrapper.unmount()
+  })
+
+  it('异步图片：muse-image-2.0 按张展示单价与参考图（免费或加价），不显示 1K/2K/图层拆解空档，自动文档链接且不泄露适配器或账号数', () => {
+    const seedream: PlazaModel = {
+      name: 'seedream-5.5',
+      platform: 'async_image',
+      pricing: null,
+      official_pricing: null,
+      media_type: 'image',
+      billing_mode: 'async_image',
+      has_doc: true,
+      pricing_configured: true,
+      async_pricing: {
+        image: {
+          reference_image_price: 0.01,
+          price_1k: 0.04,
+          price_2k: 0.08,
+          default_price: 0.05
+        }
+      }
+    }
+    const museImage: PlazaModel = {
+      name: 'muse-image-2.0',
+      platform: 'async_image',
+      pricing: null,
+      official_pricing: null,
+      media_type: 'image',
+      billing_mode: 'async_image',
+      pricing_configured: true,
+      async_pricing: {
+        image: {
+          default_price: 0.03,
+          reference_image_price: 0
+        }
+      }
+    }
+
+    const wrapper = mountAsyncTable([museImage, seedream], 1, null, { platform: 'async_image' })
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    // 目录顺序：seedream-5.5 (12) 在前，muse-image-2.0 (13) 在后
+    expect(rows[0].attributes('data-async-model')).toBe('seedream-5.5')
+    expect(rows[1].attributes('data-async-model')).toBe('muse-image-2.0')
+
+    const museRow = rows[1]
+    expect(museRow.get('[data-testid="async-image-billing-hint"]').text()).toBe(
+      'modelPlaza.table.imagePerImageHint'
+    )
+    expect(museRow.get('[data-image-tier="default"]').text()).toContain('modelPlaza.table.imagePerImagePrice')
+    expect(museRow.get('[data-image-tier="default"]').text()).toContain('¥0.03')
+    expect(museRow.get('[data-image-tier="reference"]').text()).toContain('modelPlaza.table.imageReferenceFree')
+    expect(museRow.find('[data-image-tier="1k"]').exists()).toBe(false)
+    expect(museRow.find('[data-image-tier="2k"]').exists()).toBe(false)
+    expect(museRow.find('[data-image-tier="layer"]').exists()).toBe(false)
+    // 即使后端未传 has_doc，内置目录仍自动带文档跳转
+    expect(museRow.findComponent(RouterLinkStub).props('to')).toBe('/api-docs/muse-image-2.0')
+    expect(wrapper.find('[data-testid="async-account-count"]').exists()).toBe(false)
+    expect(wrapper.text().toLowerCase()).not.toContain('oairegbox')
+    expect(wrapper.text().toLowerCase()).not.toContain('maitoken')
+    wrapper.unmount()
+
+    // 参考图配置非 0 加价且带 0.5x 专属倍率时按倍率折算展示
+    const museWithRefFee: PlazaModel = {
+      ...museImage,
+      async_pricing: {
+        image: {
+          default_price: 0.06,
+          reference_image_price: 0.02
+        }
+      }
+    }
+    const feeWrapper = mountAsyncTable([museWithRefFee], 1, 0.5, { platform: 'async_image' })
+    expect(feeWrapper.get('[data-image-tier="default"]').text()).toContain('¥0.03')
+    expect(feeWrapper.get('[data-image-tier="reference"]').text()).toContain('¥0.01')
+    expect(feeWrapper.find('[data-image-tier="1k"]').exists()).toBe(false)
+    expect(feeWrapper.find('[data-image-tier="2k"]').exists()).toBe(false)
+    expect(feeWrapper.find('[data-image-tier="layer"]').exists()).toBe(false)
+    feeWrapper.unmount()
+  })
 })

@@ -16,6 +16,25 @@ const (
 	// AsyncAccountConfigExtraKey is the key under account.extra holding async multimodal config.
 	AsyncAccountConfigExtraKey = "async_config"
 
+	// Async upstream adapter identifiers.
+	// - "default": Maitoken default protocol (/v1/videos, /v1/images/tasks)
+	// - "newtoken": NewToken official task protocol (/api/v3/contents/generations/tasks, 7 doubao-seedance-* video models)
+	// - "oairegbox": Oairegbox Muse protocol (/v1/videos for muse-video-2.0; /v1/images/generations for muse-image-2.0)
+	AsyncVideoUpstreamAdapterDefault   = "default"
+	AsyncVideoUpstreamAdapterNewtoken  = "newtoken"
+	AsyncVideoUpstreamAdapterOairegbox = "oairegbox"
+
+	// Async video billing modes.
+	VideoBillingModePerSecond = "per_second"
+	VideoBillingModePerToken  = "per_token"
+
+	// Conservative per-second token estimates for per-token video hold calculation
+	// (derived from Seedance official formula W*H*24fps*duration/1024).
+	VideoTokenEstimatePerSec480P  = 11000.0
+	VideoTokenEstimatePerSec720P  = 22000.0
+	VideoTokenEstimatePerSec1080P = 49000.0
+	VideoTokenEstimatePerSec4K    = 196000.0
+
 	// Video input duration billing rules.
 	VideoInputDurationRuleOutputOnly      = "output_only"
 	VideoInputDurationRuleOutputPlusInput = "output_plus_input"
@@ -32,24 +51,52 @@ const (
 // for async_video / async_audio / async_image accounts (in account.extra["async_config"]).
 type AsyncAccountConfig struct {
 	ArtifactDeliveryMode string             `json:"artifact_delivery_mode"`
+	UpstreamAdapter      string             `json:"upstream_adapter,omitempty"`
 	VideoPricing         *AsyncVideoPricing `json:"video_pricing,omitempty"`
 	AudioPricing         *AsyncAudioPricing `json:"audio_pricing,omitempty"`
 	ImagePricing         *AsyncImagePricing `json:"image_pricing,omitempty"`
 }
 
-// AsyncVideoPricing defines per-second video pricing and duration billing rules.
-// Nil price pointers mean "not configured" (distinct from explicitly configured 0 for free testing).
-type AsyncVideoPricing struct {
-	WithoutVideoInputPricePerSec *float64                          `json:"without_video_input_price_per_sec,omitempty"`
-	WithVideoInputPricePerSec    *float64                          `json:"with_video_input_price_per_sec,omitempty"`
-	VideoInputDurationRule       string                            `json:"video_input_duration_rule,omitempty"`
-	ResolutionPrices             map[string]VideoResolutionPricing `json:"resolution_prices,omitempty"`
+// EffectiveUpstreamAdapter returns the normalized upstream adapter for async_video
+// ("default", "newtoken", or "oairegbox") and async_image ("default" or "oairegbox") accounts.
+func (c *AsyncAccountConfig) EffectiveUpstreamAdapter() string {
+	if c != nil {
+		switch strings.ToLower(strings.TrimSpace(c.UpstreamAdapter)) {
+		case AsyncVideoUpstreamAdapterNewtoken:
+			return AsyncVideoUpstreamAdapterNewtoken
+		case AsyncVideoUpstreamAdapterOairegbox:
+			return AsyncVideoUpstreamAdapterOairegbox
+		}
+	}
+	return AsyncVideoUpstreamAdapterDefault
 }
 
-// VideoResolutionPricing defines optional per-resolution per-second overrides.
+// AsyncVideoPricing defines per-second or per-million-token video pricing and duration billing rules.
+// Nil price pointers mean "not configured" (distinct from explicitly configured 0 for free testing).
+type AsyncVideoPricing struct {
+	BillingMode                            string                            `json:"billing_mode,omitempty"`
+	WithoutVideoInputPricePerSec           *float64                          `json:"without_video_input_price_per_sec,omitempty"`
+	WithVideoInputPricePerSec              *float64                          `json:"with_video_input_price_per_sec,omitempty"`
+	WithoutVideoInputPricePerMillionTokens *float64                          `json:"without_video_input_price_per_million_tokens,omitempty"`
+	WithVideoInputPricePerMillionTokens    *float64                          `json:"with_video_input_price_per_million_tokens,omitempty"`
+	VideoInputDurationRule                 string                            `json:"video_input_duration_rule,omitempty"`
+	ResolutionPrices                       map[string]VideoResolutionPricing `json:"resolution_prices,omitempty"`
+}
+
+// EffectiveBillingMode returns the normalized video billing mode ("per_second" or "per_token").
+func (p *AsyncVideoPricing) EffectiveBillingMode() string {
+	if p != nil && strings.EqualFold(strings.TrimSpace(p.BillingMode), VideoBillingModePerToken) {
+		return VideoBillingModePerToken
+	}
+	return VideoBillingModePerSecond
+}
+
+// VideoResolutionPricing defines optional per-resolution per-second or per-million-token overrides.
 type VideoResolutionPricing struct {
-	WithoutVideoInputPricePerSec *float64 `json:"without_video_input_price_per_sec,omitempty"`
-	WithVideoInputPricePerSec    *float64 `json:"with_video_input_price_per_sec,omitempty"`
+	WithoutVideoInputPricePerSec           *float64 `json:"without_video_input_price_per_sec,omitempty"`
+	WithVideoInputPricePerSec              *float64 `json:"with_video_input_price_per_sec,omitempty"`
+	WithoutVideoInputPricePerMillionTokens *float64 `json:"without_video_input_price_per_million_tokens,omitempty"`
+	WithVideoInputPricePerMillionTokens    *float64 `json:"with_video_input_price_per_million_tokens,omitempty"`
 }
 
 // AsyncAudioPricing defines per-second audio pricing (billed by ceil(output_seconds)).
@@ -92,6 +139,16 @@ type AsyncVideoCostResult struct {
 	ActualCost     float64
 }
 
+// AsyncVideoTokenCostResult holds itemized per-token video billing calculation results.
+type AsyncVideoTokenCostResult struct {
+	Resolution  string
+	BillingRule string
+	TotalTokens int64
+	UnitPrice   float64
+	BaseCost    float64
+	ActualCost  float64
+}
+
 // AsyncAudioCostResult holds itemized audio billing calculation results.
 type AsyncAudioCostResult struct {
 	BillingSeconds int
@@ -112,10 +169,14 @@ type AsyncImageCostResult struct {
 
 // DefaultAsyncAccountConfig returns the default async_config for a given async platform.
 // Pricing now lives at the group level; new accounts only store artifact_delivery_mode by default.
-func DefaultAsyncAccountConfig(_ string) *AsyncAccountConfig {
-	return &AsyncAccountConfig{
+func DefaultAsyncAccountConfig(platform string) *AsyncAccountConfig {
+	cfg := &AsyncAccountConfig{
 		ArtifactDeliveryMode: AsyncArtifactDeliveryFollowGlobal,
 	}
+	if platform == PlatformAsyncVideo || platform == PlatformAsyncImage {
+		cfg.UpstreamAdapter = AsyncVideoUpstreamAdapterDefault
+	}
+	return cfg
 }
 
 // ParseAndNormalizeAsyncAccountConfig parses, validates, and normalizes raw async_config JSON/map.
@@ -151,6 +212,51 @@ func normalizeAndValidateAsyncAccountConfig(platform string, cfg *AsyncAccountCo
 	default:
 		return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
 			"artifact_delivery_mode must be %q or %q", AsyncArtifactDeliveryFollowGlobal, AsyncArtifactDeliveryPassthrough)
+	}
+
+	adapter := strings.ToLower(strings.TrimSpace(cfg.UpstreamAdapter))
+	switch platform {
+	case PlatformAsyncVideo:
+		switch adapter {
+		case "", AsyncVideoUpstreamAdapterDefault, "maitoken":
+			cfg.UpstreamAdapter = AsyncVideoUpstreamAdapterDefault
+		case AsyncVideoUpstreamAdapterNewtoken:
+			cfg.UpstreamAdapter = AsyncVideoUpstreamAdapterNewtoken
+		case AsyncVideoUpstreamAdapterOairegbox:
+			cfg.UpstreamAdapter = AsyncVideoUpstreamAdapterOairegbox
+		default:
+			return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
+				"upstream_adapter must be %q, %q, or %q",
+				AsyncVideoUpstreamAdapterDefault,
+				AsyncVideoUpstreamAdapterNewtoken,
+				AsyncVideoUpstreamAdapterOairegbox,
+			)
+		}
+	case PlatformAsyncImage:
+		switch adapter {
+		case "", AsyncVideoUpstreamAdapterDefault, "maitoken":
+			cfg.UpstreamAdapter = AsyncVideoUpstreamAdapterDefault
+		case AsyncVideoUpstreamAdapterOairegbox:
+			cfg.UpstreamAdapter = AsyncVideoUpstreamAdapterOairegbox
+		default:
+			return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
+				"upstream_adapter for async_image must be %q or %q",
+				AsyncVideoUpstreamAdapterDefault,
+				AsyncVideoUpstreamAdapterOairegbox,
+			)
+		}
+	default:
+		switch adapter {
+		case "", AsyncVideoUpstreamAdapterDefault, "maitoken", AsyncVideoUpstreamAdapterNewtoken, AsyncVideoUpstreamAdapterOairegbox:
+			cfg.UpstreamAdapter = ""
+		default:
+			return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
+				"upstream_adapter must be %q, %q, or %q",
+				AsyncVideoUpstreamAdapterDefault,
+				AsyncVideoUpstreamAdapterNewtoken,
+				AsyncVideoUpstreamAdapterOairegbox,
+			)
+		}
 	}
 
 	if cfg.VideoPricing != nil {
@@ -189,6 +295,16 @@ func normalizeAndValidateAsyncVideoPricing(p *AsyncVideoPricing) error {
 }
 
 func normalizeAndValidateAsyncVideoPricingWithContext(p *AsyncVideoPricing, fieldPrefix, errorCode string) error {
+	billingMode := strings.ToLower(strings.TrimSpace(p.BillingMode))
+	switch billingMode {
+	case "":
+		p.BillingMode = ""
+	case VideoBillingModePerSecond, VideoBillingModePerToken:
+		p.BillingMode = billingMode
+	default:
+		return infraerrors.Newf(http.StatusBadRequest, errorCode,
+			"%s.billing_mode must be %q or %q", fieldPrefix, VideoBillingModePerSecond, VideoBillingModePerToken)
+	}
 	if p.WithoutVideoInputPricePerSec != nil {
 		if err := validateNonNegativePriceWithCode(fieldPrefix+".without_video_input_price_per_sec", *p.WithoutVideoInputPricePerSec, errorCode); err != nil {
 			return err
@@ -196,6 +312,16 @@ func normalizeAndValidateAsyncVideoPricingWithContext(p *AsyncVideoPricing, fiel
 	}
 	if p.WithVideoInputPricePerSec != nil {
 		if err := validateNonNegativePriceWithCode(fieldPrefix+".with_video_input_price_per_sec", *p.WithVideoInputPricePerSec, errorCode); err != nil {
+			return err
+		}
+	}
+	if p.WithoutVideoInputPricePerMillionTokens != nil {
+		if err := validateNonNegativePriceWithCode(fieldPrefix+".without_video_input_price_per_million_tokens", *p.WithoutVideoInputPricePerMillionTokens, errorCode); err != nil {
+			return err
+		}
+	}
+	if p.WithVideoInputPricePerMillionTokens != nil {
+		if err := validateNonNegativePriceWithCode(fieldPrefix+".with_video_input_price_per_million_tokens", *p.WithVideoInputPricePerMillionTokens, errorCode); err != nil {
 			return err
 		}
 	}
@@ -240,7 +366,22 @@ func normalizeAndValidateAsyncVideoPricingWithContext(p *AsyncVideoPricing, fiel
 				}
 				cleanRP.WithVideoInputPricePerSec = &v
 			}
-			if cleanRP.WithoutVideoInputPricePerSec != nil || cleanRP.WithVideoInputPricePerSec != nil {
+			if rp.WithoutVideoInputPricePerMillionTokens != nil {
+				v := *rp.WithoutVideoInputPricePerMillionTokens
+				if err := validateNonNegativePriceWithCode(fieldPrefix+".resolution_prices."+res+".without_video_input_price_per_million_tokens", v, errorCode); err != nil {
+					return err
+				}
+				cleanRP.WithoutVideoInputPricePerMillionTokens = &v
+			}
+			if rp.WithVideoInputPricePerMillionTokens != nil {
+				v := *rp.WithVideoInputPricePerMillionTokens
+				if err := validateNonNegativePriceWithCode(fieldPrefix+".resolution_prices."+res+".with_video_input_price_per_million_tokens", v, errorCode); err != nil {
+					return err
+				}
+				cleanRP.WithVideoInputPricePerMillionTokens = &v
+			}
+			if cleanRP.WithoutVideoInputPricePerSec != nil || cleanRP.WithVideoInputPricePerSec != nil ||
+				cleanRP.WithoutVideoInputPricePerMillionTokens != nil || cleanRP.WithVideoInputPricePerMillionTokens != nil {
 				normalized[res] = cleanRP
 			}
 		}
@@ -394,6 +535,122 @@ func (p *AsyncVideoPricing) ResolveVideoUnitPrice(resolution string, hasVideoInp
 // ResolveVideoUnitPrice is a helper wrapper around AsyncVideoPricing.ResolveVideoUnitPrice.
 func ResolveVideoUnitPrice(pricing *AsyncVideoPricing, resolution string, hasVideoInput bool) float64 {
 	return pricing.ResolveVideoUnitPrice(resolution, hasVideoInput)
+}
+
+// LookupVideoTokenUnitPrice resolves the per-million-token unit price (CNY / 1M tokens)
+// for a given resolution and video-input flag, returning (price, true) only when an explicit
+// price (including 0) is configured. When unconfigured, returns (0, false) to block underpriced runs.
+func (p *AsyncVideoPricing) LookupVideoTokenUnitPrice(resolution string, hasVideoInput bool) (float64, bool) {
+	if p == nil {
+		return 0, false
+	}
+	if res, ok := NormalizeAsyncVideoResolution(resolution); ok && len(p.ResolutionPrices) > 0 {
+		if rp, exists := p.ResolutionPrices[res]; exists {
+			if hasVideoInput && rp.WithVideoInputPricePerMillionTokens != nil {
+				return *rp.WithVideoInputPricePerMillionTokens, true
+			}
+			if !hasVideoInput && rp.WithoutVideoInputPricePerMillionTokens != nil {
+				return *rp.WithoutVideoInputPricePerMillionTokens, true
+			}
+		}
+	}
+	if hasVideoInput {
+		if p.WithVideoInputPricePerMillionTokens != nil {
+			return *p.WithVideoInputPricePerMillionTokens, true
+		}
+		return 0, false
+	}
+	if p.WithoutVideoInputPricePerMillionTokens != nil {
+		return *p.WithoutVideoInputPricePerMillionTokens, true
+	}
+	return 0, false
+}
+
+// EstimateVideoTokensPerSecond returns a conservative tokens/second estimate for hold calculation.
+func EstimateVideoTokensPerSecond(resolution string) float64 {
+	res, ok := NormalizeAsyncVideoResolution(resolution)
+	if !ok {
+		return VideoTokenEstimatePerSec720P
+	}
+	switch res {
+	case "480p":
+		return VideoTokenEstimatePerSec480P
+	case "720p":
+		return VideoTokenEstimatePerSec720P
+	case "1080p":
+		return VideoTokenEstimatePerSec1080P
+	case "4k":
+		return VideoTokenEstimatePerSec4K
+	default:
+		return VideoTokenEstimatePerSec720P
+	}
+}
+
+// EstimateVideoHoldTokens estimates conservative total tokens for pre-submission balance hold.
+func EstimateVideoHoldTokens(resolution string, estOutputSec, estInputSec float64) int64 {
+	totalSec := estOutputSec
+	if totalSec < 0 || math.IsNaN(totalSec) || math.IsInf(totalSec, 0) {
+		totalSec = 0
+	}
+	if estInputSec > 0 && !math.IsNaN(estInputSec) && !math.IsInf(estInputSec, 0) {
+		totalSec += estInputSec
+	}
+	if totalSec <= 0 {
+		return 0
+	}
+	return int64(math.Ceil(totalSec * EstimateVideoTokensPerSecond(resolution)))
+}
+
+// CalculateVideoTokenCost calculates base and final video billing cost from total tokens and rateMultiplier.
+func CalculateVideoTokenCost(
+	pricing *AsyncVideoPricing,
+	resolution string,
+	totalTokens int64,
+	hasVideoInput bool,
+	rateMultiplier float64,
+) AsyncVideoTokenCostResult {
+	normRes, ok := NormalizeAsyncVideoResolution(resolution)
+	if !ok {
+		normRes = "720p"
+	}
+	if totalTokens < 0 {
+		totalTokens = 0
+	}
+	unitPrice, _ := pricing.LookupVideoTokenUnitPrice(normRes, hasVideoInput)
+	return CalculateVideoTokenCostWithUnitPrice(normRes, totalTokens, unitPrice, rateMultiplier)
+}
+
+// CalculateVideoTokenCostWithUnitPrice calculates base and final video billing cost using an explicit
+// CNY / million tokens unit price (used when falling back to snapshotted task.UnitPrice).
+func CalculateVideoTokenCostWithUnitPrice(
+	resolution string,
+	totalTokens int64,
+	unitPricePerMillionTokens float64,
+	rateMultiplier float64,
+) AsyncVideoTokenCostResult {
+	normRes, ok := NormalizeAsyncVideoResolution(resolution)
+	if !ok {
+		normRes = "720p"
+	}
+	if totalTokens < 0 {
+		totalTokens = 0
+	}
+	if unitPricePerMillionTokens < 0 || math.IsNaN(unitPricePerMillionTokens) || math.IsInf(unitPricePerMillionTokens, 0) {
+		unitPricePerMillionTokens = 0
+	}
+	baseCost := QuantizeUsageBillingAmount((float64(totalTokens) / 1_000_000.0) * unitPricePerMillionTokens)
+	if rateMultiplier < 0 {
+		rateMultiplier = 1.0
+	}
+	actualCost := QuantizeUsageBillingAmount(baseCost * rateMultiplier)
+	return AsyncVideoTokenCostResult{
+		Resolution:  normRes,
+		BillingRule: VideoBillingModePerToken,
+		TotalTokens: totalTokens,
+		UnitPrice:   unitPricePerMillionTokens,
+		BaseCost:    baseCost,
+		ActualCost:  actualCost,
+	}
 }
 
 // ResolveVideoInputDurationRule returns the effective video input duration billing rule.
@@ -688,4 +945,69 @@ func EstimateImageHoldCost(
 		sizes[i] = requestedResolution
 	}
 	return CalculateImageCostWithLayer(pricing, inputImageCount, sizes, isLayer, rateMultiplier).ActualCost
+}
+
+// LookupFlatImageUnitPrice returns the per-output-image unit price (default_price)
+// for flat-priced async image models such as muse-image-2.0.
+// Returns (0, false) when default_price is nil so submission blocks unpriced requests.
+func LookupFlatImageUnitPrice(pricing *AsyncImagePricing) (float64, bool) {
+	if pricing == nil || pricing.DefaultPrice == nil {
+		return 0, false
+	}
+	return *pricing.DefaultPrice, true
+}
+
+// CalculateFlatImageCost computes input reference image cost (reference_image_price, defaulting
+// to 0 when nil) plus flat per-output-image cost (outputCount * default_price), scaled by rateMultiplier.
+func CalculateFlatImageCost(
+	pricing *AsyncImagePricing,
+	inputImageCount int,
+	outputCount int,
+	rateMultiplier float64,
+) AsyncImageCostResult {
+	if inputImageCount < 0 {
+		inputImageCount = 0
+	}
+	if outputCount < 0 {
+		outputCount = 0
+	}
+	var inputCost, outputCost float64
+	if pricing != nil {
+		if pricing.ReferenceImagePrice != nil {
+			inputCost = float64(inputImageCount) * (*pricing.ReferenceImagePrice)
+		}
+		if pricing.DefaultPrice != nil {
+			outputCost = float64(outputCount) * (*pricing.DefaultPrice)
+		}
+	}
+	inputCost = QuantizeUsageBillingAmount(inputCost)
+	outputCost = QuantizeUsageBillingAmount(outputCost)
+	baseCost := QuantizeUsageBillingAmount(inputCost + outputCost)
+	if rateMultiplier < 0 {
+		rateMultiplier = 1.0
+	}
+	actualCost := QuantizeUsageBillingAmount(baseCost * rateMultiplier)
+	return AsyncImageCostResult{
+		InputImageCount: inputImageCount,
+		InputCost:       inputCost,
+		OutputCount:     outputCount,
+		OutputCost:      outputCost,
+		BaseCost:        baseCost,
+		ActualCost:      actualCost,
+	}
+}
+
+// EstimateFlatImageHoldCost estimates the hold amount at submission time for flat-priced
+// async image models such as muse-image-2.0.
+func EstimateFlatImageHoldCost(
+	pricing *AsyncImagePricing,
+	inputImageCount int,
+	requestedCount int,
+	rateMultiplier float64,
+) float64 {
+	count := requestedCount
+	if count <= 0 {
+		count = 1
+	}
+	return CalculateFlatImageCost(pricing, inputImageCount, count, rateMultiplier).ActualCost
 }

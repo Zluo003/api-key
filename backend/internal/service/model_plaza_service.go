@@ -593,7 +593,11 @@ func (s *ModelPlazaService) collectAsyncGroupModels(ctx context.Context, g *Grou
 
 		case PlatformAsyncImage:
 			ip := ResolveEffectiveAsyncImagePricing(g, fallbackAcc, modelName)
-			configured = hasAsyncImagePricingValues(ip)
+			if IsFlatPerImageAsyncModel(modelName) {
+				configured = ip != nil && ip.DefaultPrice != nil
+			} else {
+				configured = hasAsyncImagePricingValues(ip)
+			}
 			asyncPricing = &PlazaAsyncPricing{Image: ip}
 		}
 
@@ -615,9 +619,13 @@ func (s *ModelPlazaService) collectAsyncGroupModels(ctx context.Context, g *Grou
 
 func extractAsyncAccountModels(acc *Account, platform string, defaultModels []string) map[string]struct{} {
 	models := make(map[string]struct{})
+	accountDefaults := DefaultAsyncModelIDsForAdapter(platform, acc.GetAsyncUpstreamAdapter())
+	if len(accountDefaults) == 0 {
+		accountDefaults = defaultModels
+	}
 	mapping := acc.GetModelMapping()
 	if len(mapping) == 0 {
-		for _, m := range defaultModels {
+		for _, m := range accountDefaults {
 			models[m] = struct{}{}
 		}
 		return models
@@ -629,7 +637,7 @@ func extractAsyncAccountModels(acc *Account, platform string, defaultModels []st
 			continue
 		}
 		if strings.Contains(trimmedKey, "*") {
-			for _, defModel := range defaultModels {
+			for _, defModel := range accountDefaults {
 				if asyncMappingSupportsModel(map[string]string{trimmedKey: target}, defModel) {
 					models[defModel] = struct{}{}
 				}

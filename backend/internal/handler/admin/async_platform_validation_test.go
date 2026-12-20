@@ -286,3 +286,136 @@ func TestGroupHandler_GetGroupAsyncModels_Contract(t *testing.T) {
 	router.ServeHTTP(recBad, reqBad)
 	require.Equal(t, http.StatusBadRequest, recBad.Code)
 }
+
+func TestAccountAndGroupHandler_NewtokenAdapterAndPerTokenPricingRoundtrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("account_create_accepts_newtoken_adapter_and_rejects_invalid_adapter", func(t *testing.T) {
+		stub := newStubAdminService()
+		handler := NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		router := gin.New()
+		router.POST("/accounts", handler.Create)
+
+		goodBody := `{
+			"name":"newtoken-video-1",
+			"platform":"async_video",
+			"type":"apikey",
+			"credentials":{"api_key":"sk-nt","base_url":"https://api.newtoken.club"},
+			"extra":{
+				"async_config":{
+					"artifact_delivery_mode":"follow_global",
+					"upstream_adapter":"newtoken"
+				}
+			}
+		}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/accounts", bytes.NewBufferString(goodBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Len(t, stub.createdAccounts, 1)
+		asyncCfgMap, ok := stub.createdAccounts[0].Extra[service.AsyncAccountConfigExtraKey].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, service.AsyncVideoUpstreamAdapterNewtoken, asyncCfgMap["upstream_adapter"])
+
+		oairegboxBody := `{
+			"name":"oairegbox-muse-1",
+			"platform":"async_video",
+			"type":"apikey",
+			"credentials":{"api_key":"sk-oairegbox"},
+			"extra":{
+				"async_config":{
+					"artifact_delivery_mode":"follow_global",
+					"upstream_adapter":"oairegbox"
+				}
+			}
+		}`
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/accounts", bytes.NewBufferString(oairegboxBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Len(t, stub.createdAccounts, 2)
+		oaiCfgMap, ok := stub.createdAccounts[1].Extra[service.AsyncAccountConfigExtraKey].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, service.AsyncVideoUpstreamAdapterOairegbox, oaiCfgMap["upstream_adapter"])
+
+		badBody := `{
+			"name":"bad-adapter",
+			"platform":"async_video",
+			"type":"apikey",
+			"credentials":{"api_key":"sk-nt"},
+			"extra":{
+				"async_config":{
+					"upstream_adapter":"unknown_vendor"
+				}
+			}
+		}`
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/accounts", bytes.NewBufferString(badBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
+
+	t.Run("group_create_and_update_preserve_per_token_pricing_fields", func(t *testing.T) {
+		stub := newStubAdminService()
+		handler := NewGroupHandler(stub, nil, nil)
+		router := gin.New()
+		router.POST("/groups", handler.Create)
+		router.PUT("/groups/:id", handler.Update)
+
+		createBody := `{
+			"name":"seedance-newtoken-group",
+			"platform":"async_video",
+			"rate_multiplier":1.0,
+			"async_pricing_config":{
+				"video_model_prices":{
+					"doubao-seedance-2-5-260628":{
+						"billing_mode":"per_token",
+						"without_video_input_price_per_million_tokens":70,
+						"with_video_input_price_per_million_tokens":42,
+						"resolution_prices":{
+							"4k":{
+								"without_video_input_price_per_million_tokens":31,
+								"with_video_input_price_per_million_tokens":19
+							}
+						}
+					}
+				}
+			}
+		}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/groups", bytes.NewBufferString(createBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"seedance-2.5"`)
+		require.Contains(t, rec.Body.String(), `"billing_mode":"per_token"`)
+		require.Contains(t, rec.Body.String(), `"without_video_input_price_per_million_tokens":70`)
+		require.Contains(t, rec.Body.String(), `"with_video_input_price_per_million_tokens":42`)
+		require.Contains(t, rec.Body.String(), `"without_video_input_price_per_million_tokens":31`)
+		require.Contains(t, rec.Body.String(), `"with_video_input_price_per_million_tokens":19`)
+
+		updateBody := `{
+			"name":"seedance-newtoken-group",
+			"async_pricing_config":{
+				"video_model_prices":{
+					"seedance-2.6-flash":{
+						"billing_mode":"per_token",
+						"without_video_input_price_per_million_tokens":28,
+						"with_video_input_price_per_million_tokens":17
+					}
+				}
+			}
+		}`
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPut, "/groups/200", bytes.NewBufferString(updateBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"seedance-2.6-flash"`)
+		require.Contains(t, rec.Body.String(), `"billing_mode":"per_token"`)
+		require.Contains(t, rec.Body.String(), `"without_video_input_price_per_million_tokens":28`)
+	})
+}

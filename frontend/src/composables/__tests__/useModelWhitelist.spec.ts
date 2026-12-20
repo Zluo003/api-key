@@ -6,12 +6,28 @@ vi.mock('@/api/admin/accounts', () => ({
 
 import {
   ASYNC_MODEL_DEFAULT_UPSTREAM_MAP,
+  DEFAULT_ASYNC_IMAGE_MODELS,
+  DEFAULT_ASYNC_IMAGE_MODEL_MAPPINGS,
+  NEWTOKEN_SEEDANCE_MODEL_MAPPINGS,
+  OAIREGBOX_MUSE_IMAGE_MODELS,
+  OAIREGBOX_MUSE_IMAGE_MODEL_MAPPINGS,
+  OAIREGBOX_MUSE_MODEL_MAPPINGS,
+  OAIREGBOX_MUSE_VIDEO_MODELS,
   buildModelMappingObject,
   canonicalizeAsyncModelName,
   claudeModels,
+  getAsyncImageModelsByAdapter,
+  getAsyncModelsByPlatformAndAdapter,
+  getAsyncVideoModelsByAdapter,
+  getDefaultAsyncUpstreamMapByAdapter,
+  getDefaultAsyncUpstreamMapByPlatformAndAdapter,
   getDefaultAsyncUpstreamModel,
   getModelsByPlatform,
   getPresetMappingsByPlatform,
+  normalizeAsyncImageUpstreamAdapter,
+  normalizeAsyncUpstreamAdapter,
+  normalizeAsyncVideoUpstreamAdapter,
+  seedanceAsyncVideoModels,
   splitModelMappingObject
 } from '../useModelWhitelist'
 import { BUILTIN_PLATFORM_CATALOG, resetPlatformCatalog, setPlatformCatalog } from '@/constants/platformCatalog'
@@ -366,7 +382,7 @@ describe('useModelWhitelist', () => {
     })
   })
 
-  it('异步多模态平台分别返回对应的 12 款标准公开模型目录、默认上游映射与别名标准化工具', () => {
+  it('异步多模态平台分别返回对应的 13 款标准公开模型目录、默认上游映射与别名标准化工具', () => {
     expect(getModelsByPlatform('async_video')).toEqual([
       'seedance-2.6-flash',
       'seedance-2.6',
@@ -380,7 +396,7 @@ describe('useModelWhitelist', () => {
       'muse-video-2.0'
     ])
     expect(getModelsByPlatform('async_audio')).toEqual(['seed-audio-1.5'])
-    expect(getModelsByPlatform('async_image')).toEqual(['seedream-5.5'])
+    expect(getModelsByPlatform('async_image')).toEqual(['seedream-5.5', 'muse-image-2.0'])
 
     expect(ASYNC_MODEL_DEFAULT_UPSTREAM_MAP).toEqual({
       'seedance-2.6-flash': 'sdj-2.6-flash',
@@ -394,7 +410,8 @@ describe('useModelWhitelist', () => {
       'happywan-prime': 'happywan-prime',
       'muse-video-2.0': 'muse-video-2.0',
       'seed-audio-1.5': 'seed-audio-1.5',
-      'seedream-5.5': 'seedream-5.5'
+      'seedream-5.5': 'seedream-5.5',
+      'muse-image-2.0': 'muse-image-2.0'
     })
 
     expect(canonicalizeAsyncModelName('sdj-2.0')).toBe('seedance-2.0')
@@ -404,6 +421,10 @@ describe('useModelWhitelist', () => {
     expect(canonicalizeAsyncModelName('muse-video-2.0')).toBe('muse-video-2.0')
     expect(canonicalizeAsyncModelName('musevideo-2.0')).toBe('muse-video-2.0')
     expect(canonicalizeAsyncModelName(' MUSE_VIDEO_2.0 ')).toBe('muse-video-2.0')
+    expect(canonicalizeAsyncModelName('muse-image-2.0')).toBe('muse-image-2.0')
+    expect(canonicalizeAsyncModelName('muse-image-2')).toBe('muse-image-2.0')
+    expect(canonicalizeAsyncModelName(' MUSE-IMAGE-2 ')).toBe('muse-image-2.0')
+    expect(canonicalizeAsyncModelName('muse_image_2.0')).toBe('muse-image-2.0')
     expect(canonicalizeAsyncModelName('custom-video-v1')).toBe('custom-video-v1')
 
     expect(getDefaultAsyncUpstreamModel('seedance-2.0')).toBe('sdj-2.0')
@@ -411,6 +432,8 @@ describe('useModelWhitelist', () => {
     expect(getDefaultAsyncUpstreamModel('happywan')).toBe('happywan')
     expect(getDefaultAsyncUpstreamModel('muse-video-2.0')).toBe('muse-video-2.0')
     expect(getDefaultAsyncUpstreamModel('musevideo-2.0')).toBe('muse-video-2.0')
+    expect(getDefaultAsyncUpstreamModel('muse-image-2.0')).toBe('muse-image-2.0')
+    expect(getDefaultAsyncUpstreamModel('muse-image-2')).toBe('muse-image-2.0')
 
     const videoPresets = getPresetMappingsByPlatform('async_video')
     expect(videoPresets).toHaveLength(10)
@@ -426,7 +449,113 @@ describe('useModelWhitelist', () => {
       expect.objectContaining({ from: 'seed-audio-1.5', to: 'seed-audio-1.5' })
     ])
     expect(getPresetMappingsByPlatform('async_image')).toEqual([
-      expect.objectContaining({ from: 'seedream-5.5', to: 'seedream-5.5' })
+      expect.objectContaining({ from: 'seedream-5.5', to: 'seedream-5.5' }),
+      expect.objectContaining({ from: 'muse-image-2.0', to: 'muse-image-2.0' })
     ])
+  })
+
+  it('NewToken 适配器提供 7 款 Seedance 官方模型映射、适配器归一化及 doubao-seedance-* 反向标准化', () => {
+    expect(seedanceAsyncVideoModels).toEqual([
+      'seedance-2.6-flash',
+      'seedance-2.6',
+      'seedance-2.5',
+      'seedance-2.5-flash',
+      'seedance-2.0',
+      'seedance-2.0-fast',
+      'seedance-2.0-mini'
+    ])
+
+    expect(NEWTOKEN_SEEDANCE_MODEL_MAPPINGS).toEqual({
+      'seedance-2.0': 'doubao-seedance-2-0-260128',
+      'seedance-2.0-fast': 'doubao-seedance-2-0-fast-260128',
+      'seedance-2.0-mini': 'doubao-seedance-2-0-mini-260615',
+      'seedance-2.5': 'doubao-seedance-2-5-260628',
+      'seedance-2.5-flash': 'doubao-seedance-2-5-flash-261115',
+      'seedance-2.6': 'doubao-seedance-2-6-261215',
+      'seedance-2.6-flash': 'doubao-seedance-2-6-flash-261215'
+    })
+
+    // 适配器枚举归一化：newtoken 保留，其余（含历史 maitoken / default / 空值）统一归一为 default
+    expect(normalizeAsyncVideoUpstreamAdapter('newtoken')).toBe('newtoken')
+    expect(normalizeAsyncVideoUpstreamAdapter(' NEWTOKEN ')).toBe('newtoken')
+    expect(normalizeAsyncVideoUpstreamAdapter('default')).toBe('default')
+    expect(normalizeAsyncVideoUpstreamAdapter('maitoken')).toBe('default')
+    expect(normalizeAsyncVideoUpstreamAdapter('')).toBe('default')
+    expect(normalizeAsyncVideoUpstreamAdapter(undefined)).toBe('default')
+
+    // 按适配器获取预设模型列表
+    expect(getAsyncVideoModelsByAdapter('default')).toHaveLength(10)
+    expect(getAsyncVideoModelsByAdapter('newtoken')).toEqual(seedanceAsyncVideoModels)
+
+    // doubao-seedance-* 官方 ID 归一化回标准公开名 seedance-*
+    for (const [canonical, official] of Object.entries(NEWTOKEN_SEEDANCE_MODEL_MAPPINGS)) {
+      expect(canonicalizeAsyncModelName(official)).toBe(canonical)
+      expect(canonicalizeAsyncModelName(` ${official.toUpperCase()} `)).toBe(canonical)
+      expect(getDefaultAsyncUpstreamModel(canonical, 'newtoken')).toBe(official)
+      expect(getDefaultAsyncUpstreamModel(official, 'newtoken')).toBe(official)
+    }
+
+    expect(getDefaultAsyncUpstreamModel('seedance-2.6', 'default')).toBe('sdj-2.6')
+    expect(getDefaultAsyncUpstreamModel('seedance-2.6', 'newtoken')).toBe('doubao-seedance-2-6-261215')
+    expect(getDefaultAsyncUpstreamMapByAdapter('newtoken')).toEqual(NEWTOKEN_SEEDANCE_MODEL_MAPPINGS)
+    expect(getDefaultAsyncUpstreamMapByAdapter('default')).toEqual(ASYNC_MODEL_DEFAULT_UPSTREAM_MAP)
+  })
+
+  it('Oairegbox 适配器仅暴露 muse-video-2.0 模型映射、适配器归一化及默认上游映射', () => {
+    expect(OAIREGBOX_MUSE_VIDEO_MODELS).toEqual(['muse-video-2.0'])
+    expect(OAIREGBOX_MUSE_MODEL_MAPPINGS).toEqual({
+      'muse-video-2.0': 'muse-video-2.0'
+    })
+
+    // 适配器枚举归一化：oairegbox 与 newtoken 各自保留，其余归一为 default
+    expect(normalizeAsyncVideoUpstreamAdapter('oairegbox')).toBe('oairegbox')
+    expect(normalizeAsyncVideoUpstreamAdapter(' OAIREGBOX ')).toBe('oairegbox')
+    expect(normalizeAsyncVideoUpstreamAdapter('newtoken')).toBe('newtoken')
+    expect(normalizeAsyncVideoUpstreamAdapter('unknown-adapter')).toBe('default')
+    expect(normalizeAsyncVideoUpstreamAdapter(null)).toBe('default')
+
+    // 按适配器获取预设模型列表与默认映射
+    expect(getAsyncVideoModelsByAdapter('oairegbox')).toEqual(['muse-video-2.0'])
+    expect(getAsyncVideoModelsByAdapter(' OAIREGBOX ')).toEqual(['muse-video-2.0'])
+    expect(getDefaultAsyncUpstreamModel('muse-video-2.0', 'oairegbox')).toBe('muse-video-2.0')
+    expect(getDefaultAsyncUpstreamModel('musevideo-2.0', 'oairegbox')).toBe('muse-video-2.0')
+    expect(getDefaultAsyncUpstreamModel(' MUSE_VIDEO_2.0 ', 'oairegbox')).toBe('muse-video-2.0')
+    expect(getDefaultAsyncUpstreamMapByAdapter('oairegbox')).toEqual({
+      'muse-video-2.0': 'muse-video-2.0'
+    })
+  })
+
+  it('async_image 平台按适配器区分 default（seedream-5.5）与 oairegbox（muse-image-2.0）模型与映射', () => {
+    expect(DEFAULT_ASYNC_IMAGE_MODELS).toEqual(['seedream-5.5'])
+    expect(DEFAULT_ASYNC_IMAGE_MODEL_MAPPINGS).toEqual({ 'seedream-5.5': 'seedream-5.5' })
+    expect(OAIREGBOX_MUSE_IMAGE_MODELS).toEqual(['muse-image-2.0'])
+    expect(OAIREGBOX_MUSE_IMAGE_MODEL_MAPPINGS).toEqual({ 'muse-image-2.0': 'muse-image-2.0' })
+
+    expect(normalizeAsyncImageUpstreamAdapter('oairegbox')).toBe('oairegbox')
+    expect(normalizeAsyncImageUpstreamAdapter(' OAIREGBOX ')).toBe('oairegbox')
+    expect(normalizeAsyncImageUpstreamAdapter('default')).toBe('default')
+    expect(normalizeAsyncImageUpstreamAdapter('newtoken')).toBe('default')
+    expect(normalizeAsyncImageUpstreamAdapter(undefined)).toBe('default')
+
+    expect(normalizeAsyncUpstreamAdapter('async_image', 'oairegbox')).toBe('oairegbox')
+    expect(normalizeAsyncUpstreamAdapter('async_image', 'newtoken')).toBe('default')
+    expect(normalizeAsyncUpstreamAdapter('async_video', 'newtoken')).toBe('newtoken')
+    expect(normalizeAsyncUpstreamAdapter('async_audio', 'oairegbox')).toBe('default')
+
+    expect(getAsyncImageModelsByAdapter('default')).toEqual(['seedream-5.5'])
+    expect(getAsyncImageModelsByAdapter('oairegbox')).toEqual(['muse-image-2.0'])
+    expect(getAsyncModelsByPlatformAndAdapter('async_image', 'default')).toEqual(['seedream-5.5'])
+    expect(getAsyncModelsByPlatformAndAdapter('async_image', 'oairegbox')).toEqual(['muse-image-2.0'])
+    expect(getAsyncModelsByPlatformAndAdapter('async_video', 'oairegbox')).toEqual(['muse-video-2.0'])
+    expect(getAsyncModelsByPlatformAndAdapter('async_audio', 'default')).toEqual(['seed-audio-1.5'])
+
+    expect(getDefaultAsyncUpstreamModel('muse-image-2.0', 'oairegbox')).toBe('muse-image-2.0')
+    expect(getDefaultAsyncUpstreamModel('muse-image-2', 'oairegbox')).toBe('muse-image-2.0')
+    expect(getDefaultAsyncUpstreamMapByPlatformAndAdapter('async_image', 'default')).toEqual({
+      'seedream-5.5': 'seedream-5.5'
+    })
+    expect(getDefaultAsyncUpstreamMapByPlatformAndAdapter('async_image', 'oairegbox')).toEqual({
+      'muse-image-2.0': 'muse-image-2.0'
+    })
   })
 })

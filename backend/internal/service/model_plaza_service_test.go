@@ -1169,3 +1169,79 @@ func TestModelPlaza_AsyncVideoIncludesMuseVideo20(t *testing.T) {
 	require.False(t, *museUnpriced.PricingConfigured)
 	require.Equal(t, VideoInputDurationRuleOutputOnly, museUnpriced.AsyncPricing.Video.VideoInputDurationRule)
 }
+
+func TestModelPlaza_NewtokenAdapterFiltersModelsAndExposesPerTokenPricing(t *testing.T) {
+	accRepo := &stubPlazaAccountRepo{
+		byGroup: map[int64][]Account{
+			301: {
+				{
+					ID: 11, Name: "nt-acc", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{"api_key": "k-nt"},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"upstream_adapter": AsyncVideoUpstreamAdapterNewtoken,
+						},
+					},
+				},
+			},
+		},
+	}
+	groups := []Group{
+		{
+			ID: 301, Name: "seedance-token-plaza", Platform: PlatformAsyncVideo, RateMultiplier: 0.8,
+			AsyncPricingConfig: &AsyncGroupPricingConfig{
+				VideoModelPrices: map[string]*AsyncVideoPricing{
+					"seedance-2.5": {
+						BillingMode:                            VideoBillingModePerToken,
+						WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(70),
+						WithVideoInputPricePerMillionTokens:    AsyncPricePtr(42),
+						ResolutionPrices: map[string]VideoResolutionPricing{
+							"4k": {
+								WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(31),
+								WithVideoInputPricePerMillionTokens:    AsyncPricePtr(19),
+							},
+						},
+					},
+					// per_token mode with only per_second price configured -> PricingConfigured must be false
+					"seedance-2.0": {
+						BillingMode:                  VideoBillingModePerToken,
+						WithoutVideoInputPricePerSec: AsyncPricePtr(0.5),
+					},
+				},
+			},
+		},
+	}
+
+	svc := NewModelPlazaService(
+		&mockChannelRepository{listAllFn: func(context.Context) ([]Channel, error) { return nil, nil }},
+		&stubGroupRepoForAvailable{activeGroups: groups},
+		accRepo,
+		nil, nil, nil,
+	)
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	// Unmapped newtoken account must expose ONLY the 7 Seedance models (no happywan / muse-video-2.0)
+	require.Len(t, out[0].Models, 7)
+
+	byModel := plazaModelsByName(out[0].Models)
+	require.NotContains(t, byModel, "happywan")
+	require.NotContains(t, byModel, "happywan-prime")
+	require.NotContains(t, byModel, "muse-video-2.0")
+
+	s25 := byModel["seedance-2.5"]
+	require.NotNil(t, s25.PricingConfigured)
+	require.True(t, *s25.PricingConfigured)
+	require.NotNil(t, s25.AsyncPricing)
+	require.NotNil(t, s25.AsyncPricing.Video)
+	require.Equal(t, VideoBillingModePerToken, s25.AsyncPricing.Video.BillingMode)
+	require.InDelta(t, 70.0, *s25.AsyncPricing.Video.WithoutVideoInputPricePerMillionTokens, 1e-9)
+	require.InDelta(t, 42.0, *s25.AsyncPricing.Video.WithVideoInputPricePerMillionTokens, 1e-9)
+	require.InDelta(t, 31.0, *s25.AsyncPricing.Video.ResolutionPrices["4k"].WithoutVideoInputPricePerMillionTokens, 1e-9)
+
+	s20 := byModel["seedance-2.0"]
+	require.NotNil(t, s20.PricingConfigured)
+	require.False(t, *s20.PricingConfigured, "per_token model without token prices must report pricing_configured=false")
+	require.Equal(t, VideoBillingModePerToken, s20.AsyncPricing.Video.BillingMode)
+}

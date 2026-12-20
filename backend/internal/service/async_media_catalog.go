@@ -46,6 +46,7 @@ type AsyncModelSpec struct {
 	ID                          string   `json:"id"`
 	Name                        string   `json:"name"`
 	DefaultUpstreamModel        string   `json:"default_upstream_model"`
+	NewtokenUpstreamModel       string   `json:"newtoken_upstream_model,omitempty"`
 	Aliases                     []string `json:"aliases,omitempty"`
 	DisplayName                 string   `json:"display_name"`
 	MediaType                   string   `json:"media_type"` // video / audio / image
@@ -94,6 +95,7 @@ type ParsedAsyncVideoRequest struct {
 	RawOmniTaskType         string
 	RawTaskType             string
 	Draft                   bool
+	DraftFlag               *bool
 	DraftTaskID             string
 	GenerateAudio           *bool
 	Seed                    *int64
@@ -129,6 +131,10 @@ type ParsedAsyncImageRequest struct {
 	RawModel           string
 	Prompt             string
 	Resolution         string
+	AspectRatio        string
+	OutputFormat       string
+	NegativePrompt     string
+	Seed               *int64
 	Width              int
 	Height             int
 	Pixels             int64
@@ -142,13 +148,15 @@ type ParsedAsyncImageRequest struct {
 
 var standardVideoRatios = []string{"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 var museVideoRatios = []string{"16:9", "9:16", "1:1", "4:3", "3:4"}
+var museImageRatios = []string{"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"}
 
 var asyncModelCatalogList = []AsyncModelSpec{
 	{
 		ID:                         "seedance-2.6-flash",
 		Name:                       "seedance-2.6-flash",
 		DefaultUpstreamModel:       "sdj-2.6-flash",
-		Aliases:                    []string{"sdj-2.6-flash"},
+		NewtokenUpstreamModel:      "doubao-seedance-2-6-flash-261215",
+		Aliases:                    []string{"sdj-2.6-flash", "doubao-seedance-2-6-flash-261215"},
 		DisplayName:                "Seedance 2.6 Flash",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
@@ -158,7 +166,7 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		MinDurationWithVideoRefSec: 4,
 		MaxDurationSec:             30,
 		DefaultDurationSec:         5,
-		AllowAutoDuration:          false,
+		AllowAutoDuration:          true,
 		AllowedRatios:              standardVideoRatios,
 		DefaultRatio:               "16:9",
 		AllowAdaptiveRatio:         false,
@@ -175,7 +183,8 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		ID:                         "seedance-2.6",
 		Name:                       "seedance-2.6",
 		DefaultUpstreamModel:       "sdj-2.6",
-		Aliases:                    []string{"sdj-2.6"},
+		NewtokenUpstreamModel:      "doubao-seedance-2-6-261215",
+		Aliases:                    []string{"sdj-2.6", "doubao-seedance-2-6-261215"},
 		DisplayName:                "Seedance 2.6",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
@@ -185,7 +194,7 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		MinDurationWithVideoRefSec: 4,
 		MaxDurationSec:             30,
 		DefaultDurationSec:         5,
-		AllowAutoDuration:          false,
+		AllowAutoDuration:          true,
 		AllowedRatios:              standardVideoRatios,
 		DefaultRatio:               "16:9",
 		AllowAdaptiveRatio:         false,
@@ -202,7 +211,8 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		ID:                         "seedance-2.5",
 		Name:                       "seedance-2.5",
 		DefaultUpstreamModel:       "sdj-2.5",
-		Aliases:                    []string{"sdj-2.5"},
+		NewtokenUpstreamModel:      "doubao-seedance-2-5-260628",
+		Aliases:                    []string{"sdj-2.5", "doubao-seedance-2-5-260628"},
 		DisplayName:                "Seedance 2.5",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
@@ -229,7 +239,8 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		ID:                         "seedance-2.5-flash",
 		Name:                       "seedance-2.5-flash",
 		DefaultUpstreamModel:       "sdj-2.5-flash",
-		Aliases:                    []string{"sdj-2.5-flash"},
+		NewtokenUpstreamModel:      "doubao-seedance-2-5-flash-261115",
+		Aliases:                    []string{"sdj-2.5-flash", "doubao-seedance-2-5-flash-261115"},
 		DisplayName:                "Seedance 2.5 Flash",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
@@ -259,7 +270,8 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		ID:                         "seedance-2.0",
 		Name:                       "seedance-2.0",
 		DefaultUpstreamModel:       "sdj-2.0",
-		Aliases:                    []string{"sdj-2.0"},
+		NewtokenUpstreamModel:      "doubao-seedance-2-0-260128",
+		Aliases:                    []string{"sdj-2.0", "doubao-seedance-2-0-260128"},
 		DisplayName:                "Seedance 2.0",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
@@ -285,7 +297,8 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		ID:                         "seedance-2.0-fast",
 		Name:                       "seedance-2.0-fast",
 		DefaultUpstreamModel:       "sdj-2.0-fast",
-		Aliases:                    []string{"sdj-2.0-fast"},
+		NewtokenUpstreamModel:      "doubao-seedance-2-0-fast-260128",
+		Aliases:                    []string{"sdj-2.0-fast", "doubao-seedance-2-0-fast-260128"},
 		DisplayName:                "Seedance 2.0 Fast",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
@@ -311,7 +324,8 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		ID:                         "seedance-2.0-mini",
 		Name:                       "seedance-2.0-mini",
 		DefaultUpstreamModel:       "sdj-2.0-mini",
-		Aliases:                    []string{"sdj-2.0-mini"},
+		NewtokenUpstreamModel:      "doubao-seedance-2-0-mini-260615",
+		Aliases:                    []string{"sdj-2.0-mini", "doubao-seedance-2-0-mini-260615"},
 		DisplayName:                "Seedance 2.0 Mini",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
@@ -440,6 +454,18 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		DefaultResolution:    "1K",
 		MaxImages:            14,
 	},
+	{
+		ID:                   "muse-image-2.0",
+		Name:                 "muse-image-2.0",
+		DefaultUpstreamModel: "muse-image-2.0",
+		Aliases:              []string{"muse-image-2"},
+		DisplayName:          "Muse Image 2.0",
+		MediaType:            AsyncMediaTypeImage,
+		Platform:             PlatformAsyncImage,
+		AllowedRatios:        museImageRatios,
+		MaxImages:            20,
+		PromptRequired:       true,
+	},
 }
 
 var asyncModelCatalogIndex = func() map[string]AsyncModelSpec {
@@ -470,7 +496,7 @@ var asyncModelCatalogOrderIndex = func() map[string]int {
 	return m
 }()
 
-// ListAsyncModelSpecs returns a copy of all 12 built-in async model specs.
+// ListAsyncModelSpecs returns a copy of all 13 built-in async model specs.
 func ListAsyncModelSpecs() []AsyncModelSpec {
 	out := make([]AsyncModelSpec, len(asyncModelCatalogList))
 	copy(out, asyncModelCatalogList)
@@ -506,6 +532,118 @@ func DefaultAsyncUpstreamModel(model string) string {
 		return spec.DefaultUpstreamModel
 	}
 	return CanonicalizeAsyncModelName(model)
+}
+
+// LookupNewtokenUpstreamModel returns the official Doubao Seedance upstream model ID
+// (e.g. "doubao-seedance-2-6-261215") for the 7 Seedance video models supported by the newtoken adapter.
+func LookupNewtokenUpstreamModel(model string) (string, bool) {
+	if spec, ok := LookupAsyncModelSpec(model); ok && strings.TrimSpace(spec.NewtokenUpstreamModel) != "" {
+		return spec.NewtokenUpstreamModel, true
+	}
+	return "", false
+}
+
+// IsNewtokenSeedanceModel reports whether model resolves to one of the 7 Seedance video models
+// supported by the newtoken official task protocol adapter.
+func IsNewtokenSeedanceModel(model string) bool {
+	_, ok := LookupNewtokenUpstreamModel(model)
+	return ok
+}
+
+// NewtokenSeedanceModelIDs returns the 7 canonical public Seedance video model IDs in catalog order.
+func NewtokenSeedanceModelIDs() []string {
+	out := make([]string, 0, 7)
+	for _, spec := range asyncModelCatalogList {
+		if strings.TrimSpace(spec.NewtokenUpstreamModel) != "" {
+			out = append(out, spec.Name)
+		}
+	}
+	return out
+}
+
+// IsOairegboxMuseModel reports whether model resolves to the canonical Muse Video 2.0 model
+// ("muse-video-2.0") supported by the oairegbox video adapter.
+func IsOairegboxMuseModel(model string) bool {
+	spec, ok := LookupAsyncModelSpec(model)
+	return ok && spec.Name == "muse-video-2.0"
+}
+
+// OairegboxMuseModelIDs returns the canonical public video model IDs supported by the oairegbox adapter.
+func OairegboxMuseModelIDs() []string {
+	return []string{"muse-video-2.0"}
+}
+
+// IsOairegboxMuseImageModel reports whether model resolves to the canonical Muse Image 2.0 model
+// ("muse-image-2.0") supported by the oairegbox image adapter.
+func IsOairegboxMuseImageModel(model string) bool {
+	spec, ok := LookupAsyncModelSpec(model)
+	return ok && spec.Name == "muse-image-2.0"
+}
+
+// OairegboxMuseImageModelIDs returns the canonical public image model IDs supported by the oairegbox adapter.
+func OairegboxMuseImageModelIDs() []string {
+	return []string{"muse-image-2.0"}
+}
+
+// IsDefaultAsyncImageModel reports whether model resolves to the default async_image model ("seedream-5.5").
+func IsDefaultAsyncImageModel(model string) bool {
+	spec, ok := LookupAsyncModelSpec(model)
+	return ok && spec.Name == "seedream-5.5"
+}
+
+// DefaultAsyncImageModelIDs returns the canonical public image model IDs served by the default async_image adapter.
+func DefaultAsyncImageModelIDs() []string {
+	return []string{"seedream-5.5"}
+}
+
+// IsFlatPerImageAsyncModel reports whether model uses flat per-output-image billing (default_price)
+// instead of pixel-tier pricing (price_1k / price_2k).
+func IsFlatPerImageAsyncModel(model string) bool {
+	return IsOairegboxMuseImageModel(model)
+}
+
+// DefaultAsyncModelIDsForAdapter returns the built-in canonical public model IDs belonging to an async platform
+// scoped to the given upstream adapter so unmapped/wildcard accounts remain strictly isolated.
+func DefaultAsyncModelIDsForAdapter(platform, adapter string) []string {
+	switch platform {
+	case PlatformAsyncVideo:
+		switch strings.ToLower(strings.TrimSpace(adapter)) {
+		case AsyncVideoUpstreamAdapterNewtoken:
+			return NewtokenSeedanceModelIDs()
+		case AsyncVideoUpstreamAdapterOairegbox:
+			return OairegboxMuseModelIDs()
+		default:
+			return DefaultAsyncModelIDs(PlatformAsyncVideo)
+		}
+	case PlatformAsyncImage:
+		switch strings.ToLower(strings.TrimSpace(adapter)) {
+		case AsyncVideoUpstreamAdapterOairegbox:
+			return OairegboxMuseImageModelIDs()
+		default:
+			return DefaultAsyncImageModelIDs()
+		}
+	default:
+		return DefaultAsyncModelIDs(platform)
+	}
+}
+
+// DefaultAsyncUpstreamModelForAdapter returns the default upstream model identifier for an async model
+// under the specified upstream adapter ("default", "newtoken", or "oairegbox").
+func DefaultAsyncUpstreamModelForAdapter(model, adapter string) string {
+	switch strings.ToLower(strings.TrimSpace(adapter)) {
+	case AsyncVideoUpstreamAdapterNewtoken:
+		if official, ok := LookupNewtokenUpstreamModel(model); ok {
+			return official
+		}
+	case AsyncVideoUpstreamAdapterOairegbox:
+		if IsOairegboxMuseModel(model) {
+			return "muse-video-2.0"
+		}
+		if IsOairegboxMuseImageModel(model) {
+			return "muse-image-2.0"
+		}
+	}
+	return DefaultAsyncUpstreamModel(model)
 }
 
 // DefaultAsyncModelIDs returns the built-in canonical public model IDs belonging to an async platform.
@@ -715,8 +853,10 @@ func ParseAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, error) {
 	}
 
 	// Draft & draft_task_id
-	if d := root.Get("draft"); d.Exists() && d.Type == gjson.True {
-		req.Draft = true
+	if d := root.Get("draft"); d.Exists() && (d.Type == gjson.True || d.Type == gjson.False) {
+		v := d.Bool()
+		req.DraftFlag = &v
+		req.Draft = v
 	}
 	if topDraftID := strings.TrimSpace(firstNonEmptyGJSON(root, "draft_task_id", "draft_task.id", "draft_task.task_id")); topDraftID != "" {
 		req.DraftTaskID = topDraftID
@@ -769,6 +909,25 @@ func ValidateAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, AsyncMode
 
 	if req.CallbackURL != "" && !isPublicHTTPURL(req.CallbackURL) {
 		return nil, spec, newAsyncMediaValidationError("invalid_callback_url", "callback_url must be an HTTP/HTTPS URL")
+	}
+
+	// Reference material URL validation: HTTP/HTTPS for all video models, plus asset:// URIs for Seedance models.
+	allowAssetURI := IsNewtokenSeedanceModel(spec.Name)
+	for _, urls := range [][]string{
+		req.FirstFrameURLs,
+		req.LastFrameURLs,
+		req.ReferenceImageURLs,
+		req.ReferenceVideoURLs,
+		req.ReferenceAudioURLs,
+	} {
+		for _, u := range urls {
+			if !isValidAsyncVideoMaterialURL(u, allowAssetURI) {
+				if allowAssetURI {
+					return nil, spec, newAsyncMediaValidationError("invalid_media_url", "media reference URL %q must be an HTTP/HTTPS URL or asset:// URI", u)
+				}
+				return nil, spec, newAsyncMediaValidationError("invalid_media_url", "media reference URL %q must be an HTTP/HTTPS URL", u)
+			}
+		}
 	}
 
 	// Draft mode validation.
@@ -1041,7 +1200,8 @@ func ParseImagePixelSize(size string) (width, height int, ok bool) {
 	return w, h, true
 }
 
-// ValidateAsyncImageRequest parses and validates a seedream-5.5 request.
+// ValidateAsyncImageRequest parses and validates an async image generation request
+// (supporting both seedream-5.5 and muse-image-2.0 with separate model-specific rules).
 func ValidateAsyncImageRequest(body []byte) (*ParsedAsyncImageRequest, AsyncModelSpec, error) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return nil, AsyncModelSpec{}, newAsyncMediaValidationError("invalid_request", "request body must be valid JSON")
@@ -1058,6 +1218,10 @@ func ValidateAsyncImageRequest(body []byte) (*ParsedAsyncImageRequest, AsyncMode
 	spec, ok := LookupAsyncModelSpec(model)
 	if !ok || spec.MediaType != AsyncMediaTypeImage {
 		return nil, AsyncModelSpec{}, newAsyncMediaValidationError("unsupported_model", "unsupported image model %q", model)
+	}
+
+	if IsOairegboxMuseImageModel(spec.Name) {
+		return validateMuseImageRequest(root, model, spec)
 	}
 
 	// ratio / aspect_ratio are explicitly forbidden on seedream-5.5.
@@ -1160,6 +1324,86 @@ func ValidateAsyncImageRequest(body []byte) (*ParsedAsyncImageRequest, AsyncMode
 		if req.N < 1 || req.N > 16 {
 			return nil, spec, newAsyncMediaValidationError("invalid_n", "n must be between 1 and 16")
 		}
+	}
+
+	return req, spec, nil
+}
+
+func validateMuseImageRequest(root gjson.Result, rawModel string, spec AsyncModelSpec) (*ParsedAsyncImageRequest, AsyncModelSpec, error) {
+	if root.Get("provider_options.layer").Type == gjson.True || root.Get("layer").Type == gjson.True {
+		return nil, spec, newAsyncMediaValidationError("layer_not_supported", "model %s does not support layer decomposition", spec.ID)
+	}
+
+	req := &ParsedAsyncImageRequest{
+		Model:          spec.Name,
+		RawModel:       rawModel,
+		Prompt:         strings.TrimSpace(root.Get("prompt").String()),
+		NegativePrompt: strings.TrimSpace(root.Get("negative_prompt").String()),
+		N:              1,
+	}
+
+	if req.Prompt == "" {
+		return nil, spec, newAsyncMediaValidationError("prompt_required", "prompt is required for model %s", spec.ID)
+	}
+
+	// Reference images (reference_images / referenceImages / image_urls / imageUrls / images / image)
+	for _, key := range []string{"reference_images", "referenceImages", "image_urls", "imageUrls", "images", "image"} {
+		req.ReferenceImageURLs = append(req.ReferenceImageURLs, extractURLList(root.Get(key))...)
+	}
+	req.ReferenceImageURLs = dedupeNonEmptyStrings(req.ReferenceImageURLs)
+	maxImages := spec.MaxImages
+	if maxImages <= 0 {
+		maxImages = 20
+	}
+	if len(req.ReferenceImageURLs) > maxImages {
+		return nil, spec, newAsyncMediaValidationError("too_many_reference_images", "model %s allows at most %d reference images", spec.ID, maxImages)
+	}
+	for _, imgURL := range req.ReferenceImageURLs {
+		if !isPublicHTTPURL(imgURL) {
+			return nil, spec, newAsyncMediaValidationError("invalid_reference_image_url", "reference_images must be public HTTP/HTTPS URLs")
+		}
+	}
+
+	// n: integer in [1, 4], default 1
+	if nVal := root.Get("n"); nVal.Exists() && nVal.Type != gjson.Null {
+		v, err := parseStrictIntGJSON(nVal)
+		if err != nil {
+			return nil, spec, newAsyncMediaValidationError("invalid_n", "n must be an integer")
+		}
+		req.N = v
+		req.NProvided = true
+	}
+	if req.N < 1 || req.N > 4 {
+		return nil, spec, newAsyncMediaValidationError("invalid_n", "n must be between 1 and 4 for model %s", spec.ID)
+	}
+
+	// aspect_ratio / aspectRatio / ratio / size (optional, must be in allowed ratios when provided)
+	if rawRatio := strings.TrimSpace(firstNonEmptyGJSON(root, "aspect_ratio", "aspectRatio", "ratio", "size")); rawRatio != "" {
+		normRatio := strings.ToLower(rawRatio)
+		if !slices.Contains(spec.AllowedRatios, normRatio) {
+			return nil, spec, newAsyncMediaValidationError("invalid_ratio", "model %s does not support aspect_ratio %q (allowed: %s)", spec.ID, rawRatio, strings.Join(spec.AllowedRatios, ", "))
+		}
+		req.AspectRatio = normRatio
+	}
+
+	// output_format (optional, png / jpeg / webp)
+	if rawFormat := strings.TrimSpace(firstNonEmptyGJSON(root, "output_format", "outputFormat")); rawFormat != "" {
+		normFormat := strings.ToLower(rawFormat)
+		switch normFormat {
+		case "png", "jpeg", "webp":
+			req.OutputFormat = normFormat
+		default:
+			return nil, spec, newAsyncMediaValidationError("invalid_output_format", "model %s does not support output_format %q (allowed: png, jpeg, webp)", spec.ID, rawFormat)
+		}
+	}
+
+	// seed (optional integer)
+	if seedRes := root.Get("seed"); seedRes.Exists() && seedRes.Type != gjson.Null {
+		val, err := parseStrictInt64GJSON(seedRes)
+		if err != nil {
+			return nil, spec, newAsyncMediaValidationError("invalid_seed", "seed must be an integer")
+		}
+		req.Seed = &val
 	}
 
 	return req, spec, nil
@@ -1301,4 +1545,25 @@ func isPublicHTTPURL(raw string) bool {
 		return false
 	}
 	return strings.TrimSpace(u.Host) != ""
+}
+
+// isSeedanceAssetURI checks whether raw is a valid Seedance asset library URI ("asset://<id>").
+func isSeedanceAssetURI(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	const prefix = "asset://"
+	if len(trimmed) <= len(prefix) || !strings.EqualFold(trimmed[:len(prefix)], prefix) {
+		return false
+	}
+	rest := strings.TrimSpace(trimmed[len(prefix):])
+	return rest != "" && !strings.ContainsAny(rest, " \t\r\n")
+}
+
+func isValidAsyncVideoMaterialURL(raw string, allowAssetURI bool) bool {
+	if isPublicHTTPURL(raw) {
+		return true
+	}
+	if allowAssetURI && isSeedanceAssetURI(raw) {
+		return true
+	}
+	return false
 }
