@@ -13,6 +13,7 @@ import {
   OSS_PRESIGN_RESPONSE_EXAMPLE,
   UNIFIED_TASK_ENVELOPE_ROWS,
   VOLCENGINE_SEEDANCE_MODEL_FAMILY,
+  VOLCENGINE_SEEDANCE_OFFICIAL_IDS,
   buildIntegratedUploadCurl,
   buildIntegratedUploadPython,
   buildIntegratedUploadTypeScript,
@@ -1103,18 +1104,31 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(doc.platform).toBe('async_video')
     expect(doc.supportsIdempotency).toBe(true)
     expect(doc.exportFilename).toBe('seedance-volcengine-official-api-docs.md')
+    expect(doc.modelFamily).toEqual([
+      'seedance-2.6-flash',
+      'seedance-2.6',
+      'seedance-2.5',
+      'seedance-2.5-flash',
+      'seedance-2.0',
+      'seedance-2.0-fast',
+      'seedance-2.0-mini',
+    ])
     expect(doc.modelFamily).toEqual([...VOLCENGINE_SEEDANCE_MODEL_FAMILY])
     expect(doc.modelFamily).toHaveLength(7)
+    // Aliases keep all 7 doubao-seedance-* compatibility IDs plus search keywords
+    for (const aliasToken of [...VOLCENGINE_SEEDANCE_OFFICIAL_IDS, 'volcengine', 'ark', '官转', '火山']) {
+      expect(doc.aliases, `missing alias "${aliasToken}"`).toContain(aliasToken)
+    }
 
-    // 7 Seedance official <-> canonical model mappings
-    expect(doc.modelMappingTable?.map((r) => [r.officialModelId, r.canonicalModelId])).toEqual([
-      ['doubao-seedance-2-6-flash-261215', 'seedance-2.6-flash'],
-      ['doubao-seedance-2-6-261215', 'seedance-2.6'],
-      ['doubao-seedance-2-5-260628', 'seedance-2.5'],
-      ['doubao-seedance-2-5-flash-261115', 'seedance-2.5-flash'],
-      ['doubao-seedance-2-0-260128', 'seedance-2.0'],
-      ['doubao-seedance-2-0-fast-260128', 'seedance-2.0-fast'],
-      ['doubao-seedance-2-0-mini-260615', 'seedance-2.0-mini'],
+    // 7 Seedance canonical <-> official model mappings
+    expect(doc.modelMappingTable?.map((r) => [r.canonicalModelId, r.officialModelId])).toEqual([
+      ['seedance-2.6-flash', 'doubao-seedance-2-6-flash-261215'],
+      ['seedance-2.6', 'doubao-seedance-2-6-261215'],
+      ['seedance-2.5', 'doubao-seedance-2-5-260628'],
+      ['seedance-2.5-flash', 'doubao-seedance-2-5-flash-261115'],
+      ['seedance-2.0', 'doubao-seedance-2-0-260128'],
+      ['seedance-2.0-fast', 'doubao-seedance-2-0-fast-260128'],
+      ['seedance-2.0-mini', 'doubao-seedance-2-0-mini-260615'],
     ])
 
     // Exact 6 endpoints
@@ -1154,20 +1168,51 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       ])
     )
 
-    // 4 complete cURL / Python / TypeScript scenarios
+    // 4 complete cURL / Python / TypeScript scenarios using standard model IDs (seedance-2.6 / seedance-2.5)
     expect(doc.scenarios).toHaveLength(4)
     const baseUrl = 'https://gw.volc.example.com'
     for (const sc of doc.scenarios) {
-      expect(sc.buildCurl(baseUrl)).toContain(baseUrl)
-      expect(sc.buildPython(baseUrl)).toContain(baseUrl)
-      expect(sc.buildTypeScript?.(baseUrl)).toContain(baseUrl)
+      const curl = sc.buildCurl(baseUrl)
+      const py = sc.buildPython(baseUrl)
+      const ts = sc.buildTypeScript?.(baseUrl) ?? ''
+      expect(curl).toContain(baseUrl)
+      expect(py).toContain(baseUrl)
+      expect(ts).toContain(baseUrl)
+      // Request payloads use canonical seedance-* IDs, never doubao-seedance-* as the payload "model"
+      expect(curl).not.toMatch(/\\?"model\\?"\s*:\s*\\?"doubao-seedance-/)
+      expect(py).not.toMatch(/"model"\s*:\s*"doubao-seedance-/)
+      expect(ts).not.toMatch(/model:\s*'doubao-seedance-/)
     }
 
-    // Integrated OSS flow submits to /api/v3/contents/generations/tasks and checks succeeded
+    const t2vScenario = doc.scenarios.find((s) => s.id === 'volc-t2v')!
+    expect(t2vScenario.buildCurl(baseUrl)).toContain('"model": "seedance-2.6"')
+    expect(t2vScenario.buildPython(baseUrl)).toContain('"model": "seedance-2.6"')
+    expect(t2vScenario.buildTypeScript!(baseUrl)).toContain("model: 'seedance-2.6'")
+
+    const multimodalScenario = doc.scenarios.find((s) => s.id === 'volc-oss-multimodal')!
+    expect(multimodalScenario.buildCurl(baseUrl)).toContain('\\"model\\": \\"seedance-2.6\\"')
+    expect(multimodalScenario.buildPython(baseUrl)).toContain('"model": "seedance-2.6"')
+    expect(multimodalScenario.buildTypeScript!(baseUrl)).toContain("model: 'seedance-2.6'")
+
+    const draftScenario = doc.scenarios.find((s) => s.id === 'volc-draft-upgrade')!
+    expect(draftScenario.buildCurl(baseUrl)).toContain('"model": "seedance-2.5"')
+    expect(draftScenario.buildCurl(baseUrl)).toContain('\\"model\\": \\"seedance-2.5\\"')
+    expect(draftScenario.buildPython(baseUrl)).toContain('"model": "seedance-2.5"')
+    expect(draftScenario.buildTypeScript!(baseUrl)).toContain("model: 'seedance-2.5'")
+
+    const listScenario = doc.scenarios.find((s) => s.id === 'volc-poll-and-list')!
+    expect(listScenario.buildCurl(baseUrl)).toContain('filter[Model]=seedance-2.6')
+    expect(listScenario.buildPython(baseUrl)).toContain('"filter[Model]": "seedance-2.6"')
+    expect(listScenario.buildTypeScript!(baseUrl)).toContain("'filter[Model]': 'seedance-2.6'")
+
+    // Integrated OSS flow submits to /api/v3/contents/generations/tasks with standard seedance-2.6 and checks succeeded
     expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain(`${baseUrl}/api/v3/contents/generations/tasks`)
+    expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain('\\"model\\": \\"seedance-2.6\\"')
     expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain('succeeded')
     expect(buildIntegratedUploadPython(doc, baseUrl)).toContain('/api/v3/contents/generations/tasks')
+    expect(buildIntegratedUploadPython(doc, baseUrl)).toContain('"model": "seedance-2.6"')
     expect(buildIntegratedUploadTypeScript(doc, baseUrl)).toContain('/api/v3/contents/generations/tasks')
+    expect(buildIntegratedUploadTypeScript(doc, baseUrl)).toContain("model: 'seedance-2.6'")
 
     // Real JSON response structures
     const submitJson = JSON.parse(doc.submitResponseExample)
@@ -1314,7 +1359,14 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(mdZh).toContain('asset://')
     expect(mdZh).toContain('¥56.00 / 百万 Tokens') // 70 * 0.8
     expect(mdZh).toContain('¥33.60 / 百万 Tokens') // 42 * 0.8
-    for (const officialId of VOLCENGINE_SEEDANCE_MODEL_FAMILY) {
+    expect(mdZh).toContain('覆盖标准模型 ID（7 款）')
+    expect(mdZh).toContain('| 标准模型 ID（推荐） | 兼容火山官方 ID（别名） |')
+    expect(mdZh).toContain('| `seedance-2.6` | `doubao-seedance-2-6-261215` |')
+    expect(mdZh).toContain('| `seedance-2.6`<br>（兼容 `doubao-seedance-2-6-261215`） |')
+    for (const stdId of VOLCENGINE_SEEDANCE_MODEL_FAMILY) {
+      expect(mdZh).toContain(stdId)
+    }
+    for (const officialId of VOLCENGINE_SEEDANCE_OFFICIAL_IDS) {
       expect(mdZh).toContain(officialId)
     }
 
@@ -1327,7 +1379,14 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(mdEn).toContain('Dual-Protocol')
     expect(mdEn).toContain('protocol_not_supported')
     expect(mdEn).toContain('¥56.00 / 1M Tokens')
-    for (const token of ['newtoken', 'maitoken', 'oairegbox', 'upstream_adapter']) {
+    expect(mdEn).toContain('Standard Model IDs (7)')
+    expect(mdEn).toContain('| Standard Model ID (Recommended) | Compatible Volcengine Official ID (Alias) |')
+    expect(mdEn).toContain('| `seedance-2.6` | `doubao-seedance-2-6-261215` |')
+    expect(mdEn).toContain('| `seedance-2.6`<br>(compatible `doubao-seedance-2-6-261215`) |')
+    for (const officialId of VOLCENGINE_SEEDANCE_OFFICIAL_IDS) {
+      expect(mdEn).toContain(officialId)
+    }
+    for (const token of ['newtoken', 'maitoken', 'mai-token', 'oairegbox', 'upstream_adapter', '阿里云']) {
       expect(mdZh.toLowerCase()).not.toContain(token)
       expect(mdEn.toLowerCase()).not.toContain(token)
     }

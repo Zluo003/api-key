@@ -251,8 +251,12 @@
                   </div>
                 </div>
 
-                <!-- Built-in Model Family Chips (e.g. gpt-image series / 7 Seedance Volcengine official IDs) -->
-                <div v-if="currentDoc.modelFamily?.length" class="flex flex-wrap items-center gap-1.5 pt-1">
+                <!-- Built-in Model Family Chips (e.g. gpt-image series / 7 Seedance standard model IDs) -->
+                <div
+                  v-if="currentDoc.modelFamily?.length"
+                  data-testid="api-docs-model-family"
+                  class="flex flex-wrap items-center gap-1.5 pt-1"
+                >
                   <span class="text-[11px] font-medium text-gray-500 dark:text-dark-400">
                     {{
                       currentDoc.mediaType === 'volcengine_official'
@@ -271,7 +275,11 @@
                     <Icon name="copy" size="xs" class="opacity-60" />
                   </button>
                   <span class="text-[11px] text-gray-400 dark:text-dark-400">
-                    ({{ t('apiDocs.header.modelFamilyHint') }})
+                    ({{
+                      currentDoc.mediaType === 'volcengine_official'
+                        ? t('apiDocs.header.volcengineModelFamilyHint')
+                        : t('apiDocs.header.modelFamilyHint')
+                    }})
                   </span>
                 </div>
               </div>
@@ -540,14 +548,15 @@
                           <td class="py-2.5 pr-3 align-top">
                             <button
                               type="button"
+                              :data-testid="`api-docs-volcengine-price-copy-${item.canonicalModelId}`"
                               class="group inline-flex items-center gap-1 font-mono font-semibold text-gray-900 hover:text-indigo-600 dark:text-white dark:hover:text-violet-300"
-                              @click="copySpecificModelId(item.officialModelId)"
+                              @click="copySpecificModelId(item.canonicalModelId)"
                             >
-                              <span>{{ item.officialModelId }}</span>
+                              <span>{{ item.canonicalModelId }}</span>
                               <Icon name="copy" size="xs" class="opacity-50 group-hover:opacity-100" />
                             </button>
                             <div class="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-dark-400">
-                              {{ item.canonicalModelId }}
+                              {{ t('apiDocs.pricing.volcengineCompatAlias', { officialId: item.officialModelId }) }}
                             </div>
                           </td>
                           <td class="whitespace-nowrap px-3 py-2.5 align-top">
@@ -883,22 +892,22 @@
               <table class="w-full min-w-[700px] border-collapse text-left text-xs">
                 <thead>
                   <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
-                    <th class="py-2.5 pr-3 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.officialId') }}</th>
-                    <th class="px-3 py-2.5 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.canonicalId') }}</th>
+                    <th class="py-2.5 pr-3 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.canonicalId') }}</th>
+                    <th class="px-3 py-2.5 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.officialId') }}</th>
                     <th class="px-3 py-2.5 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.resolutions') }}</th>
                     <th class="px-3 py-2.5 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.duration') }}</th>
                     <th class="py-2.5 pl-3 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.capabilities') }}</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
-                  <tr v-for="row in currentDoc.modelMappingTable" :key="row.officialModelId">
+                  <tr v-for="row in currentDoc.modelMappingTable" :key="row.canonicalModelId">
                     <td class="whitespace-nowrap py-2.5 pr-3 align-top">
                       <button
                         type="button"
                         class="group inline-flex items-center gap-1 rounded bg-indigo-50/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:bg-violet-900/30 dark:text-violet-300 dark:hover:bg-violet-900/50"
-                        @click="copySpecificModelId(row.officialModelId)"
+                        @click="copySpecificModelId(row.canonicalModelId)"
                       >
-                        <span>{{ row.officialModelId }}</span>
+                        <span>{{ row.canonicalModelId }}</span>
                         <Icon name="copy" size="xs" class="opacity-60 group-hover:opacity-100" />
                       </button>
                     </td>
@@ -906,9 +915,9 @@
                       <button
                         type="button"
                         class="group inline-flex items-center gap-1 rounded bg-gray-100 px-2 py-0.5 font-mono text-[11px] font-medium text-gray-800 transition-colors hover:bg-gray-200/80 dark:bg-dark-800 dark:text-gray-200 dark:hover:bg-dark-700"
-                        @click="copySpecificModelId(row.canonicalModelId)"
+                        @click="copySpecificModelId(row.officialModelId)"
                       >
-                        <span>{{ row.canonicalModelId }}</span>
+                        <span>{{ row.officialModelId }}</span>
                         <Icon name="copy" size="xs" class="opacity-50 group-hover:opacity-100" />
                       </button>
                     </td>

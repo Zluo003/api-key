@@ -5,7 +5,7 @@
  * - 异步视频（10）：seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash,
  *                   seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime,
  *                   muse-video-2.0
- * - 火山官方协议（1）：seedance-volcengine-official（仅限 Seedance-官转系列分组，覆盖 7 款 Seedance 官方模型 ID）
+ * - 火山官方协议（1）：seedance-volcengine-official（仅限 Seedance-官转系列分组，覆盖 7 款 Seedance 标准模型 ID，兼容火山官方 ID）
  * - 异步音频（1）：seed-audio-1.5（关联全部 143 个官方音色）
  * - 异步图片（2）：seedream-5.5（含像素分档与原生图层拆解）、muse-image-2.0（原生 2K · 20 参考图 · 按张计费）
  * - 同步图片（1）：gpt-image（OpenAI gpt-image-* 同步文生图 / 图生图编辑系列）
@@ -892,13 +892,13 @@ curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
   -H "Content-Length: $FILE_SIZE" \\
   --data-binary "@$FILE_PATH"
 
-# Step 3: 将 PUBLIC_URL（或已托管的 asset:// 素材引用）填入火山官方 content[] 提交生成
+# Step 3: 将 PUBLIC_URL（或已托管的 asset:// 素材引用）填入火山官方 content[] 提交生成（推荐传标准模型 ID，亦兼容 doubao-seedance-2-6-261215）
 SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: demo-volc-upload-001" \\
   -d "{
-    \\"model\\": \\"doubao-seedance-2-6-261215\\",
+    \\"model\\": \\"seedance-2.6\\",
     \\"content\\": [
       { \\"type\\": \\"text\\", \\"text\\": \\"保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进\\" },
       { \\"type\\": \\"image_url\\", \\"image_url\\": { \\"url\\": \\"\${PUBLIC_URL}\\" }, \\"role\\": \\"reference_image\\" }
@@ -1170,7 +1170,7 @@ while True:
 # 1) 客户端自动直传本地参考图至 OSS，拿到稳定公网 public_url（也支持直接使用 asset://... 素材引用）
 ref_image_url = upload_reference_to_oss("./character.png", "image", "image/png")
 
-# 2) 使用火山官方协议提交任务（仅限 Seedance-官转分组，推荐携带 Idempotency-Key 防重复扣费）
+# 2) 使用火山官方协议提交任务（仅限 Seedance-官转分组；推荐传标准模型 ID，亦兼容 doubao-seedance-2-6-261215）
 submit = requests.post(
     f"{BASE_URL}/api/v3/contents/generations/tasks",
     headers={
@@ -1179,7 +1179,7 @@ submit = requests.post(
         "Idempotency-Key": str(uuid.uuid4()),
     },
     json={
-        "model": "doubao-seedance-2-6-261215",
+        "model": "seedance-2.6",
         "content": [
             {"type": "text", "text": "保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进"},
             {"type": "image_url", "image_url": {"url": ref_image_url}, "role": "reference_image"},
@@ -1460,7 +1460,7 @@ export async function generateVolcengineVideoWithLocalReference(apiKey: string, 
   // 1) 自动直传本地参考图获取 public_url（也支持直接传 asset://... 素材引用）
   const refImageUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
 
-  // 2) 调用火山官方协议创建视频任务（仅限 Seedance-官转分组，支持 Idempotency-Key）
+  // 2) 调用火山官方协议创建视频任务（仅限 Seedance-官转分组；推荐传标准模型 ID，亦兼容 doubao-seedance-2-6-261215）
   const submitRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
     method: 'POST',
     headers: {
@@ -1469,7 +1469,7 @@ export async function generateVolcengineVideoWithLocalReference(apiKey: string, 
       'Idempotency-Key': crypto.randomUUID(),
     },
     body: JSON.stringify({
-      model: 'doubao-seedance-2-6-261215',
+      model: 'seedance-2.6',
       content: [
         { type: 'text', text: '保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进' },
         { type: 'image_url', image_url: { url: refImageUrl }, role: 'reference_image' },
@@ -3196,11 +3196,15 @@ export const SEEDANCE_VOLCENGINE_MODEL_MAPPINGS: readonly ModelMappingRow[] = [
   },
 ] as const
 
-export const VOLCENGINE_SEEDANCE_MODEL_FAMILY: readonly string[] =
-  SEEDANCE_VOLCENGINE_MODEL_MAPPINGS.map((row) => row.officialModelId)
-
 export const SEEDANCE_MODEL_ORDER: readonly string[] =
   SEEDANCE_VOLCENGINE_MODEL_MAPPINGS.map((row) => row.canonicalModelId)
+
+export const VOLCENGINE_SEEDANCE_OFFICIAL_IDS: readonly string[] =
+  SEEDANCE_VOLCENGINE_MODEL_MAPPINGS.map((row) => row.officialModelId)
+
+export const VOLCENGINE_SEEDANCE_MODEL_FAMILY: readonly string[] = [
+  ...SEEDANCE_MODEL_ORDER,
+]
 
 export const SEEDANCE_CANONICAL_TO_OFFICIAL_MAP: Record<string, string> = Object.fromEntries(
   SEEDANCE_VOLCENGINE_MODEL_MAPPINGS.map((row) => [row.canonicalModelId, row.officialModelId])
@@ -3230,7 +3234,7 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
     '火山官方协议',
     'Seedance-官转',
     ...SEEDANCE_MODEL_ORDER,
-    ...VOLCENGINE_SEEDANCE_MODEL_FAMILY,
+    ...VOLCENGINE_SEEDANCE_OFFICIAL_IDS,
   ],
   badge: {
     zh: '7 款 Seedance · 仅限 Seedance-官转分组 · 双协议支持',
@@ -3266,8 +3270,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
   },
   modelMappingTable: [...SEEDANCE_VOLCENGINE_MODEL_MAPPINGS],
   modelMappingNote: {
-    zh: '模型名规范：请求体 model 字段推荐传火山官方模型 ID（如 doubao-seedance-2-6-261215），同时也兼容标准模型名（如 seedance-2.6）；响应体中的 model 字段由网关统一归一化为标准模型名（如 seedance-2.6）。',
-    en: 'Model ID convention: official Volcengine model IDs (e.g. doubao-seedance-2-6-261215) are recommended in requests, while canonical IDs (e.g. seedance-2.6) are also accepted. Responses normalize the model field to the canonical ID (e.g. seedance-2.6).',
+    zh: '模型名规范：推荐使用与模型广场、GET /v1/models 一致的标准模型 ID（如 seedance-2.6）；若下游直接复用火山方舟官方 SDK 或既有代码，也可直接传入对应 doubao-seedance-* 兼容别名（如 doubao-seedance-2-6-261215），网关自动识别并映射（原生火山 SDK 零改动迁移），响应体 model 字段均返回标准模型 ID。',
+    en: 'Model ID convention: standard model IDs matching Model Plaza and GET /v1/models (e.g. seedance-2.6) are recommended. If your client reuses an official Volcengine Ark SDK or existing code, you can also pass the corresponding doubao-seedance-* compatibility alias (e.g. doubao-seedance-2-6-261215) for zero-change migration — the gateway recognizes and maps it automatically, and responses always return the standard model ID.',
   },
   resolutions: ['480p', '720p', '1080p', '4k'],
   defaultResolution: '1080p',
@@ -3395,8 +3399,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
     {
       label: { zh: '覆盖模型数量', en: 'Covered Models' },
       value: {
-        zh: '7 款 Seedance 模型（2.6-flash / 2.6 / 2.5 / 2.5-flash / 2.0 / 2.0-fast / 2.0-mini）；请求推荐传 doubao-seedance-* 官方 ID，亦兼容标准名，响应统一归一化为标准名',
-        en: '7 Seedance models (2.6-flash / 2.6 / 2.5 / 2.5-flash / 2.0 / 2.0-fast / 2.0-mini); official doubao-seedance-* IDs recommended in requests (canonical IDs accepted); responses return canonical model IDs',
+        zh: '7 款标准 Seedance 模型（seedance-2.6-flash / seedance-2.6 / seedance-2.5 / seedance-2.5-flash / seedance-2.0 / seedance-2.0-fast / seedance-2.0-mini），与模型广场及 GET /v1/models 一致；同时兼容直接传入 doubao-seedance-* 火山官方 ID（原生火山 SDK 零改动迁移），响应体 model 均返回标准模型 ID',
+        en: '7 standard Seedance models (seedance-2.6-flash / seedance-2.6 / seedance-2.5 / seedance-2.5-flash / seedance-2.0 / seedance-2.0-fast / seedance-2.0-mini), matching Model Plaza and GET /v1/models; also accepts official doubao-seedance-* IDs for zero-change Volcengine SDK migration; responses always return standard model IDs',
       },
     },
     {
@@ -3441,8 +3445,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
       type: 'string',
       required: { zh: '必填', en: 'Required' },
       description: {
-        zh: '目标 Seedance 模型 ID。推荐传火山官方模型 ID（如 doubao-seedance-2-6-261215），同时也兼容标准模型名（如 seedance-2.6）；响应体 model 字段由网关归一化为标准模型名。',
-        en: 'Target Seedance model ID. Official Volcengine model IDs (e.g. doubao-seedance-2-6-261215) are recommended; canonical IDs (e.g. seedance-2.6) are also accepted. Responses normalize model to the canonical ID.',
+        zh: '目标 Seedance 模型 ID。推荐使用与模型广场、GET /v1/models 一致的标准模型名（如 seedance-2.6）；同时兼容直接传入火山官方模型 ID（如 doubao-seedance-2-6-261215），原生火山 SDK 可零改动迁移，响应体 model 字段统一返回标准模型 ID。',
+        en: 'Target Seedance model ID. Standard model IDs matching Model Plaza and GET /v1/models (e.g. seedance-2.6) are recommended; official Volcengine model IDs (e.g. doubao-seedance-2-6-261215) are also accepted for zero-change Volcengine SDK migration. Responses always return the standard model ID.',
       },
     },
     {
@@ -3489,8 +3493,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
       required: { zh: '可选（仅 seedance-2.5）', en: 'Optional (seedance-2.5 only)' },
       defaultValue: 'false',
       description: {
-        zh: '仅 doubao-seedance-2-5-260628（seedance-2.5）支持。设为 true 且 resolution 传 480p 可生成低成本草稿样片；完成后可将样片 task_id 传入 content[].draft_task 升级为 1080p 或 4k 成片。',
-        en: 'Supported only on doubao-seedance-2-5-260628 (seedance-2.5). Set true with resolution="480p" to generate a preview draft, then pass its task_id in content[].draft_task to upgrade to 1080p or 4k.',
+        zh: '仅 seedance-2.5（兼容别名 doubao-seedance-2-5-260628）支持。设为 true 且 resolution 传 480p 可生成低成本草稿样片；完成后可将样片 task_id 传入 content[].draft_task 升级为 1080p 或 4k 成片。',
+        en: 'Supported only on seedance-2.5 (compatible alias: doubao-seedance-2-5-260628). Set true with resolution="480p" to generate a preview draft, then pass its task_id in content[].draft_task to upgrade to 1080p or 4k.',
       },
     },
     {
@@ -3591,8 +3595,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
   ],
   aliasNotes: [
     {
-      zh: '任务列表查询 Query 参数（GET /api/v3/contents/generations/tasks）：page_num（默认 1）、page_size（默认 10）、filter[Status]（可选 queued / running / succeeded / failed）、filter[Model]（支持传官方模型 ID 或标准模型名），响应返回 { "items": [...], "total": N, "page_num": 1, "page_size": 10 }，查询免余额校验。',
-      en: 'Task list query parameters (GET /api/v3/contents/generations/tasks): page_num (default 1), page_size (default 10), filter[Status] (queued / running / succeeded / failed), filter[Model] (official or canonical model ID). Returns { "items": [...], "total": N, "page_num": 1, "page_size": 10 } with zero-balance access.',
+      zh: '任务列表查询 Query 参数（GET /api/v3/contents/generations/tasks）：page_num（默认 1）、page_size（默认 10）、filter[Status]（可选 queued / running / succeeded / failed）、filter[Model]（推荐传标准模型名如 seedance-2.6，亦兼容直接传 doubao-seedance-* 火山官方 ID），响应返回 { "items": [...], "total": N, "page_num": 1, "page_size": 10 }，查询免余额校验。',
+      en: 'Task list query parameters (GET /api/v3/contents/generations/tasks): page_num (default 1), page_size (default 10), filter[Status] (queued / running / succeeded / failed), filter[Model] (standard model ID such as seedance-2.6 recommended; official doubao-seedance-* IDs also accepted). Returns { "items": [...], "total": N, "page_num": 1, "page_size": 10 } with zero-balance access.',
     },
     {
       zh: '素材引用说明：content[] 中的 image_url / video_url / audio_url 既支持公网可匿名访问的 HTTP/HTTPS URL（本地文件推荐先经 POST /v1/media/upload-presign 直传 OSS 拿到 public_url），也支持直接传入 asset://... 协议素材引用。',
@@ -3604,8 +3608,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
       id: 'volc-t2v',
       title: { zh: '1. 文生视频（Text-to-Video）', en: '1. Text-to-Video' },
       description: {
-        zh: '使用火山官方协议与推荐官方模型 ID doubao-seedance-2-6-261215 创建 1080p 文生视频任务，开启原生音频与尾帧返回，并附带 Idempotency-Key 防重复扣费。',
-        en: 'Create a 1080p text-to-video task with doubao-seedance-2-6-261215, native audio, last-frame output, and Idempotency-Key.',
+        zh: '使用火山官方协议与标准模型 ID seedance-2.6（亦兼容直接传 doubao-seedance-2-6-261215）创建 1080p 文生视频任务，开启原生音频与尾帧返回，并附带 Idempotency-Key 防重复扣费。',
+        en: 'Create a 1080p text-to-video task with standard model ID seedance-2.6 (also accepts doubao-seedance-2-6-261215), native audio, last-frame output, and Idempotency-Key.',
       },
       notes: [
         {
@@ -3615,13 +3619,13 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
       ],
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
-        return `# 创建火山官方文生视频任务（仅限 Seedance-官转分组）
+        return `# 创建火山官方文生视频任务（仅限 Seedance-官转分组；兼容传 doubao-seedance-2-6-261215）
 SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: demo-volc-t2v-001" \\
   -d '{
-    "model": "doubao-seedance-2-6-261215",
+    "model": "seedance-2.6",
     "content": [
       {
         "type": "text",
@@ -3665,7 +3669,7 @@ import requests
 BASE_URL = "${base}"
 API_KEY = os.environ["API_KEY"]
 
-# 1) 创建火山官方文生视频任务（仅限 Seedance-官转分组，附带 Idempotency-Key 防重复扣费）
+# 1) 创建火山官方文生视频任务（仅限 Seedance-官转分组；兼容传 doubao-seedance-2-6-261215）
 submit = requests.post(
     f"{BASE_URL}/api/v3/contents/generations/tasks",
     headers={
@@ -3674,7 +3678,7 @@ submit = requests.post(
         "Idempotency-Key": str(uuid.uuid4()),
     },
     json={
-        "model": "doubao-seedance-2-6-261215",
+        "model": "seedance-2.6",
         "content": [
             {
                 "type": "text",
@@ -3722,7 +3726,7 @@ while True:
 const API_KEY = process.env.API_KEY!
 
 async function runVolcengineT2V() {
-  // 1) 创建火山官方文生视频任务（仅限 Seedance-官转分组）
+  // 1) 创建火山官方文生视频任务（仅限 Seedance-官转分组；兼容传 doubao-seedance-2-6-261215）
   const submitRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
     method: 'POST',
     headers: {
@@ -3731,7 +3735,7 @@ async function runVolcengineT2V() {
       'Idempotency-Key': crypto.randomUUID(),
     },
     body: JSON.stringify({
-      model: 'doubao-seedance-2-6-261215',
+      model: 'seedance-2.6',
       content: [
         {
           type: 'text',
@@ -3812,7 +3816,7 @@ curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: demo-volc-multimodal-001" \\
   -d "{
-    \\"model\\": \\"doubao-seedance-2-6-261215\\",
+    \\"model\\": \\"seedance-2.6\\",
     \\"content\\": [
       { \\"type\\": \\"text\\", \\"text\\": \\"参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声\\" },
       { \\"type\\": \\"image_url\\", \\"image_url\\": { \\"url\\": \\"\${IMG_PUBLIC_URL}\\" }, \\"role\\": \\"reference_image\\" },
@@ -3871,7 +3875,7 @@ resp = requests.post(
         "Idempotency-Key": str(uuid.uuid4()),
     },
     json={
-        "model": "doubao-seedance-2-6-261215",
+        "model": "seedance-2.6",
         "content": [
             {"type": "text", "text": "参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声"},
             {"type": "image_url", "image_url": {"url": ref_img_url}, "role": "reference_image"},
@@ -3932,7 +3936,7 @@ export async function createMultimodalVolcTask(apiKey: string, imageFile: File, 
       'Idempotency-Key': crypto.randomUUID(),
     },
     body: JSON.stringify({
-      model: 'doubao-seedance-2-6-261215',
+      model: 'seedance-2.6',
       content: [
         { type: 'text', text: '参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声' },
         { type: 'image_url', image_url: { url: imgUrl }, role: 'reference_image' },
@@ -3956,8 +3960,8 @@ export async function createMultimodalVolcTask(apiKey: string, imageFile: File, 
       id: 'volc-draft-upgrade',
       title: { zh: '3. Seedance 2.5 草稿生成与 draft_task 升级 1080p/4K', en: '3. Seedance 2.5 Draft & draft_task Upgrade' },
       description: {
-        zh: '仅 doubao-seedance-2-5-260628（seedance-2.5）支持两阶段草稿工作流：先以 draft: true + 480p 快速低成本抽卡验证构图，满意后再通过 content[].draft_task 一键升级为 1080p 或 4k 成片。',
-        en: 'Two-stage workflow exclusive to doubao-seedance-2-5-260628 (seedance-2.5): preview cheaply with draft: true at 480p, then upgrade the winning draft to 1080p or 4k via content[].draft_task.',
+        zh: '仅 seedance-2.5（兼容别名 doubao-seedance-2-5-260628）支持两阶段草稿工作流：先以 draft: true + 480p 快速低成本抽卡验证构图，满意后再通过 content[].draft_task 一键升级为 1080p 或 4k 成片。',
+        en: 'Two-stage workflow exclusive to seedance-2.5 (compatible alias: doubao-seedance-2-5-260628): preview cheaply with draft: true at 480p, then upgrade the winning draft to 1080p or 4k via content[].draft_task.',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
@@ -3967,7 +3971,7 @@ DRAFT_SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/genera
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: demo-volc-draft-step1-001" \\
   -d '{
-    "model": "doubao-seedance-2-5-260628",
+    "model": "seedance-2.5",
     "content": [
       { "type": "text", "text": "宇航员在红色火星沙丘上缓缓抬头望向双星日落，广角电影构图" }
     ],
@@ -3986,7 +3990,7 @@ curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: demo-volc-draft-step2-001" \\
   -d "{
-    \\"model\\": \\"doubao-seedance-2-5-260628\\",
+    \\"model\\": \\"seedance-2.5\\",
     \\"content\\": [
       { \\"type\\": \\"draft_task\\", \\"draft_task\\": { \\"id\\": \\"\${DRAFT_TASK_ID}\\" } }
     ],
@@ -4027,7 +4031,7 @@ draft_resp = requests.post(
         "Idempotency-Key": str(uuid.uuid4()),
     },
     json={
-        "model": "doubao-seedance-2-5-260628",
+        "model": "seedance-2.5",
         "content": [
             {"type": "text", "text": "宇航员在红色火星沙丘上缓缓抬头望向双星日落，广角电影构图"}
         ],
@@ -4053,7 +4057,7 @@ upgrade_resp = requests.post(
         "Idempotency-Key": str(uuid.uuid4()),
     },
     json={
-        "model": "doubao-seedance-2-5-260628",
+        "model": "seedance-2.5",
         "content": [
             {"type": "draft_task", "draft_task": {"id": draft_task_id}}
         ],
@@ -4094,7 +4098,7 @@ export async function runSeedance25DraftAndUpgrade() {
       'Idempotency-Key': crypto.randomUUID(),
     },
     body: JSON.stringify({
-      model: 'doubao-seedance-2-5-260628',
+      model: 'seedance-2.5',
       content: [{ type: 'text', text: '宇航员在红色火星沙丘上缓缓抬头望向双星日落，广角电影构图' }],
       resolution: '480p',
       ratio: '16:9',
@@ -4116,7 +4120,7 @@ export async function runSeedance25DraftAndUpgrade() {
       'Idempotency-Key': crypto.randomUUID(),
     },
     body: JSON.stringify({
-      model: 'doubao-seedance-2-5-260628',
+      model: 'seedance-2.5',
       content: [{ type: 'draft_task', draft_task: { id: draftTaskId } }],
       resolution: '1080p',
     }),
@@ -4292,8 +4296,8 @@ export async function listAndInspectVolcTasks() {
 }`,
   responseNotes: [
     {
-      zh: '响应体 model 字段由网关统一归一化为标准模型名（例如请求传 doubao-seedance-2-6-261215 时，响应 model 返回 "seedance-2.6"）；同时返回 id 与 task_id 两个字段，值完全一致。',
-      en: 'Responses normalize model to the canonical ID (e.g. "seedance-2.6" even when requesting "doubao-seedance-2-6-261215"), and return both id and task_id with the same value.',
+      zh: '响应体 model 字段均返回标准模型 ID（如 "seedance-2.6"；若请求直接传入兼容别名 doubao-seedance-2-6-261215，网关自动映射并归一化返回 "seedance-2.6"）；同时返回 id 与 task_id 两个字段，值完全一致。',
+      en: 'Responses always return the standard model ID (e.g. "seedance-2.6"; if a request passes compatibility alias "doubao-seedance-2-6-261215", the gateway maps and normalizes it to "seedance-2.6"), and return both id and task_id with the same value.',
     },
     {
       zh: '任务到达 succeeded 后，成片直链位于 content.video_url（同时在顶层 video_url 与 artifacts[0].url 冗余提供）；开启 return_last_frame: true 时额外返回 content.last_frame_url；实耗 Token 位于 usage.total_tokens 与 usage.completion_tokens（billing_rule: "per_token"）。',
@@ -7940,8 +7944,8 @@ function renderLivePricingMarkdown(
       }
       lines.push(
         isEn
-          ? '| Model (Official ID / Canonical) | Billing Mode | Without Ref Video | With Ref Video | Rate |'
-          : '| 模型（火山官方 ID / 标准名） | 计费方式 | 无参考视频单价 | 含参考视频单价 | 生效倍率 |'
+          ? '| Model (Standard ID / Compatible Official ID) | Billing Mode | Without Ref Video | With Ref Video | Rate |'
+          : '| 模型（标准模型 ID / 兼容官方 ID） | 计费方式 | 无参考视频单价 | 含参考视频单价 | 生效倍率 |'
       )
       lines.push('| --- | --- | --- | --- | ---: |')
       for (const item of models) {
@@ -7965,8 +7969,11 @@ function renderLivePricingMarkdown(
           parsed.lines.length > 0
             ? parsed.lines.map((l) => `\`${l.resolution}\`: ${l.withVideo}`).join('<br>')
             : '-'
+        const modelCell = isEn
+          ? `\`${item.canonicalModelId}\`<br>(compatible \`${item.officialModelId}\`)`
+          : `\`${item.canonicalModelId}\`<br>（兼容 \`${item.officialModelId}\`）`
         lines.push(
-          `| \`${item.officialModelId}\`<br>(\`${item.canonicalModelId}\`) | ${modeLabel} | ${woCell} | ${wiCell} | ${gp.effectiveRate}x |`
+          `| ${modelCell} | ${modeLabel} | ${woCell} | ${wiCell} | ${gp.effectiveRate}x |`
         )
       }
       lines.push('')
@@ -8271,7 +8278,11 @@ export function generateModelDocMarkdown(
       `- **${isEn ? (doc.mediaType === 'volcengine_official' ? 'Document ID' : 'Canonical Model ID') : doc.mediaType === 'volcengine_official' ? '文档标识' : '标准模型 ID'}**：\`${doc.id}\``,
       ...(doc.modelFamily?.length
         ? [
-            `- **${isEn ? (doc.mediaType === 'volcengine_official' ? 'Covered Official Model IDs (7 Models)' : 'Built-in Model Family') : doc.mediaType === 'volcengine_official' ? '覆盖火山官方模型 ID（7 款）' : '覆盖模型系列'}**：${doc.modelFamily.map((m) => `\`${m}\``).join('、')}（${isEn ? 'actual availability subject to `GET /v1/models` & Model Plaza' : '实际可用以 `GET /v1/models` 与模型广场为准'}）`,
+            doc.mediaType === 'volcengine_official'
+              ? isEn
+                ? `- **Standard Model IDs (7)**: ${doc.modelFamily.map((m) => `\`${m}\``).join(', ')} (actual availability subject to \`GET /v1/models\` & Model Plaza; also accepts official Volcengine model IDs \`doubao-seedance-*\` for zero-change Volcengine SDK migration)`
+                : `- **覆盖标准模型 ID（7 款）**：${doc.modelFamily.map((m) => `\`${m}\``).join('、')}（实际可用以 \`GET /v1/models\` 与模型广场为准；兼容直接传入火山官方模型 ID \`doubao-seedance-*\` 以便原生火山 SDK 零改动迁移）`
+              : `- **${isEn ? 'Built-in Model Family' : '覆盖模型系列'}**：${doc.modelFamily.map((m) => `\`${m}\``).join('、')}（${isEn ? 'actual availability subject to `GET /v1/models` & Model Plaza' : '实际可用以 `GET /v1/models` 与模型广场为准'}）`,
           ]
         : []),
       `- **${isEn ? 'Base URL' : '服务地址（Base URL）'}**：\`${baseUrl}\``,
@@ -8312,15 +8323,15 @@ export function generateModelDocMarkdown(
   if (doc.modelMappingTable?.length) {
     const mappingRows = doc.modelMappingTable.map(
       (row) =>
-        `| \`${row.officialModelId}\` | \`${row.canonicalModelId}\` | ${escapeMdCell(row.resolutions)} | ${escapeMdCell(row.duration)} | ${escapeMdCell(pickText(row.capabilities, locale))} |`
+        `| \`${row.canonicalModelId}\` | \`${row.officialModelId}\` | ${escapeMdCell(row.resolutions)} | ${escapeMdCell(row.duration)} | ${escapeMdCell(pickText(row.capabilities, locale))} |`
     )
     sections.push(
       [
         heading('覆盖 7 款 Seedance 模型对照表', 'Supported Seedance Models (7 Models)'),
         '',
         isEn
-          ? '| Volcengine Official Model ID (Recommended) | Canonical Model ID (Normalized) | Resolutions | Duration | Capabilities |'
-          : '| 火山官方模型 ID（推荐） | 标准模型 ID（响应归一化） | 支持分辨率 | 时长范围 | 核心能力与专属参数 |',
+          ? '| Standard Model ID (Recommended) | Compatible Volcengine Official ID (Alias) | Resolutions | Duration | Capabilities |'
+          : '| 标准模型 ID（推荐） | 兼容火山官方 ID（别名） | 支持分辨率 | 时长范围 | 核心能力与专属参数 |',
         '| --- | --- | --- | --- | --- |',
         ...mappingRows,
         ...(doc.modelMappingNote ? ['', `> ${pickText(doc.modelMappingNote, locale)}`] : []),

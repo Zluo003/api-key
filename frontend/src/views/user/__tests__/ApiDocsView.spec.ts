@@ -6,7 +6,11 @@ import { createI18n } from 'vue-i18n'
 import ApiDocsView from '../ApiDocsView.vue'
 import zhApiDocs from '@/i18n/locales/zh/apiDocs'
 import enApiDocs from '@/i18n/locales/en/apiDocs'
-import { ASYNC_MODEL_IDS } from '@/data/asyncModelDocs'
+import {
+  ASYNC_MODEL_IDS,
+  VOLCENGINE_SEEDANCE_MODEL_FAMILY,
+  VOLCENGINE_SEEDANCE_OFFICIAL_IDS,
+} from '@/data/asyncModelDocs'
 
 const mocks = vi.hoisted(() => ({
   getModelPlaza: vi.fn(),
@@ -1091,8 +1095,12 @@ describe('ApiDocsView.vue', () => {
 
     const { wrapper, router } = await mountApiDocsView('/api-docs')
 
-    // Search "官转" finds seedance-volcengine-official in volcengine_official group
+    // Search by official alias "doubao-seedance-2-6-261215" and keyword "官转" both find seedance-volcengine-official
     const searchInput = wrapper.get('[data-testid="api-docs-model-search"]')
+    await searchInput.setValue('doubao-seedance-2-6-261215')
+    expect(wrapper.find('[data-testid="api-docs-group-volcengine_official"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="api-docs-nav-seedance-volcengine-official"]').exists()).toBe(true)
+
     await searchInput.setValue('官转')
     expect(wrapper.find('[data-testid="api-docs-group-volcengine_official"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="api-docs-nav-seedance-volcengine-official"]').exists()).toBe(true)
@@ -1102,6 +1110,15 @@ describe('ApiDocsView.vue', () => {
 
     expect(router.currentRoute.value.path).toBe('/api-docs/seedance-volcengine-official')
     expect(wrapper.get('[data-testid="api-docs-model-title"]').text()).toBe('Seedance 火山官方协议')
+
+    // Top model family chips show 7 standard seedance-* IDs + compatibility hint
+    const modelFamilyBar = wrapper.get('[data-testid="api-docs-model-family"]')
+    expect(modelFamilyBar.text()).toContain('覆盖标准模型 ID（7 款）')
+    expect(modelFamilyBar.text()).toContain(
+      '实际可用以 GET /v1/models 与模型广场为准；兼容直接传入火山官方模型 ID（doubao-seedance-*）以便原生火山 SDK 零改动迁移'
+    )
+    const chipLabels = modelFamilyBar.findAll('button').map((btn) => btn.text().trim())
+    expect(chipLabels).toEqual([...VOLCENGINE_SEEDANCE_MODEL_FAMILY])
 
     // Dedicated highlight banner
     const banner = wrapper.get('[data-testid="api-docs-volcengine-banner"]')
@@ -1115,14 +1132,26 @@ describe('ApiDocsView.vue', () => {
     const plazaHref = wrapper.get('[data-testid="api-docs-plaza-link"]').attributes('href') ?? ''
     expect(plazaHref).toContain('search=seedance')
 
-    // 7-model mapping table
+    // 7-model mapping table: column 1 is Standard Model ID (Recommended), column 2 is Compatible Volcengine Official ID (Alias)
     const mappingTable = wrapper.get('[data-testid="api-docs-model-mapping-table"]')
-    expect(mappingTable.text()).toContain('doubao-seedance-2-6-flash-261215')
-    expect(mappingTable.text()).toContain('doubao-seedance-2-6-261215')
-    expect(mappingTable.text()).toContain('doubao-seedance-2-5-260628')
-    expect(mappingTable.text()).toContain('doubao-seedance-2-0-mini-260615')
+    const mappingHeaders = mappingTable.findAll('thead th').map((th) => th.text().trim())
+    expect(mappingHeaders[0]).toBe('标准模型 ID（推荐）')
+    expect(mappingHeaders[1]).toBe('兼容火山官方 ID（别名）')
+    const firstMappingRowCells = mappingTable.findAll('tbody tr')[0].findAll('td')
+    expect(firstMappingRowCells[0].text().trim()).toBe('seedance-2.6-flash')
+    expect(firstMappingRowCells[1].text().trim()).toBe('doubao-seedance-2-6-flash-261215')
+    for (const officialId of VOLCENGINE_SEEDANCE_OFFICIAL_IDS) {
+      expect(mappingTable.text()).toContain(officialId)
+    }
 
-    // Prioritized live group pricing shows Seedance-官转 Token table (excludes regular per-second group 11)
+    // Code example uses standard model ID (seedance-2.6)
+    expect(wrapper.get('[data-testid="api-docs-code-block"]').text()).toContain('"model": "seedance-2.6"')
+    await wrapper.get('[data-testid="api-docs-scenario-volc-draft-upgrade"]').trigger('click')
+    expect(wrapper.get('[data-testid="api-docs-code-block"]').text()).toContain('"model": "seedance-2.5"')
+    await wrapper.get('[data-testid="api-docs-scenario-volc-poll-and-list"]').trigger('click')
+    expect(wrapper.get('[data-testid="api-docs-code-block"]').text()).toContain('filter[Model]=seedance-2.6')
+
+    // Prioritized live group pricing shows Seedance-官转 Token table with standard model ID prominent + compatible alias subline
     const pricingCard = wrapper.get('[data-testid="api-docs-live-pricing"]')
     expect(pricingCard.find('[data-testid="api-docs-pricing-group-66"]').exists()).toBe(true)
     expect(pricingCard.find('[data-testid="api-docs-pricing-group-11"]').exists()).toBe(false)
@@ -1130,16 +1159,21 @@ describe('ApiDocsView.vue', () => {
 
     const volcTable = pricingCard.get('[data-testid="api-docs-volcengine-pricing-table"]')
     const row26 = volcTable.get('[data-testid="api-docs-volcengine-model-row-seedance-2.6"]')
-    expect(row26.text()).toContain('doubao-seedance-2-6-261215')
+    expect(row26.get('[data-testid="api-docs-volcengine-price-copy-seedance-2.6"]').text().trim()).toBe('seedance-2.6')
+    expect(row26.text()).toContain('兼容 doubao-seedance-2-6-261215')
     expect(row26.text()).toContain('按百万 Token')
     expect(row26.text()).toContain('¥35.00 / 百万 Tokens') // 70 * 0.5
     expect(row26.text()).toContain('¥21.00 / 百万 Tokens') // 42 * 0.5
     expect(row26.text()).toContain('¥15.50 / 百万 Tokens') // 31 * 0.5
     expect(volcTable.get('[data-testid="api-docs-volcengine-model-row-seedance-2.5"]').text()).toContain('¥30.00 / 百万 Tokens')
 
+    await row26.get('[data-testid="api-docs-volcengine-price-copy-seedance-2.6"]').trigger('click')
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith('seedance-2.6', '模型 ID 已复制：seedance-2.6')
+    mocks.copyToClipboard.mockClear()
+
     // Red-line check on full rendered page text
     const fullTextLower = wrapper.text().toLowerCase()
-    for (const forbidden of ['newtoken', 'maitoken', 'oairegbox', 'upstream_adapter']) {
+    for (const forbidden of ['newtoken', 'maitoken', 'mai-token', 'oairegbox', 'upstream_adapter']) {
       expect(fullTextLower).not.toContain(forbidden)
     }
     expect(wrapper.text()).not.toContain('可用账号')
@@ -1169,14 +1203,19 @@ describe('ApiDocsView.vue', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:volc-official-doc-url')
     expect(mocks.showSuccess).toHaveBeenCalledWith('已下载 seedance-volcengine-official-api-docs.md')
 
-    // Copy Markdown includes system effectiveBaseUrl, banner, 7 models, and live Token pricing without leakage
+    // Copy Markdown includes system effectiveBaseUrl, banner, 7 standard & official IDs, and live Token pricing without leakage
     await wrapper.get('[data-testid="api-docs-copy-md-btn"]').trigger('click')
     const copiedMd = mocks.copyToClipboard.mock.calls[0][0] as string
     expect(copiedMd).toContain('https://api.system.example.com/api/v3/contents/generations/tasks')
+    expect(copiedMd).toContain('覆盖标准模型 ID（7 款）')
+    expect(copiedMd).toContain('| `seedance-2.6`<br>（兼容 `doubao-seedance-2-6-261215`） |')
     expect(copiedMd).toContain('Seedance-官转')
     expect(copiedMd).toContain('¥35.00 / 百万 Tokens')
     expect(copiedMd).toContain('protocol_not_supported')
-    for (const forbidden of ['newtoken', 'maitoken', 'oairegbox', 'upstream_adapter']) {
+    for (const officialId of VOLCENGINE_SEEDANCE_OFFICIAL_IDS) {
+      expect(copiedMd).toContain(officialId)
+    }
+    for (const forbidden of ['newtoken', 'maitoken', 'mai-token', 'oairegbox', 'upstream_adapter', '阿里云']) {
       expect(copiedMd.toLowerCase()).not.toContain(forbidden)
     }
   })
@@ -1187,6 +1226,9 @@ describe('ApiDocsView.vue', () => {
     const pricingCard = wrapper.get('[data-testid="api-docs-live-pricing"]')
     expect(pricingCard.find('[data-testid="api-docs-pricing-group-11"]').exists()).toBe(true)
     expect(pricingCard.get('[data-testid="api-docs-volcengine-fallback-notice"]').text()).toContain('Seedance-官转')
-    expect(pricingCard.get('[data-testid="api-docs-volcengine-model-row-seedance-2.6"]').text()).toContain('¥0.18 / 秒')
+    const row26 = pricingCard.get('[data-testid="api-docs-volcengine-model-row-seedance-2.6"]')
+    expect(row26.get('[data-testid="api-docs-volcengine-price-copy-seedance-2.6"]').text().trim()).toBe('seedance-2.6')
+    expect(row26.text()).toContain('兼容 doubao-seedance-2-6-261215')
+    expect(row26.text()).toContain('¥0.18 / 秒')
   })
 })
