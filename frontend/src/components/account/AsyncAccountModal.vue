@@ -315,6 +315,101 @@
           </button>
         </div>
 
+        <!-- Seedance Per-Model Enabled Resolutions -->
+        <div
+          v-if="showSeedanceResolutionsPanel"
+          class="mt-3 rounded-lg border border-gray-200/90 bg-gray-50/70 p-3 dark:border-dark-600 dark:bg-dark-900/40"
+          data-testid="async-seedance-resolutions-panel"
+        >
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h5 class="text-xs font-semibold text-gray-900 dark:text-white">
+                {{ t('admin.accounts.asyncAccount.seedanceResolutions.title') }}
+              </h5>
+              <p class="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                {{ t('admin.accounts.asyncAccount.seedanceResolutions.description') }}
+              </p>
+            </div>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200 dark:hover:border-primary-500 dark:hover:text-primary-300"
+                data-testid="async-seedance-resolutions-select-all"
+                @click="selectAllSeedanceResolutions"
+              >
+                {{ t('admin.accounts.asyncAccount.seedanceResolutions.selectAll') }}
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-700 transition-colors hover:border-primary-400 hover:text-primary-600 dark:border-dark-600 dark:bg-dark-800 dark:text-gray-200 dark:hover:border-primary-500 dark:hover:text-primary-300"
+                data-testid="async-seedance-resolutions-720p-only"
+                @click="select720pOnlySeedanceResolutions"
+              >
+                {{ t('admin.accounts.asyncAccount.seedanceResolutions.only720p') }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="resolutionMinGuardHint"
+            class="mt-2 flex items-center gap-1.5 rounded-md border border-amber-200/80 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-200"
+            data-testid="async-seedance-resolutions-min-hint"
+          >
+            <Icon name="exclamationTriangle" size="xs" class="shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{{ resolutionMinGuardHint }}</span>
+          </div>
+
+          <div
+            class="mt-2.5 divide-y divide-gray-200/70 rounded-md border border-gray-200/70 bg-white dark:divide-dark-700 dark:border-dark-700 dark:bg-dark-800/70"
+          >
+            <div
+              v-for="model in selectedSeedanceModels"
+              :key="model"
+              class="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+              :data-testid="`async-seedance-resolution-row-${model}`"
+            >
+              <span class="font-mono text-xs font-medium text-gray-800 dark:text-gray-100">
+                {{ model }}
+              </span>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="res in getSeedanceModelResolutions(model)"
+                  :key="res"
+                  type="button"
+                  :data-testid="`async-seedance-resolution-toggle-${model}-${res}`"
+                  :aria-pressed="isSeedanceResolutionEnabled(model, res)"
+                  :title="
+                    isLastEnabledSeedanceResolution(model, res)
+                      ? t('admin.accounts.asyncAccount.seedanceResolutions.minOneRequired')
+                      : undefined
+                  "
+                  :class="[
+                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition-colors',
+                    isSeedanceResolutionEnabled(model, res)
+                      ? 'border-primary-500 bg-primary-50 text-primary-700 hover:bg-primary-100 dark:border-primary-500/70 dark:bg-primary-900/30 dark:text-primary-300 dark:hover:bg-primary-900/50'
+                      : 'border-gray-200 bg-gray-50 text-gray-400 hover:border-gray-300 hover:text-gray-600 dark:border-dark-600 dark:bg-dark-900/60 dark:text-gray-500 dark:hover:border-dark-500 dark:hover:text-gray-300'
+                  ]"
+                  @click="toggleSeedanceResolution(model, res)"
+                >
+                  <span
+                    :class="[
+                      'h-1.5 w-1.5 rounded-full',
+                      isSeedanceResolutionEnabled(model, res)
+                        ? 'bg-primary-500 dark:bg-primary-400'
+                        : 'bg-gray-300 dark:bg-dark-600'
+                    ]"
+                  />
+                  <span>{{ res }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <p class="mt-2 text-[11px] text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.asyncAccount.seedanceResolutions.disableModelHint') }}
+          </p>
+        </div>
+
         <!-- Collapsible Advanced Model Mapping -->
         <div
           v-if="selectedModels.length > 0"
@@ -570,6 +665,7 @@ import {
   getAsyncModelsByPlatformAndAdapter,
   getDefaultAsyncUpstreamModel,
   getModelsByPlatform,
+  getSeedanceModelResolutions,
   normalizeAsyncUpstreamAdapter,
   seedanceAsyncVideoModels,
   type ModelMappingEntry
@@ -653,6 +749,8 @@ const form = reactive<{
 })
 
 const selectedModels = ref<string[]>([])
+const modelResolutions = ref<Record<string, string[]>>({})
+const resolutionMinGuardHint = ref('')
 
 const asyncPlatformCards = computed(() => [
   {
@@ -789,6 +887,25 @@ const customSelectedModels = computed(() => {
   return selectedModels.value.filter((model) => !presetSet.has(model))
 })
 
+const selectedSeedanceModels = computed(() => {
+  if (form.platform !== 'async_video') return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const rawModel of selectedModels.value) {
+    const canonical = canonicalizeAsyncModelName(rawModel)
+    if (!canonical || seen.has(canonical)) continue
+    if (getSeedanceModelResolutions(canonical).length > 0) {
+      seen.add(canonical)
+      result.push(canonical)
+    }
+  }
+  return result
+})
+
+const showSeedanceResolutionsPanel = computed(
+  () => form.platform === 'async_video' && selectedSeedanceModels.value.length > 0
+)
+
 const apiKeyPlaceholder = computed(() => {
   if (!isEditMode.value) {
     return t('admin.accounts.asyncAccount.apiKeyPlaceholder')
@@ -803,6 +920,134 @@ const apiKeyPlaceholder = computed(() => {
 function normalizeNonNegativeNumber(value: unknown, fallback = 0): number {
   const num = Number(value)
   return Number.isFinite(num) && num >= 0 ? num : fallback
+}
+
+function normalizeResolutionValue(raw: string): string {
+  const normalized = raw.trim().toLowerCase()
+  switch (normalized) {
+    case '480':
+    case '480p':
+    case 'sd':
+      return '480p'
+    case '720':
+    case '720p':
+    case 'hd':
+      return '720p'
+    case '1080':
+    case '1080p':
+    case 'fhd':
+    case 'full_hd':
+    case 'full-hd':
+      return '1080p'
+    case '4k':
+    case '2160':
+    case '2160p':
+    case 'uhd':
+      return '4k'
+    default:
+      return normalized
+  }
+}
+
+function normalizeModelResolutionsForModel(model: string, rawList: unknown): string[] | null {
+  const allowed = getSeedanceModelResolutions(model)
+  if (allowed.length === 0) return null
+  if (!Array.isArray(rawList)) return null
+  const chosenSet = new Set<string>()
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue
+    const normalized = normalizeResolutionValue(item)
+    if (normalized) {
+      chosenSet.add(normalized)
+    }
+  }
+  const ordered = allowed.filter((res) => chosenSet.has(res))
+  return ordered.length > 0 ? ordered : null
+}
+
+function syncModelResolutionsWithSelectedModels(): void {
+  if (form.platform !== 'async_video') {
+    modelResolutions.value = {}
+    return
+  }
+  const next: Record<string, string[]> = {}
+  for (const model of selectedSeedanceModels.value) {
+    const allowed = getSeedanceModelResolutions(model)
+    if (allowed.length === 0) continue
+    const existing = normalizeModelResolutionsForModel(model, modelResolutions.value[model])
+    next[model] = existing ?? [...allowed]
+  }
+  modelResolutions.value = next
+}
+
+function getEnabledSeedanceResolutions(model: string): string[] {
+  const allowed = getSeedanceModelResolutions(model)
+  if (allowed.length === 0) return []
+  const current = normalizeModelResolutionsForModel(model, modelResolutions.value[model])
+  return current ?? [...allowed]
+}
+
+function isSeedanceResolutionEnabled(model: string, resolution: string): boolean {
+  return getEnabledSeedanceResolutions(model).includes(resolution)
+}
+
+function isLastEnabledSeedanceResolution(model: string, resolution: string): boolean {
+  const enabled = getEnabledSeedanceResolutions(model)
+  return enabled.length === 1 && enabled[0] === resolution
+}
+
+function toggleSeedanceResolution(model: string, resolution: string): void {
+  const allowed = getSeedanceModelResolutions(model)
+  if (!allowed.includes(resolution)) return
+
+  const current = getEnabledSeedanceResolutions(model)
+  const exists = current.includes(resolution)
+
+  if (exists) {
+    if (current.length <= 1) {
+      const guardMessage = t('admin.accounts.asyncAccount.seedanceResolutions.minOneRequired')
+      resolutionMinGuardHint.value = guardMessage
+      appStore.showWarning?.(guardMessage)
+      return
+    }
+    resolutionMinGuardHint.value = ''
+    const nextList = allowed.filter((res) => res !== resolution && current.includes(res))
+    modelResolutions.value = {
+      ...modelResolutions.value,
+      [model]: nextList
+    }
+    return
+  }
+
+  resolutionMinGuardHint.value = ''
+  const nextSet = new Set([...current, resolution])
+  modelResolutions.value = {
+    ...modelResolutions.value,
+    [model]: allowed.filter((res) => nextSet.has(res))
+  }
+}
+
+function selectAllSeedanceResolutions(): void {
+  resolutionMinGuardHint.value = ''
+  const next: Record<string, string[]> = {}
+  for (const model of selectedSeedanceModels.value) {
+    const allowed = getSeedanceModelResolutions(model)
+    if (allowed.length > 0) {
+      next[model] = [...allowed]
+    }
+  }
+  modelResolutions.value = next
+}
+
+function select720pOnlySeedanceResolutions(): void {
+  resolutionMinGuardHint.value = ''
+  const next: Record<string, string[]> = {}
+  for (const model of selectedSeedanceModels.value) {
+    const allowed = getSeedanceModelResolutions(model)
+    if (allowed.length === 0) continue
+    next[model] = allowed.includes('720p') ? ['720p'] : [allowed[0]]
+  }
+  modelResolutions.value = next
 }
 
 function selectPlatform(platform: AsyncMediaPlatform): void {
@@ -820,7 +1065,10 @@ function selectPlatform(platform: AsyncMediaPlatform): void {
   adapterSwitchedNotice.value = false
   customUpstreamOverrides.value = {}
   advancedMappingExpanded.value = false
+  modelResolutions.value = {}
+  resolutionMinGuardHint.value = ''
   selectedModels.value = [...getAsyncModelsByPlatformAndAdapter(platform, 'default')]
+  syncModelResolutionsWithSelectedModels()
   form.groupIds = form.groupIds.filter((id) => {
     const group = props.groups.find((g) => g.id === id)
     return group?.platform === platform
@@ -938,6 +1186,9 @@ function selectUpstreamAdapter(adapter: AsyncUpstreamAdapter): void {
     }
   }
 
+  resolutionMinGuardHint.value = ''
+  syncModelResolutionsWithSelectedModels()
+
   if (isEditMode.value) {
     adapterSwitchedNotice.value = adapter !== hydratedUpstreamAdapter.value
   }
@@ -949,10 +1200,14 @@ function selectAllPresetModels(): void {
     next.add(model)
   }
   selectedModels.value = Array.from(next)
+  resolutionMinGuardHint.value = ''
+  syncModelResolutionsWithSelectedModels()
 }
 
 function clearSelectedModels(): void {
   selectedModels.value = []
+  resolutionMinGuardHint.value = ''
+  syncModelResolutionsWithSelectedModels()
 }
 
 function toggleModel(model: string, checked: boolean): void {
@@ -963,10 +1218,14 @@ function toggleModel(model: string, checked: boolean): void {
   } else {
     selectedModels.value = selectedModels.value.filter((item) => item !== model)
   }
+  resolutionMinGuardHint.value = ''
+  syncModelResolutionsWithSelectedModels()
 }
 
 function removeModel(model: string): void {
   selectedModels.value = selectedModels.value.filter((item) => item !== model)
+  resolutionMinGuardHint.value = ''
+  syncModelResolutionsWithSelectedModels()
 }
 
 function getDefaultUpstreamForModel(model: string): string {
@@ -1007,6 +1266,8 @@ function addCustomModel(): void {
   const canonical = canonicalizeAsyncModelName(trimmed)
   if (canonical && !selectedModels.value.includes(canonical)) {
     selectedModels.value = [...selectedModels.value, canonical]
+    resolutionMinGuardHint.value = ''
+    syncModelResolutionsWithSelectedModels()
   }
   customModelDraft.value = ''
 }
@@ -1024,7 +1285,10 @@ function resetCreateForm(platform: AsyncMediaPlatform): void {
   form.rateMultiplier = 1
   form.groupIds = []
   form.artifactDeliveryMode = 'follow_global'
+  modelResolutions.value = {}
+  resolutionMinGuardHint.value = ''
   selectedModels.value = [...getAsyncModelsByPlatformAndAdapter(platform, 'default')]
+  syncModelResolutionsWithSelectedModels()
   preservedExtraMappings.value = []
   customUpstreamOverrides.value = {}
   advancedMappingExpanded.value = false
@@ -1104,6 +1368,27 @@ function hydrateFromAccount(account: Account): void {
   preservedExtraMappings.value = extraMappings
   customUpstreamOverrides.value = upstreamOverrides
   advancedMappingExpanded.value = Object.keys(upstreamOverrides).length > 0
+
+  const hydratedResolutions: Record<string, string[]> = {}
+  const rawModelResolutions = asyncConfig.model_resolutions
+  if (
+    platform === 'async_video' &&
+    rawModelResolutions &&
+    typeof rawModelResolutions === 'object'
+  ) {
+    for (const [rawKey, rawValues] of Object.entries(rawModelResolutions)) {
+      const canonicalKey = canonicalizeAsyncModelName(rawKey)
+      if (!canonicalKey) continue
+      const normalized = normalizeModelResolutionsForModel(canonicalKey, rawValues)
+      if (!normalized) continue
+      if (rawKey.trim().toLowerCase() === canonicalKey || !hydratedResolutions[canonicalKey]) {
+        hydratedResolutions[canonicalKey] = normalized
+      }
+    }
+  }
+  modelResolutions.value = hydratedResolutions
+  resolutionMinGuardHint.value = ''
+  syncModelResolutionsWithSelectedModels()
 }
 
 watch(
@@ -1119,8 +1404,33 @@ watch(
   { immediate: true }
 )
 
+function buildSeedanceModelResolutions(): Record<string, string[]> | undefined {
+  if (form.platform !== 'async_video' || selectedSeedanceModels.value.length === 0) {
+    return undefined
+  }
+  const result: Record<string, string[]> = {}
+  for (const model of selectedSeedanceModels.value) {
+    const allowed = getSeedanceModelResolutions(model)
+    if (allowed.length === 0) continue
+    const enabled = getEnabledSeedanceResolutions(model)
+    result[model] = enabled.length > 0 ? [...enabled] : [...allowed]
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
 function buildAsyncConfig(): AsyncAccountConfig {
-  if (form.platform === 'async_video' || form.platform === 'async_image') {
+  if (form.platform === 'async_video') {
+    const config: AsyncAccountConfig = {
+      upstream_adapter: form.upstreamAdapter,
+      artifact_delivery_mode: form.artifactDeliveryMode
+    }
+    const resolutions = buildSeedanceModelResolutions()
+    if (resolutions) {
+      config.model_resolutions = resolutions
+    }
+    return config
+  }
+  if (form.platform === 'async_image') {
     return {
       upstream_adapter: form.upstreamAdapter,
       artifact_delivery_mode: form.artifactDeliveryMode

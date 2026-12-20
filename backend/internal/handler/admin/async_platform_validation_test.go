@@ -419,3 +419,152 @@ func TestAccountAndGroupHandler_NewtokenAdapterAndPerTokenPricingRoundtrip(t *te
 		require.Contains(t, rec.Body.String(), `"without_video_input_price_per_million_tokens":28`)
 	})
 }
+
+type asyncVideoAccountRepoStub struct {
+	service.AdminAccountRepository
+	stored *service.Account
+}
+
+func (r *asyncVideoAccountRepoStub) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	if r.stored == nil || r.stored.ID != id {
+		return nil, service.ErrAccountNotFound
+	}
+	cp := *r.stored
+	return &cp, nil
+}
+
+func (r *asyncVideoAccountRepoStub) Update(_ context.Context, acc *service.Account) error {
+	cp := *acc
+	r.stored = &cp
+	return nil
+}
+
+func (r *asyncVideoAccountRepoStub) UpdateWithAccountBillingSettings(_ context.Context, acc *service.Account, _ service.AccountBillingSettingsUpdate) error {
+	cp := *acc
+	r.stored = &cp
+	return nil
+}
+
+func TestAccountHandler_CreateAndUpdateAsyncVideoModelResolutions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("create_normalizes_valid_and_rejects_invalid_model_resolutions", func(t *testing.T) {
+		stub := newStubAdminService()
+		handler := NewAccountHandler(stub, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		router := gin.New()
+		router.POST("/accounts", handler.Create)
+
+		goodBody := `{
+			"name":"seedance-res-create",
+			"platform":"async_video",
+			"type":"apikey",
+			"credentials":{"api_key":"sk-nt","base_url":"https://api.example.com"},
+			"extra":{
+				"async_config":{
+					"artifact_delivery_mode":"follow_global",
+					"upstream_adapter":"newtoken",
+					"model_resolutions":{
+						"doubao-seedance-2-6-261215":["4K","720p","4k"],
+						"sdj-2.6-flash":["1080P","720p"]
+					}
+				}
+			}
+		}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/accounts", bytes.NewBufferString(goodBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Len(t, stub.createdAccounts, 1)
+
+		cfg, err := service.ParseAndNormalizeAsyncAccountConfig(service.PlatformAsyncVideo, stub.createdAccounts[0].Extra[service.AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{
+			"seedance-2.6":       {"720p", "4k"},
+			"seedance-2.6-flash": {"720p", "1080p"},
+		}, cfg.ModelResolutions)
+
+		for _, badBody := range []string{
+			// Empty resolution slice
+			`{"name":"bad-empty","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6":[]}}}}`,
+			// Unsupported 480p on seedance-2.6-flash
+			`{"name":"bad-480p","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6-flash":["480p"]}}}}`,
+			// Unsupported 4k on seedance-2.6-flash
+			`{"name":"bad-4k","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6-flash":["720p","4k"]}}}}`,
+		} {
+			rec = httptest.NewRecorder()
+			req = httptest.NewRequest(http.MethodPost, "/accounts", bytes.NewBufferString(badBody))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusBadRequest, rec.Code, badBody+": "+rec.Body.String())
+		}
+	})
+
+	t.Run("update_normalizes_valid_and_rejects_invalid_model_resolutions", func(t *testing.T) {
+		accRepo := &asyncVideoAccountRepoStub{
+			stored: &service.Account{
+				ID:          42,
+				Name:        "seedance-res-update",
+				Platform:    service.PlatformAsyncVideo,
+				Type:        service.AccountTypeAPIKey,
+				Status:      service.StatusActive,
+				Schedulable: true,
+				Credentials: map[string]any{"api_key": "sk-vid", "base_url": "https://api.example.com"},
+				Extra: map[string]any{
+					service.AsyncAccountConfigExtraKey: map[string]any{
+						"artifact_delivery_mode": service.AsyncArtifactDeliveryFollowGlobal,
+						"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
+					},
+				},
+			},
+		}
+		realAdminSvc := service.NewAdminService(
+			nil, nil, nil, accRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		)
+		handler := NewAccountHandler(realAdminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		router := gin.New()
+		router.PUT("/accounts/:id", handler.Update)
+
+		// Valid update normalizes alias and orders resolutions
+		goodUpdate := `{
+			"extra":{
+				"async_config":{
+					"artifact_delivery_mode":"passthrough",
+					"upstream_adapter":"newtoken",
+					"model_resolutions":{
+						"sdj-2.5":["4k","480P","720p"]
+					}
+				}
+			}
+		}`
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/accounts/42", bytes.NewBufferString(goodUpdate))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		cfg, err := service.ParseAndNormalizeAsyncAccountConfig(service.PlatformAsyncVideo, accRepo.stored.Extra[service.AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{
+			"seedance-2.5": {"480p", "720p", "4k"},
+		}, cfg.ModelResolutions)
+
+		// Invalid updates rejected with 400 and do not overwrite stored config
+		for _, badUpdate := range []string{
+			`{"extra":{"async_config":{"model_resolutions":{"seedance-2.5":[]}}}}`,
+			`{"extra":{"async_config":{"model_resolutions":{"seedance-2.6-flash":["4k"]}}}}`,
+			`{"extra":{"async_config":{"model_resolutions":{"seedream-5.5":["1K"]}}}}`,
+		} {
+			rec = httptest.NewRecorder()
+			req = httptest.NewRequest(http.MethodPut, "/accounts/42", bytes.NewBufferString(badUpdate))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusBadRequest, rec.Code, badUpdate+": "+rec.Body.String())
+		}
+
+		// Stored config remained intact after rejected updates
+		cfgAfter, err := service.ParseAndNormalizeAsyncAccountConfig(service.PlatformAsyncVideo, accRepo.stored.Extra[service.AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.Equal(t, []string{"480p", "720p", "4k"}, cfgAfter.EffectiveModelResolutions("seedance-2.5"))
+	})
+}

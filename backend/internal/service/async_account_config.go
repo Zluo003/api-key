@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -50,11 +51,91 @@ const (
 // AsyncAccountConfig stores per-account pricing and artifact delivery configuration
 // for async_video / async_audio / async_image accounts (in account.extra["async_config"]).
 type AsyncAccountConfig struct {
-	ArtifactDeliveryMode string             `json:"artifact_delivery_mode"`
-	UpstreamAdapter      string             `json:"upstream_adapter,omitempty"`
-	VideoPricing         *AsyncVideoPricing `json:"video_pricing,omitempty"`
-	AudioPricing         *AsyncAudioPricing `json:"audio_pricing,omitempty"`
-	ImagePricing         *AsyncImagePricing `json:"image_pricing,omitempty"`
+	ArtifactDeliveryMode string              `json:"artifact_delivery_mode"`
+	UpstreamAdapter      string              `json:"upstream_adapter,omitempty"`
+	ModelResolutions     map[string][]string `json:"model_resolutions,omitempty"`
+	VideoPricing         *AsyncVideoPricing  `json:"video_pricing,omitempty"`
+	AudioPricing         *AsyncAudioPricing  `json:"audio_pricing,omitempty"`
+	ImagePricing         *AsyncImagePricing  `json:"image_pricing,omitempty"`
+}
+
+// EffectiveModelResolutions returns the enabled resolutions (in spec.Resolutions canonical order)
+// for a known async video model. Legacy accounts without model_resolutions configured fall back
+// to a fresh copy of spec.Resolutions. Returns nil for unknown or non-video models.
+func (c *AsyncAccountConfig) EffectiveModelResolutions(model string) []string {
+	spec, ok := LookupAsyncModelSpec(model)
+	if !ok || spec.MediaType != AsyncMediaTypeVideo || len(spec.Resolutions) == 0 {
+		return nil
+	}
+	if c != nil && len(c.ModelResolutions) > 0 {
+		rawResolutions, exists := c.ModelResolutions[spec.Name]
+		if !exists {
+			for _, rawKey := range sortedCanonicalPriorityKeys(c.ModelResolutions) {
+				if CanonicalizeAsyncModelName(rawKey) == spec.Name {
+					rawResolutions = c.ModelResolutions[rawKey]
+					exists = true
+				}
+			}
+		}
+		if exists {
+			seen := make(map[string]struct{}, len(rawResolutions))
+			for _, rawRes := range rawResolutions {
+				res := strings.ToLower(strings.TrimSpace(rawRes))
+				if res != "" {
+					seen[res] = struct{}{}
+				}
+			}
+			ordered := make([]string, 0, len(spec.Resolutions))
+			for _, specRes := range spec.Resolutions {
+				if _, ok := seen[specRes]; ok {
+					ordered = append(ordered, specRes)
+				}
+			}
+			if len(ordered) > 0 {
+				return ordered
+			}
+		}
+	}
+	return append([]string(nil), spec.Resolutions...)
+}
+
+// IsModelResolutionSupported reports whether resolution is enabled for model under this config.
+// Unknown / custom models (without a built-in video spec) return true to avoid false rejections.
+func (c *AsyncAccountConfig) IsModelResolutionSupported(model, resolution string) bool {
+	spec, ok := LookupAsyncModelSpec(model)
+	if !ok || spec.MediaType != AsyncMediaTypeVideo || len(spec.Resolutions) == 0 {
+		return true
+	}
+	normRes := strings.ToLower(strings.TrimSpace(resolution))
+	if normalized, valid := NormalizeAsyncVideoResolution(normRes); valid {
+		normRes = normalized
+	}
+	return slices.Contains(c.EffectiveModelResolutions(spec.Name), normRes)
+}
+
+// unionAsyncAccountModelResolutions aggregates the enabled resolutions across accounts for a given
+// async video model, returning them deduplicated in spec.Resolutions order (480p -> 720p -> 1080p -> 4k).
+func unionAsyncAccountModelResolutions(model string, accounts []*Account) []string {
+	spec, ok := LookupAsyncModelSpec(model)
+	if !ok || spec.MediaType != AsyncMediaTypeVideo || len(spec.Resolutions) == 0 || len(accounts) == 0 {
+		return nil
+	}
+	union := make(map[string]struct{}, len(spec.Resolutions))
+	for _, acc := range accounts {
+		for _, res := range acc.EffectiveAsyncModelResolutions(spec.Name) {
+			union[res] = struct{}{}
+		}
+	}
+	if len(union) == 0 {
+		return nil
+	}
+	ordered := make([]string, 0, len(union))
+	for _, specRes := range spec.Resolutions {
+		if _, exists := union[specRes]; exists {
+			ordered = append(ordered, specRes)
+		}
+	}
+	return ordered
 }
 
 // EffectiveUpstreamAdapter returns the normalized upstream adapter for async_video
@@ -257,6 +338,49 @@ func normalizeAndValidateAsyncAccountConfig(platform string, cfg *AsyncAccountCo
 				AsyncVideoUpstreamAdapterOairegbox,
 			)
 		}
+	}
+
+	if platform != PlatformAsyncVideo {
+		cfg.ModelResolutions = nil
+	} else if len(cfg.ModelResolutions) == 0 {
+		cfg.ModelResolutions = nil
+	} else {
+		normalized := make(map[string][]string, len(cfg.ModelResolutions))
+		for _, rawKey := range sortedCanonicalPriorityKeys(cfg.ModelResolutions) {
+			modelKey := CanonicalizeAsyncModelName(rawKey)
+			if modelKey == "" {
+				return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
+					"model_resolutions contains an empty model key")
+			}
+			spec, ok := LookupAsyncModelSpec(modelKey)
+			if !ok || spec.MediaType != AsyncMediaTypeVideo || len(spec.Resolutions) == 0 {
+				return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
+					"unsupported video model %q in model_resolutions", rawKey)
+			}
+			rawResolutions := cfg.ModelResolutions[rawKey]
+			if len(rawResolutions) == 0 {
+				return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
+					"model_resolutions.%s must enable at least 1 resolution", spec.Name)
+			}
+			seen := make(map[string]struct{}, len(rawResolutions))
+			for _, rawRes := range rawResolutions {
+				res := strings.ToLower(strings.TrimSpace(rawRes))
+				if !slices.Contains(spec.Resolutions, res) {
+					return infraerrors.Newf(http.StatusBadRequest, "INVALID_ASYNC_ACCOUNT_CONFIG",
+						"unsupported resolution %q for model %q in model_resolutions (allowed: %s)",
+						rawRes, spec.Name, strings.Join(spec.Resolutions, ", "))
+				}
+				seen[res] = struct{}{}
+			}
+			ordered := make([]string, 0, len(seen))
+			for _, specRes := range spec.Resolutions {
+				if _, exists := seen[specRes]; exists {
+					ordered = append(ordered, specRes)
+				}
+			}
+			normalized[spec.Name] = ordered
+		}
+		cfg.ModelResolutions = normalized
 	}
 
 	if cfg.VideoPricing != nil {

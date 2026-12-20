@@ -1932,6 +1932,14 @@ export default {
           customCount: '{count} 项自定义',
           resetDefault: '恢复默认映射'
         },
+        seedanceResolutions: {
+          title: 'Seedance 分辨率启用配置',
+          description: '为每个已勾选的 Seedance 模型配置当前账号启用的分辨率；未勾选的分辨率下游调用时将被直接拦截并返回「该分组不支持此分辨率」。',
+          selectAll: '全部启用',
+          only720p: '仅 720p',
+          minOneRequired: '每个已启用模型至少保留 1 个分辨率',
+          disableModelHint: '每个已启用模型至少保留 1 个分辨率；如需彻底禁用某模型，请取消勾选上方对应模型复选框。'
+        },
         apiKeyPlaceholder: '输入上游 API Key',
         apiKeyConfiguredPlaceholder: '已配置（留空则保持原有 API Key 不变）',
         apiKeyEditHint: '编辑时留空将保留原凭据，仅在需要更换密钥时填写。',

@@ -356,7 +356,14 @@ func isAsyncImageTaskRead(method, path string) bool {
 }
 
 func isAsyncMediaTaskReadPath(path string) bool {
-	// 异步任务状态查询与产物下载仅读取已提交任务，不应因提交后余额归零而拦截。
+	// 异步任务状态查询、任务列表查询与产物下载仅读取已提交任务，不应因提交后余额归零而拦截。
+	switch path {
+	case "/api/v3/contents/generations/tasks",
+		"/v3/contents/generations/tasks",
+		"/v1/contents/generations/tasks",
+		"/contents/generations/tasks":
+		return true
+	}
 	for _, prefix := range []string{
 		"/v1/images/tasks/",
 		"/images/tasks/",

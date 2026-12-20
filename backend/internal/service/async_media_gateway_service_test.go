@@ -3121,3 +3121,287 @@ func TestAsyncMediaGatewayService_VideoOptionalFallbackTimeout_2Hours(t *testing
 	require.InDelta(t, 98.4, billingRepo.balance[10], 1e-8)
 	require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
 }
+
+func assertNoAsyncResolutionInternalLeak(t *testing.T, msg string) {
+	t.Helper()
+	lower := strings.ToLower(msg)
+	for _, forbidden := range []string{"newtoken", "maitoken", "oairegbox", "upstream_adapter", "account_id", "账号"} {
+		require.NotContains(t, lower, forbidden, "error message must never leak %q: %s", forbidden, msg)
+	}
+}
+
+func TestAsyncMediaGatewayService_AccountModelResolutionRoutingAndRejection(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(810)
+
+	pricingCfg := &AsyncGroupPricingConfig{
+		VideoModelPrices: map[string]*AsyncVideoPricing{
+			"seedance-2.6": {
+				WithoutVideoInputPricePerSec: AsyncPricePtr(0.3),
+			},
+			"seedance-2.5": {
+				WithoutVideoInputPricePerSec: AsyncPricePtr(0.3),
+			},
+		},
+	}
+	groupRepo := &fakeAsyncGroupRepo{
+		groups: map[int64]*Group{
+			groupID: {
+				ID:                 groupID,
+				Platform:           PlatformAsyncVideo,
+				RateMultiplier:     1.0,
+				AsyncPricingConfig: pricingCfg,
+			},
+		},
+	}
+
+	t.Run("single_account_720p_only_allows_720p_and_rejects_1080p_4k_and_draft_480p", func(t *testing.T) {
+		taskRepo := newMemAsyncMediaTaskRepo()
+		billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{10: 100.0})
+		acc := &Account{
+			ID: 1001, Name: "acc-720-only", Platform: PlatformAsyncVideo, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Priority: 1,
+			Credentials: map[string]any{"api_key": "sk-720", "base_url": "https://upstream.example.com"},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+					"upstream_adapter":       AsyncVideoUpstreamAdapterNewtoken,
+					"model_resolutions": map[string]any{
+						"seedance-2.6": []string{"720p"},
+						"seedance-2.5": []string{"720p"},
+					},
+				},
+			},
+		}
+
+		var upstreamCalls int
+		upstream := &fakeHTTPUpstream{
+			doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+				upstreamCalls++
+				return jsonHTTPResponse(http.StatusOK, map[string]any{"id": fmt.Sprintf("up_%d", upstreamCalls), "status": "queued"}), nil
+			},
+		}
+		svc := NewAsyncMediaGatewayService(taskRepo, billingRepo, nil, nil, newFakeAsyncAccountRepo(acc), groupRepo, nil, nil, nil, upstream, nil)
+
+		// 1. 720p succeeds
+		task, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"seedance-2.6","prompt":"ok 720p","resolution":"720p","duration":5}`),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, task)
+		require.Equal(t, 1, upstreamCalls)
+		balAfterOK := billingRepo.balance[10]
+		frozenAfterOK := billingRepo.frozen[10]
+
+		// 2. 1080p / 4k on unified & Volc official adapters + seedance-2.5 draft=true (resolved to 480p)
+		rejectCases := []struct {
+			name            string
+			requiredAdapter string
+			body            string
+			expectModel     string
+			expectRes       string
+		}{
+			{
+				name:            "unified_1080p",
+				requiredAdapter: "",
+				body:            `{"model":"seedance-2.6","prompt":"reject 1080p","resolution":"1080p","duration":5}`,
+				expectModel:     "seedance-2.6",
+				expectRes:       "1080p",
+			},
+			{
+				name:            "official_4k",
+				requiredAdapter: AsyncVideoUpstreamAdapterNewtoken,
+				body:            `{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"reject 4k"}],"resolution":"4k","duration":5}`,
+				expectModel:     "seedance-2.6",
+				expectRes:       "4k",
+			},
+			{
+				name:            "seedance_2_5_draft_true_480p",
+				requiredAdapter: "",
+				body:            `{"model":"seedance-2.5","prompt":"draft mode","draft":true,"duration":5}`,
+				expectModel:     "seedance-2.5",
+				expectRes:       "480p",
+			},
+		}
+		for _, tc := range rejectCases {
+			t.Run(tc.name, func(t *testing.T) {
+				callsBefore := upstreamCalls
+				res, submitErr := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+					UserID: 10, APIKeyID: 20, GroupID: &groupID,
+					RequiredUpstreamAdapter: tc.requiredAdapter,
+					RawBody:                 []byte(tc.body),
+				})
+				require.Nil(t, res)
+				require.Error(t, submitErr)
+				var valErr *AsyncMediaValidationError
+				require.ErrorAs(t, submitErr, &valErr)
+				require.Equal(t, "invalid_resolution", valErr.Code)
+				require.Contains(t, valErr.Message, "该分组不支持此分辨率")
+				require.Contains(t, valErr.Message, tc.expectModel)
+				require.Contains(t, valErr.Message, tc.expectRes)
+				require.Contains(t, valErr.Message, "720p")
+				assertNoAsyncResolutionInternalLeak(t, valErr.Message)
+				require.Equal(t, callsBefore, upstreamCalls, "must not call upstream when resolution rejected")
+				require.InDelta(t, balAfterOK, billingRepo.balance[10], 1e-8, "must not deduct balance")
+				require.InDelta(t, frozenAfterOK, billingRepo.frozen[10], 1e-8, "must not freeze balance")
+			})
+		}
+	})
+
+	t.Run("multi_account_same_group_splits_by_resolution", func(t *testing.T) {
+		taskRepo := newMemAsyncMediaTaskRepo()
+		billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{10: 100.0})
+		accA := &Account{
+			ID: 2001, Name: "acc-a-720", Platform: PlatformAsyncVideo, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Priority: 1,
+			Credentials: map[string]any{"api_key": "sk-a", "base_url": "https://acc-a.example.com"},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+					"model_resolutions": map[string]any{
+						"seedance-2.5": []string{"720p"},
+					},
+				},
+			},
+		}
+		accB := &Account{
+			ID: 2002, Name: "acc-b-1080-4k", Platform: PlatformAsyncVideo, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Priority: 5,
+			Credentials: map[string]any{"api_key": "sk-b", "base_url": "https://acc-b.example.com"},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+					"model_resolutions": map[string]any{
+						"seedance-2.5": []string{"1080p", "4k"},
+					},
+				},
+			},
+		}
+
+		var hosts []string
+		upstream := &fakeHTTPUpstream{
+			doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				return jsonHTTPResponse(http.StatusOK, map[string]any{"task_id": fmt.Sprintf("up_%d", len(hosts)), "status": "queued"}), nil
+			},
+		}
+		svc := NewAsyncMediaGatewayService(taskRepo, billingRepo, nil, nil, newFakeAsyncAccountRepo(accA, accB), groupRepo, nil, nil, nil, upstream, nil)
+
+		// 720p routes to Acc A
+		t720, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"seedance-2.5","prompt":"720p","resolution":"720p","duration":5}`),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, t720.AccountID)
+		require.Equal(t, accA.ID, *t720.AccountID)
+		require.Equal(t, "acc-a.example.com", hosts[len(hosts)-1])
+
+		// 1080p routes to Acc B (despite lower priority than Acc A)
+		t1080, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"seedance-2.5","prompt":"1080p","resolution":"1080p","duration":5}`),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, t1080.AccountID)
+		require.Equal(t, accB.ID, *t1080.AccountID)
+		require.Equal(t, "acc-b.example.com", hosts[len(hosts)-1])
+
+		// 4k also routes to Acc B
+		t4k, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"seedance-2.5","prompt":"4k","resolution":"4k","duration":5}`),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, t4k.AccountID)
+		require.Equal(t, accB.ID, *t4k.AccountID)
+		require.Equal(t, "acc-b.example.com", hosts[len(hosts)-1])
+
+		// 480p is disabled on both A and B -> rejected with union "720p, 1080p, 4k", no balance hold, no upstream request
+		balBefore := billingRepo.balance[10]
+		callsBefore := len(hosts)
+		_, err = svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"seedance-2.5","prompt":"480p","resolution":"480p","duration":5}`),
+		})
+		require.Error(t, err)
+		var valErr *AsyncMediaValidationError
+		require.ErrorAs(t, err, &valErr)
+		require.Equal(t, "invalid_resolution", valErr.Code)
+		require.Contains(t, valErr.Message, "该分组不支持此分辨率")
+		require.Contains(t, valErr.Message, "720p, 1080p, 4k")
+		assertNoAsyncResolutionInternalLeak(t, valErr.Message)
+		require.Equal(t, callsBefore, len(hosts))
+		require.InDelta(t, balBefore, billingRepo.balance[10], 1e-8)
+	})
+
+	t.Run("mixed_adapter_group_official_endpoint_only_considers_newtoken_resolutions", func(t *testing.T) {
+		taskRepo := newMemAsyncMediaTaskRepo()
+		billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{10: 100.0})
+		defaultAcc := &Account{
+			ID: 3001, Name: "default-4k", Platform: PlatformAsyncVideo, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Priority: 1,
+			Credentials: map[string]any{"api_key": "sk-def", "base_url": "https://default.example.com"},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+					"upstream_adapter":       AsyncVideoUpstreamAdapterDefault,
+					"model_resolutions": map[string]any{
+						"seedance-2.6": []string{"720p", "1080p", "4k"},
+					},
+				},
+			},
+		}
+		ntAcc := &Account{
+			ID: 3002, Name: "official-720-only", Platform: PlatformAsyncVideo, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Priority: 5,
+			Credentials: map[string]any{"api_key": "sk-nt", "base_url": "https://official.example.com"},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+					"upstream_adapter":       AsyncVideoUpstreamAdapterNewtoken,
+					"model_resolutions": map[string]any{
+						"seedance-2.6": []string{"720p"},
+					},
+				},
+			},
+		}
+
+		var hosts []string
+		upstream := &fakeHTTPUpstream{
+			doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				return jsonHTTPResponse(http.StatusOK, map[string]any{"id": fmt.Sprintf("up_%d", len(hosts)), "status": "queued"}), nil
+			},
+		}
+		svc := NewAsyncMediaGatewayService(taskRepo, billingRepo, nil, nil, newFakeAsyncAccountRepo(defaultAcc, ntAcc), groupRepo, nil, nil, nil, upstream, nil)
+
+		// Volc official protocol requesting 4k must reject (newtoken account only allows 720p)
+		_, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RequiredUpstreamAdapter: AsyncVideoUpstreamAdapterNewtoken,
+			RawBody:                 []byte(`{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"4k official"}],"resolution":"4k","duration":5}`),
+		})
+		require.Error(t, err)
+		var valErr *AsyncMediaValidationError
+		require.ErrorAs(t, err, &valErr)
+		require.Equal(t, "invalid_resolution", valErr.Code)
+		require.Contains(t, valErr.Message, "该分组不支持此分辨率")
+		require.Contains(t, valErr.Message, "当前分组支持：720p")
+		assertNoAsyncResolutionInternalLeak(t, valErr.Message)
+		require.Empty(t, hosts)
+		require.InDelta(t, 100.0, billingRepo.balance[10], 1e-8)
+		require.InDelta(t, 0.0, billingRepo.frozen[10], 1e-8)
+
+		// Unified protocol requesting 4k succeeds via default account
+		tUnified, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID: 10, APIKeyID: 20, GroupID: &groupID,
+			RawBody: []byte(`{"model":"seedance-2.6","prompt":"4k unified","resolution":"4k","duration":5}`),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, tUnified.AccountID)
+		require.Equal(t, defaultAcc.ID, *tUnified.AccountID)
+		require.Equal(t, []string{"default.example.com"}, hosts)
+	})
+}

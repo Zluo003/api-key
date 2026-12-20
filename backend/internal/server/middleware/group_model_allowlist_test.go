@@ -500,3 +500,96 @@ func TestGroupModelAllowlistDuplicateIdenticalModelsAllowed(t *testing.T) {
 		t.Fatalf("expected handler to run once, got %v", *calls)
 	}
 }
+
+func TestGroupModelAllowlistAsyncPlatformsAcceptVolcengineOfficialAndCanonicalIDs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newAsyncRouter := func(platform string, allowedModels ...string) (*gin.Engine, *[]string) {
+		router := gin.New()
+		var calls []string
+		router.Use(func(c *gin.Context) {
+			c.Set(string(ContextKeyAPIKey), &service.APIKey{
+				Group: &service.Group{
+					Platform: platform,
+					ModelAllowlist: service.GroupModelAllowlist{
+						Enabled: true,
+						Models:  allowedModels,
+					},
+				},
+			})
+			c.Next()
+		})
+		router.Use(GroupModelAllowlist())
+		for _, p := range []string{
+			"/api/v3/contents/generations/tasks",
+			"/v3/contents/generations/tasks",
+			"/v1/contents/generations/tasks",
+			"/contents/generations/tasks",
+			"/v1/videos",
+			"/v1/images/tasks",
+			"/v1/audio/generations",
+		} {
+			path := p
+			router.POST(path, func(c *gin.Context) {
+				calls = append(calls, path)
+				c.Status(http.StatusOK)
+			})
+		}
+		return router, &calls
+	}
+
+	// 1. async_video 白名单配置标准名 seedance-2.6，传火山官方 ID doubao-seedance-2-6-261215（含大小写变体）与标准名均放行；
+	//    未在白名单的火山官方 ID doubao-seedance-2-0-260128 必须被 404 拒绝。
+	router, calls := newAsyncRouter(service.PlatformAsyncVideo, "seedance-2.6")
+	for _, tc := range []struct {
+		path  string
+		model string
+	}{
+		{"/api/v3/contents/generations/tasks", "doubao-seedance-2-6-261215"},
+		{"/v3/contents/generations/tasks", "DOUBAO-SEEDANCE-2-6-261215"},
+		{"/v1/contents/generations/tasks", "seedance-2.6"},
+		{"/contents/generations/tasks", "doubao-seedance-2-6-261215"},
+		{"/v1/videos", "doubao-seedance-2-6-261215"},
+	} {
+		w := doJSON(t, router, http.MethodPost, tc.path, `{"model":"`+tc.model+`","content":[{"type":"text","text":"sunrise"}]}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST %s with model %q should pass allowlist for seedance-2.6, got %d: %s", tc.path, tc.model, w.Code, w.Body.String())
+		}
+	}
+	if len(*calls) != 5 {
+		t.Fatalf("expected 5 allowed calls, got %d", len(*calls))
+	}
+
+	wBlocked := doJSON(t, router, http.MethodPost, "/api/v3/contents/generations/tasks", `{"model":"doubao-seedance-2-0-260128","content":[{"type":"text","text":"blocked"}]}`)
+	if wBlocked.Code != http.StatusNotFound {
+		t.Fatalf("unlisted doubao-seedance-2-0-260128 must be denied with 404, got %d: %s", wBlocked.Code, wBlocked.Body.String())
+	}
+
+	// 2. 全部 7 款 Seedance 模型在白名单配标准名时均放行对应火山官方 ID。
+	officialByCanonical := map[string]string{
+		"seedance-2.6-flash": "doubao-seedance-2-6-flash-261215",
+		"seedance-2.6":       "doubao-seedance-2-6-261215",
+		"seedance-2.5":       "doubao-seedance-2-5-260628",
+		"seedance-2.5-flash": "doubao-seedance-2-5-flash-261115",
+		"seedance-2.0":       "doubao-seedance-2-0-260128",
+		"seedance-2.0-fast":  "doubao-seedance-2-0-fast-260128",
+		"seedance-2.0-mini":  "doubao-seedance-2-0-mini-260615",
+	}
+	for canonical, official := range officialByCanonical {
+		r, _ := newAsyncRouter(service.PlatformAsyncVideo, canonical)
+		w := doJSON(t, r, http.MethodPost, "/api/v3/contents/generations/tasks", `{"model":"`+official+`"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("allowlist [%s] must allow official ID %s, got %d: %s", canonical, official, w.Code, w.Body.String())
+		}
+	}
+
+	// 3. async_image 与 async_audio 异步平台同样通过归一化别名放行。
+	imgRouter, _ := newAsyncRouter(service.PlatformAsyncImage, "muse-image-2.0")
+	if w := doJSON(t, imgRouter, http.MethodPost, "/v1/images/tasks", `{"model":"muse-image-2","prompt":"cat"}`); w.Code != http.StatusOK {
+		t.Fatalf("async_image allowlist [muse-image-2.0] should allow alias muse-image-2, got %d: %s", w.Code, w.Body.String())
+	}
+	audRouter, _ := newAsyncRouter(service.PlatformAsyncAudio, "seed-audio-1.5")
+	if w := doJSON(t, audRouter, http.MethodPost, "/v1/audio/generations", `{"model":"SEED-AUDIO-1.5","prompt":"hi"}`); w.Code != http.StatusOK {
+		t.Fatalf("async_audio allowlist [seed-audio-1.5] should allow case variant, got %d: %s", w.Code, w.Body.String())
+	}
+}

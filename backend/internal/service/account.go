@@ -1182,6 +1182,30 @@ func (a *Account) GetAsyncUpstreamAdapter() string {
 	}
 }
 
+// EffectiveAsyncModelResolutions returns the enabled resolutions (in spec order) for an async video
+// model on this account, falling back to the model spec's full resolution list when unconfigured.
+func (a *Account) EffectiveAsyncModelResolutions(model string) []string {
+	var cfg *AsyncAccountConfig
+	if a != nil && a.Platform == PlatformAsyncVideo {
+		if parsed, err := GetAsyncAccountConfig(a); err == nil {
+			cfg = parsed
+		}
+	}
+	return cfg.EffectiveModelResolutions(model)
+}
+
+// IsAsyncModelResolutionSupported reports whether this account supports resolution for model.
+// Legacy accounts without model_resolutions fall back to the model spec's full resolution list.
+func (a *Account) IsAsyncModelResolutionSupported(model, resolution string) bool {
+	var cfg *AsyncAccountConfig
+	if a != nil && a.Platform == PlatformAsyncVideo {
+		if parsed, err := GetAsyncAccountConfig(a); err == nil {
+			cfg = parsed
+		}
+	}
+	return cfg.IsModelResolutionSupported(model, resolution)
+}
+
 func asyncMappingSupportsModel(mapping map[string]string, requestedModel string) bool {
 	trimmed := strings.TrimSpace(requestedModel)
 	if trimmed == "" || len(mapping) == 0 {

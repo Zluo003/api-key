@@ -1962,6 +1962,14 @@ export default {
           customCount: '{count} custom',
           resetDefault: 'Reset to defaults'
         },
+        seedanceResolutions: {
+          title: 'Seedance Enabled Resolutions',
+          description: 'Configure which resolutions are enabled for each selected Seedance model on this account. Unchecked resolutions are rejected by the gateway as unsupported by this group.',
+          selectAll: 'Enable All',
+          only720p: '720p Only',
+          minOneRequired: 'Each enabled model must keep at least 1 resolution',
+          disableModelHint: 'Each enabled model must keep at least 1 resolution. To disable a model completely, uncheck it in Supported Models above.'
+        },
         apiKeyPlaceholder: 'Enter upstream API Key',
         apiKeyConfiguredPlaceholder: 'Configured (leave blank to keep existing API Key)',
         apiKeyEditHint: 'Leave blank while editing to preserve the existing credential.',

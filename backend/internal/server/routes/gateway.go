@@ -291,6 +291,13 @@ func RegisterGatewayRoutes(
 		}
 		h.OpenAIGateway.SeedanceTasks(c)
 	}
+	seedanceListHandler := func(c *gin.Context) {
+		if getGroupPlatform(c) == service.PlatformAsyncVideo && h.AsyncMediaGateway != nil {
+			h.AsyncMediaGateway.ListVideoArkTasks(c)
+			return
+		}
+		h.OpenAIGateway.SeedanceTasks(c)
+	}
 	seedanceGetHandler := func(c *gin.Context) {
 		if h.AsyncMediaGateway != nil && (getGroupPlatform(c) == service.PlatformAsyncVideo || h.AsyncMediaGateway.HasTask(c.Request.Context(), c.Param("task_id"))) {
 			h.AsyncMediaGateway.GetVideoArkTask(c)
@@ -549,6 +556,7 @@ func RegisterGatewayRoutes(
 	}
 	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
 		rootRoute(http.MethodPost, prefix+"/contents/generations/tasks", bodyLimit, seedanceCreateHandler)
+		rootRoute(http.MethodGet, prefix+"/contents/generations/tasks", bodyLimit, seedanceListHandler)
 		rootRoute(http.MethodGet, prefix+"/contents/generations/tasks/:task_id", bodyLimit, seedanceGetHandler)
 		rootRoute(http.MethodDelete, prefix+"/contents/generations/tasks/:task_id", bodyLimit, seedanceDeleteHandler)
 	}

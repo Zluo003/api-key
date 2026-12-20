@@ -279,3 +279,50 @@ func TestAsyncMediaTaskRepository_InputVideoDurationAndCrashRecoveryPoll(t *test
 	require.Len(t, pendingAfter, 1)
 	require.Equal(t, "vid_crash_failed", pendingAfter[0].TaskID)
 }
+
+func TestAsyncMediaTaskRepository_ExactModelFilterAndPagination(t *testing.T) {
+	repo := newAsyncMediaTaskTestRepo(t)
+	ctx := context.Background()
+
+	tasks := []*service.AsyncMediaTask{
+		{TaskID: "vid_26_1", MediaType: service.AsyncMediaTypeVideo, Platform: service.PlatformAsyncVideo, Model: "seedance-2.6", UserID: 301, Status: service.AsyncTaskStatusCompleted},
+		{TaskID: "vid_26_legacy", MediaType: service.AsyncMediaTypeVideo, Platform: service.PlatformAsyncVideo, Model: "sdj-2.6", UserID: 301, Status: service.AsyncTaskStatusCompleted},
+		{TaskID: "vid_26_flash", MediaType: service.AsyncMediaTypeVideo, Platform: service.PlatformAsyncVideo, Model: "seedance-2.6-flash", UserID: 301, Status: service.AsyncTaskStatusCompleted},
+		{TaskID: "vid_26_other_user", MediaType: service.AsyncMediaTypeVideo, Platform: service.PlatformAsyncVideo, Model: "seedance-2.6", UserID: 302, Status: service.AsyncTaskStatusCompleted},
+	}
+	for _, task := range tasks {
+		_, err := repo.Create(ctx, task)
+		require.NoError(t, err)
+	}
+
+	// Exact model filter matches seedance-2.6 and its legacy alias sdj-2.6 without matching seedance-2.6-flash or other users.
+	exactRes, err := repo.ListByUser(ctx, 301, service.AsyncMediaTaskListFilter{
+		Page:       1,
+		PageSize:   10,
+		MediaType:  service.AsyncMediaTypeVideo,
+		Model:      "seedance-2.6",
+		ModelExact: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), exactRes.Total)
+	exactIDs := make([]string, 0, len(exactRes.Items))
+	for _, item := range exactRes.Items {
+		exactIDs = append(exactIDs, item.TaskID)
+	}
+	require.ElementsMatch(t, []string{"vid_26_1", "vid_26_legacy"}, exactIDs)
+
+	// Non-exact (fuzzy) filter preserves existing contains-fold behavior for admin/user search.
+	fuzzyRes, err := repo.ListByUser(ctx, 301, service.AsyncMediaTaskListFilter{
+		Page:      1,
+		PageSize:  10,
+		MediaType: service.AsyncMediaTypeVideo,
+		Model:     "seedance-2.6",
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), fuzzyRes.Total)
+	fuzzyIDs := make([]string, 0, len(fuzzyRes.Items))
+	for _, item := range fuzzyRes.Items {
+		fuzzyIDs = append(fuzzyIDs, item.TaskID)
+	}
+	require.ElementsMatch(t, []string{"vid_26_1", "vid_26_flash"}, fuzzyIDs)
+}

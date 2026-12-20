@@ -67,18 +67,19 @@ type AsyncMediaTask struct {
 
 // AsyncMediaTaskListFilter 定义异步任务分页与多条件筛选参数。
 type AsyncMediaTaskListFilter struct {
-	Page      int
-	PageSize  int
-	MediaType string
-	Status    string
-	Model     string
-	TaskID    string
-	UserID    *int64
-	AccountID *int64
-	GroupID   *int64
-	APIKeyID  *int64
-	StartTime *time.Time
-	EndTime   *time.Time
+	Page       int
+	PageSize   int
+	MediaType  string
+	Status     string
+	Model      string
+	ModelExact bool
+	TaskID     string
+	UserID     *int64
+	AccountID  *int64
+	GroupID    *int64
+	APIKeyID   *int64
+	StartTime  *time.Time
+	EndTime    *time.Time
 }
 
 // AsyncMediaTaskListResult 表示异步任务分页查询结果。

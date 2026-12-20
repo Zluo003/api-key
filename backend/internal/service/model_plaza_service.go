@@ -518,6 +518,7 @@ func (s *ModelPlazaService) collectAsyncGroupModels(ctx context.Context, g *Grou
 
 	defaultModels := DefaultAsyncModelIDs(g.Platform)
 	enabledModels := make(map[string]struct{})
+	modelAccounts := make(map[string][]*Account)
 	legacyPricingAcc := make(map[string]*Account)
 
 	for i := range activeAccounts {
@@ -525,6 +526,9 @@ func (s *ModelPlazaService) collectAsyncGroupModels(ctx context.Context, g *Grou
 		accModels := extractAsyncAccountModels(acc, g.Platform, defaultModels)
 		for modelName := range accModels {
 			enabledModels[modelName] = struct{}{}
+			if g.Platform == PlatformAsyncVideo {
+				modelAccounts[modelName] = append(modelAccounts[modelName], acc)
+			}
 			if _, exists := legacyPricingAcc[modelName]; !exists && accountHasLegacyAsyncPricing(acc, g.Platform) {
 				legacyPricingAcc[modelName] = acc
 			}
@@ -557,7 +561,9 @@ func (s *ModelPlazaService) collectAsyncGroupModels(ctx context.Context, g *Grou
 		var resolutions []string
 		var durationRange string
 		if hasSpec {
-			if len(spec.Resolutions) > 0 {
+			if g.Platform == PlatformAsyncVideo && spec.MediaType == AsyncMediaTypeVideo && len(spec.Resolutions) > 0 {
+				resolutions = unionAsyncAccountModelResolutions(modelName, modelAccounts[modelName])
+			} else if len(spec.Resolutions) > 0 {
 				resolutions = append([]string(nil), spec.Resolutions...)
 			}
 			if mediaType == AsyncMediaTypeVideo && spec.MinDurationSec > 0 && spec.MaxDurationSec > 0 {
@@ -571,9 +577,13 @@ func (s *ModelPlazaService) collectAsyncGroupModels(ctx context.Context, g *Grou
 		case PlatformAsyncVideo:
 			vp := ResolveEffectiveAsyncVideoPricing(g, fallbackAcc, modelName)
 			if hasSpec && len(spec.Resolutions) > 0 && len(vp.ResolutionPrices) > 0 {
+				allowedRes := resolutions
+				if len(allowedRes) == 0 {
+					allowedRes = spec.Resolutions
+				}
 				filtered := make(map[string]VideoResolutionPricing, len(vp.ResolutionPrices))
 				for res, rp := range vp.ResolutionPrices {
-					if slices.Contains(spec.Resolutions, res) {
+					if slices.Contains(allowedRes, res) {
 						filtered[res] = rp
 					}
 				}

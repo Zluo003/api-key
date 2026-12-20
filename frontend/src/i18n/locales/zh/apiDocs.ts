@@ -1,7 +1,7 @@
 export default {
   apiDocs: {
     title: '接口文档',
-    description: '异步视频、音频、图片及 OpenAI 同步图片模型完整接入文档、实时分组价格与独立 Markdown 文档下载',
+    description: '异步视频、火山官方协议、音频、图片及 OpenAI 同步图片模型完整接入文档、实时分组价格与独立 Markdown 文档下载',
 
     sidebar: {
       heading: '模型接口文档目录',
@@ -12,6 +12,7 @@ export default {
       expandAll: '全部展开',
       groups: {
         video: '异步视频',
+        volcengine_official: '火山官方协议',
         audio: '异步音频',
         image: '异步图片',
         sync_image: '同步图片（OpenAI）',
@@ -20,6 +21,7 @@ export default {
 
     mediaTypes: {
       video: '异步视频',
+      volcengine_official: '火山官方协议',
       audio: '异步音频',
       image: '异步图片',
       sync_image: '同步图片（OpenAI）',
@@ -27,7 +29,9 @@ export default {
 
     header: {
       modelIdLabel: '标准模型 ID',
+      protocolIdLabel: '文档标识',
       modelFamilyLabel: '内置覆盖系列',
+      volcengineModelFamilyLabel: '覆盖火山官方模型 ID（7 款）',
       modelFamilyHint: '实际可用以 GET /v1/models 与模型广场为准',
       copyModelId: '复制模型 ID',
       downloadMd: '下载为 .md',
@@ -61,6 +65,10 @@ export default {
       syncModePerImage: '按图计费',
       syncModePerRequest: '按次计费',
       syncModeToken: 'Token 计费',
+      volcengineRuleBadge: 'Seedance 7 款模型实时报价',
+      volcengineFallbackNotice: '当前展示您可见的 Seedance 分组参考价；请注意仅「Seedance-官转」系列分组支持本火山官方协议，其他分组请改用统一视频接口 /v1/videos。',
+      volcengineModePerToken: '按百万 Token',
+      volcengineModePerSecond: '按秒计费',
       columns: {
         resolution: '分辨率',
         withoutVideo: '无参考视频（¥/秒）',
@@ -73,6 +81,10 @@ export default {
         syncModel: '模型名',
         syncBillingMode: '计费模式',
         syncEffectiveRate: '生效倍率',
+        volcengineModel: '模型（火山官方 ID / 标准名）',
+        volcengineBillingMode: '计费方式',
+        volcengineWithoutVideo: '无参考视频单价',
+        volcengineWithVideo: '含参考视频单价',
       },
       audioWithoutVideo: '无参考视频（text-reading / 无 video_urls）',
       audioWithVideo: '含参考视频（omni-dubbing + video_urls）',
@@ -89,6 +101,15 @@ export default {
       endpointsTitle: '接口协议概览',
       endpointsSubtitle: '点击路径可直接复制完整请求地址',
       compatPrefix: '兼容入口：',
+      modelMappingTitle: '覆盖 7 款 Seedance 模型对照表',
+      modelMappingSubtitle: '点击任意模型 ID 可一键复制；请求推荐传火山官方模型 ID，亦兼容标准名，响应体 model 统一归一化为标准模型名',
+      modelMappingColumns: {
+        officialId: '火山官方模型 ID（推荐）',
+        canonicalId: '标准模型 ID（响应归一化）',
+        resolutions: '支持分辨率',
+        duration: '时长范围',
+        capabilities: '核心能力与专属参数',
+      },
       ossTitle: '一体化推荐接入流程：参考素材自动直传 OSS → 提交任务',
       ossBadge: '一步集成 OSS 直传 · ≤ 50 MB（52,428,800 字节）',
       ossDesc: '提交携带本地参考素材的任务时，推荐在一次提交流程中自动串联：申请预签名（POST /v1/media/upload-presign，兼容 /v1/uploads/presign）→ 客户端直传 OSS 拿到 public_url → 自动带入任务参数提交 → 轮询状态 → 获取产物。',
@@ -147,6 +168,8 @@ export default {
       boundariesSubtitleAsync: '按任务类型复用原生响应包络；所有查询与下载均免余额校验',
       boundariesTitleSync: '网关特有注意事项与行为边界',
       boundariesSubtitleSync: '接入 OpenAI gpt-image 同步生图前请重点核对以下网关行为',
+      boundariesTitleVolcengine: '网关行为边界与接入注意事项',
+      boundariesSubtitleVolcengine: '使用火山官方协议接入 Seedance-官转 分组前请重点核对以下约定',
       unifiedEnvelopeTitle: "GET /v1/tasks/{'{task_id}'} 各媒体类型响应包络对照",
       unifiedEnvelopeColumns: {
         mediaType: '任务类型',

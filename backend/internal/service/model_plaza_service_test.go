@@ -1245,3 +1245,167 @@ func TestModelPlaza_NewtokenAdapterFiltersModelsAndExposesPerTokenPricing(t *tes
 	require.False(t, *s20.PricingConfigured, "per_token model without token prices must report pricing_configured=false")
 	require.Equal(t, VideoBillingModePerToken, s20.AsyncPricing.Video.BillingMode)
 }
+
+func TestModelPlaza_AsyncVideoModelResolutionsUnionAndPriceTrimming(t *testing.T) {
+	accRepo := &stubPlazaAccountRepo{
+		byGroup: map[int64][]Account{
+			// Group 401: Acc A enables [720p] and Acc B enables [4k] on seedance-2.6;
+			// unschedulable Acc C with [1080p] must be ignored -> union = [720p, 4k], 1080p price stripped!
+			// On seedance-2.5, only Acc A supports it with [720p], while group only priced 1080p -> 1080p price stripped & PricingConfigured=false.
+			401: {
+				{
+					ID: 41, Name: "acc-720", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{
+						"api_key": "k41",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+							"seedance-2.5": "sdj-2.5",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"720p"},
+								"seedance-2.5": []string{"720p"},
+							},
+						},
+					},
+				},
+				{
+					ID: 42, Name: "acc-4k", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true, Priority: 2,
+					Credentials: map[string]any{
+						"api_key": "k42",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"4k"},
+							},
+						},
+					},
+				},
+				{
+					ID: 43, Name: "acc-paused-1080", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: false, Priority: 1,
+					Credentials: map[string]any{
+						"api_key": "k43",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"1080p"},
+							},
+						},
+					},
+				},
+			},
+			// Group 402: restricted Acc + legacy unconfigured Acc -> union includes all spec resolutions
+			402: {
+				{
+					ID: 44, Name: "acc-restricted", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true, Priority: 1,
+					Credentials: map[string]any{
+						"api_key": "k44",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"720p"},
+							},
+						},
+					},
+				},
+				{
+					ID: 45, Name: "acc-legacy", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true, Priority: 2,
+					Credentials: map[string]any{
+						"api_key": "k45",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	groups := []Group{
+		{
+			ID: 401, Name: "plaza-res-union", Platform: PlatformAsyncVideo, RateMultiplier: 1.0,
+			AsyncPricingConfig: &AsyncGroupPricingConfig{
+				VideoModelPrices: map[string]*AsyncVideoPricing{
+					"seedance-2.6": {
+						ResolutionPrices: map[string]VideoResolutionPricing{
+							"720p":  {WithoutVideoInputPricePerSec: AsyncPricePtr(0.30)},
+							"1080p": {WithoutVideoInputPricePerSec: AsyncPricePtr(0.60)},
+							"4k":    {WithoutVideoInputPricePerSec: AsyncPricePtr(1.95)},
+						},
+					},
+					"seedance-2.5": {
+						ResolutionPrices: map[string]VideoResolutionPricing{
+							"1080p": {WithoutVideoInputPricePerSec: AsyncPricePtr(0.75)},
+						},
+					},
+				},
+			},
+		},
+		{
+			ID: 402, Name: "plaza-res-legacy", Platform: PlatformAsyncVideo, RateMultiplier: 1.2,
+			AsyncPricingConfig: &AsyncGroupPricingConfig{
+				VideoModelPrices: map[string]*AsyncVideoPricing{
+					"seedance-2.6": {
+						ResolutionPrices: map[string]VideoResolutionPricing{
+							"720p":  {WithoutVideoInputPricePerSec: AsyncPricePtr(0.30)},
+							"1080p": {WithoutVideoInputPricePerSec: AsyncPricePtr(0.60)},
+							"4k":    {WithoutVideoInputPricePerSec: AsyncPricePtr(1.95)},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	svc := NewModelPlazaService(
+		&mockChannelRepository{listAllFn: func(context.Context) ([]Channel, error) { return nil, nil }},
+		&stubGroupRepoForAvailable{activeGroups: groups},
+		accRepo,
+		nil, nil, nil,
+	)
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+
+	byGroup := map[string]PlazaGroup{}
+	for _, g := range out {
+		byGroup[g.Name] = g
+	}
+
+	unionModels := plazaModelsByName(byGroup["plaza-res-union"].Models)
+	s26 := unionModels["seedance-2.6"]
+	require.Equal(t, []string{"720p", "4k"}, s26.Resolutions)
+	require.NotNil(t, s26.PricingConfigured)
+	require.True(t, *s26.PricingConfigured)
+	require.Contains(t, s26.AsyncPricing.Video.ResolutionPrices, "720p")
+	require.Contains(t, s26.AsyncPricing.Video.ResolutionPrices, "4k")
+	require.NotContains(t, s26.AsyncPricing.Video.ResolutionPrices, "1080p")
+
+	s25 := unionModels["seedance-2.5"]
+	require.Equal(t, []string{"720p"}, s25.Resolutions)
+	require.Empty(t, s25.AsyncPricing.Video.ResolutionPrices)
+	require.NotNil(t, s25.PricingConfigured)
+	require.False(t, *s25.PricingConfigured, "disabled 1080p price stripped -> enabled 720p is unpriced")
+
+	legacyModels := plazaModelsByName(byGroup["plaza-res-legacy"].Models)
+	s26Legacy := legacyModels["seedance-2.6"]
+	require.Equal(t, []string{"720p", "1080p", "4k"}, s26Legacy.Resolutions)
+	require.Contains(t, s26Legacy.AsyncPricing.Video.ResolutionPrices, "720p")
+	require.Contains(t, s26Legacy.AsyncPricing.Video.ResolutionPrices, "1080p")
+	require.Contains(t, s26Legacy.AsyncPricing.Video.ResolutionPrices, "4k")
+}

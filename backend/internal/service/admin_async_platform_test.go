@@ -456,3 +456,136 @@ func TestAdminService_GetGroupAsyncModels_AggregationNormalizationAndOrdering(t 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not an async media platform")
 }
+
+func TestAdminService_GetGroupAsyncModels_AggregatesModelResolutionUnion(t *testing.T) {
+	ctx := context.Background()
+	grpRepo := &asyncAdminGroupRepoStub{
+		byID: map[int64]*Group{
+			30: {ID: 30, Name: "video-res-restricted", Platform: PlatformAsyncVideo},
+			31: {ID: 31, Name: "video-res-union", Platform: PlatformAsyncVideo},
+			32: {ID: 32, Name: "video-res-legacy-mix", Platform: PlatformAsyncVideo},
+		},
+	}
+	accRepo := &asyncAdminAccountRepoStub{
+		groupAccs: map[int64][]Account{
+			// Group 30: single account restricts seedance-2.6 to 720p and seedance-2.5 to 720p/1080p
+			30: {
+				{
+					ID: 1, Name: "acc-720-only", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true,
+					Credentials: map[string]any{
+						"api_key": "k1",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+							"seedance-2.5": "sdj-2.5",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"artifact_delivery_mode": AsyncArtifactDeliveryFollowGlobal,
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"720p"},
+								"seedance-2.5": []string{"1080p", "720p"},
+							},
+						},
+					},
+				},
+			},
+			// Group 31: Acc A has 720p on seedance-2.6, Acc B has 4k on seedance-2.6 & all resolutions on seedance-2.0
+			31: {
+				{
+					ID: 10, Name: "acc-a", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true,
+					Credentials: map[string]any{
+						"api_key": "k10",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"720p"},
+							},
+						},
+					},
+				},
+				{
+					ID: 11, Name: "acc-b", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true,
+					Credentials: map[string]any{
+						"api_key": "k11",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+							"seedance-2.0": "sdj-2.0",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"4k"},
+								"seedance-2.0": []string{"480p", "1080p"},
+							},
+						},
+					},
+				},
+			},
+			// Group 32: Acc C restricts seedance-2.6 to 720p; Acc D is legacy (no model_resolutions) and supports only seedance-2.0
+			// -> seedance-2.6 stays [720p], seedance-2.0 gets full spec resolutions
+			32: {
+				{
+					ID: 20, Name: "acc-c", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true,
+					Credentials: map[string]any{
+						"api_key": "k20",
+						"model_mapping": map[string]any{
+							"seedance-2.6": "sdj-2.6",
+						},
+					},
+					Extra: map[string]any{
+						AsyncAccountConfigExtraKey: map[string]any{
+							"model_resolutions": map[string]any{
+								"seedance-2.6": []string{"720p"},
+							},
+						},
+					},
+				},
+				{
+					ID: 21, Name: "acc-d-legacy", Platform: PlatformAsyncVideo, Status: StatusActive, Schedulable: true,
+					Credentials: map[string]any{
+						"api_key": "k21",
+						"model_mapping": map[string]any{
+							"seedance-2.0": "sdj-2.0",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	svc := &adminServiceImpl{groupRepo: grpRepo, accountRepo: accRepo}
+
+	res30, err := svc.GetGroupAsyncModels(ctx, 30)
+	require.NoError(t, err)
+	byModel30 := make(map[string]AsyncGroupAccountModelItem, len(res30.Models))
+	for _, item := range res30.Models {
+		byModel30[item.Model] = item
+	}
+	require.Equal(t, []string{"720p"}, byModel30["seedance-2.6"].Resolutions)
+	require.Equal(t, []string{"720p", "1080p"}, byModel30["seedance-2.5"].Resolutions)
+
+	res31, err := svc.GetGroupAsyncModels(ctx, 31)
+	require.NoError(t, err)
+	byModel31 := make(map[string]AsyncGroupAccountModelItem, len(res31.Models))
+	for _, item := range res31.Models {
+		byModel31[item.Model] = item
+	}
+	// Union of [720p] and [4k] preserves canonical spec order (omitting disabled 1080p)
+	require.Equal(t, []string{"720p", "4k"}, byModel31["seedance-2.6"].Resolutions)
+	require.Equal(t, []string{"480p", "1080p"}, byModel31["seedance-2.0"].Resolutions)
+
+	res32, err := svc.GetGroupAsyncModels(ctx, 32)
+	require.NoError(t, err)
+	byModel32 := make(map[string]AsyncGroupAccountModelItem, len(res32.Models))
+	for _, item := range res32.Models {
+		byModel32[item.Model] = item
+	}
+	require.Equal(t, []string{"720p"}, byModel32["seedance-2.6"].Resolutions)
+	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, byModel32["seedance-2.0"].Resolutions)
+}

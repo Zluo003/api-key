@@ -1,7 +1,7 @@
 export default {
   apiDocs: {
     title: 'API Docs',
-    description: 'Complete API documentation for async video/audio/image and OpenAI sync image models, live group pricing, and downloadable Markdown guides',
+    description: 'Complete API documentation for async video, Volcengine official protocol, audio, image, and OpenAI sync image models with live group pricing and downloadable Markdown guides',
 
     sidebar: {
       heading: 'Model API Catalog',
@@ -12,6 +12,7 @@ export default {
       expandAll: 'Expand all',
       groups: {
         video: 'Async Video',
+        volcengine_official: 'Volcengine Official Protocol',
         audio: 'Async Audio',
         image: 'Async Image',
         sync_image: 'Sync Image (OpenAI)',
@@ -20,6 +21,7 @@ export default {
 
     mediaTypes: {
       video: 'Async Video',
+      volcengine_official: 'Volcengine Official',
       audio: 'Async Audio',
       image: 'Async Image',
       sync_image: 'Sync Image (OpenAI)',
@@ -27,7 +29,9 @@ export default {
 
     header: {
       modelIdLabel: 'Canonical Model ID',
+      protocolIdLabel: 'Document ID',
       modelFamilyLabel: 'Covered Models',
+      volcengineModelFamilyLabel: 'Covered Volcengine Official Model IDs (7 Models)',
       modelFamilyHint: 'Check GET /v1/models & Model Plaza for live availability',
       copyModelId: 'Copy Model ID',
       downloadMd: 'Download .md',
@@ -61,6 +65,10 @@ export default {
       syncModePerImage: 'Per Image',
       syncModePerRequest: 'Per Request',
       syncModeToken: 'Token',
+      volcengineRuleBadge: 'Live Pricing Across 7 Seedance Models',
+      volcengineFallbackNotice: 'Showing reference pricing from your visible Seedance groups; note that only "Seedance-官转" groups support this Volcengine Official Protocol. Use /v1/videos for other groups.',
+      volcengineModePerToken: 'Per 1M Tokens',
+      volcengineModePerSecond: 'Per Second',
       columns: {
         resolution: 'Resolution',
         withoutVideo: 'Without Ref Video (¥/sec)',
@@ -73,6 +81,10 @@ export default {
         syncModel: 'Model',
         syncBillingMode: 'Billing Mode',
         syncEffectiveRate: 'Effective Rate',
+        volcengineModel: 'Model (Official ID / Canonical)',
+        volcengineBillingMode: 'Billing Mode',
+        volcengineWithoutVideo: 'Without Ref Video',
+        volcengineWithVideo: 'With Ref Video',
       },
       audioWithoutVideo: 'Without Ref Video (text-reading / no video_urls)',
       audioWithVideo: 'With Ref Video (omni-dubbing + video_urls)',
@@ -89,6 +101,15 @@ export default {
       endpointsTitle: 'API Endpoints Overview',
       endpointsSubtitle: 'Click any endpoint path to copy the full URL',
       compatPrefix: 'Compatible: ',
+      modelMappingTitle: 'Supported Seedance Models (7 Models)',
+      modelMappingSubtitle: 'Click any model ID to copy. Official Volcengine model IDs are recommended in requests (canonical IDs are also accepted); responses normalize model to the canonical ID.',
+      modelMappingColumns: {
+        officialId: 'Volcengine Official Model ID',
+        canonicalId: 'Canonical Model ID',
+        resolutions: 'Resolutions',
+        duration: 'Duration',
+        capabilities: 'Capabilities & Exclusive Params',
+      },
       ossTitle: 'Recommended End-to-End Flow: Auto-Upload Reference Media to OSS -> Submit Task',
       ossBadge: 'Integrated OSS Direct Upload · <= 50 MB (52,428,800 bytes)',
       ossDesc: 'When submitting tasks with local reference files, chain OSS direct upload into one workflow: presign via POST /v1/media/upload-presign (alias /v1/uploads/presign) -> direct upload to OSS for public_url -> submit task -> poll status -> fetch output.',
@@ -147,6 +168,8 @@ export default {
       boundariesSubtitleAsync: 'Reuses per-media native response envelopes; all GET queries & /content downloads bypass balance checks',
       boundariesTitleSync: 'Gateway Notes & Behavioral Boundaries',
       boundariesSubtitleSync: 'Review these gateway-specific behaviors before integrating OpenAI gpt-image',
+      boundariesTitleVolcengine: 'Gateway Notes & Behavioral Boundaries',
+      boundariesSubtitleVolcengine: 'Review these key rules before calling the Volcengine Official Protocol on Seedance-官转 groups',
       unifiedEnvelopeTitle: "GET /v1/tasks/{'{task_id}'} Response Envelope by Media Type",
       unifiedEnvelopeColumns: {
         mediaType: 'Media Type',

@@ -192,11 +192,13 @@ func (s *adminServiceImpl) GetGroupAsyncModels(ctx context.Context, groupID int6
 	type modelAgg struct {
 		upstreamModel string
 		accountNames  []string
+		accounts      []*Account
 	}
 	aggByModel := make(map[string]*modelAgg)
 	defaultModels := DefaultAsyncModelIDs(group.Platform)
 
-	for _, acc := range sortedAccounts {
+	for i := range sortedAccounts {
+		acc := &sortedAccounts[i]
 		accName := strings.TrimSpace(acc.Name)
 		if accName == "" {
 			accName = fmt.Sprintf("account#%d", acc.ID)
@@ -249,6 +251,7 @@ func (s *adminServiceImpl) GetGroupAsyncModels(ctx context.Context, groupID int6
 				aggByModel[model] = agg
 			}
 			agg.accountNames = append(agg.accountNames, accName)
+			agg.accounts = append(agg.accounts, acc)
 			if agg.upstreamModel == "" && explicitTarget != "" {
 				agg.upstreamModel = explicitTarget
 			}
@@ -278,7 +281,7 @@ func (s *adminServiceImpl) GetGroupAsyncModels(ctx context.Context, groupID int6
 			}
 			if spec.MediaType == AsyncMediaTypeVideo {
 				if len(spec.Resolutions) > 0 {
-					item.Resolutions = append([]string(nil), spec.Resolutions...)
+					item.Resolutions = unionAsyncAccountModelResolutions(model, agg.accounts)
 				}
 				item.DefaultDurationRule = spec.DefaultVideoBillingRule
 			}

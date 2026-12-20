@@ -2,8 +2,10 @@ package service
 
 import (
 	"math"
+	"net/http"
 	"testing"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -454,4 +456,162 @@ func TestAsyncVideoPerTokenPricingCalculation(t *testing.T) {
 	require.InDelta(t, 70.0, cost.UnitPrice, 1e-9)
 	require.InDelta(t, 6.53562, cost.BaseCost, 1e-8)
 	require.InDelta(t, 6.53562, cost.ActualCost, 1e-8)
+}
+
+func TestNormalizeAsyncAccountExtra_ModelResolutions(t *testing.T) {
+	// 1. Valid normalization: alias keys, canonical precedence, casing/spaces, dedupe, and spec order (480p -> 720p -> 1080p -> 4k)
+	extra, err := NormalizeAsyncAccountExtra(PlatformAsyncVideo, map[string]any{
+		AsyncAccountConfigExtraKey: map[string]any{
+			"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+			"upstream_adapter":       AsyncVideoUpstreamAdapterNewtoken,
+			"model_resolutions": map[string]any{
+				"SDJ-2.6":                    []string{"4k"},
+				"seedance-2.6":               []string{" 4K ", "720P", "4k"},
+				"doubao-seedance-2-5-260628": []string{"1080P", "480p", "1080p", "720p"},
+				"sdj-2.6-flash":              []string{"1080p", "720p"},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	cfg, err := ParseAndNormalizeAsyncAccountConfig(PlatformAsyncVideo, extra[AsyncAccountConfigExtraKey])
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		"seedance-2.6":       {"720p", "4k"},
+		"seedance-2.5":       {"480p", "720p", "1080p"},
+		"seedance-2.6-flash": {"720p", "1080p"},
+	}, cfg.ModelResolutions)
+
+	// Verify effective resolutions & alias lookup
+	require.Equal(t, []string{"720p", "4k"}, cfg.EffectiveModelResolutions("seedance-2.6"))
+	require.Equal(t, []string{"720p", "4k"}, cfg.EffectiveModelResolutions("doubao-seedance-2-6-261215"))
+	require.True(t, cfg.IsModelResolutionSupported("seedance-2.6", "720P"))
+	require.True(t, cfg.IsModelResolutionSupported("sdj-2.6", "4k"))
+	require.False(t, cfg.IsModelResolutionSupported("seedance-2.6", "1080p"))
+	require.False(t, cfg.IsModelResolutionSupported("seedance-2.5", "4k"))
+	require.True(t, cfg.IsModelResolutionSupported("seedance-2.5", "480p"))
+	// Model not present in model_resolutions falls back to spec.Resolutions (backward compatibility)
+	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, cfg.EffectiveModelResolutions("seedance-2.0"))
+	require.True(t, cfg.IsModelResolutionSupported("seedance-2.0", "4k"))
+	// Unknown/custom model returns nil from EffectiveModelResolutions and true from IsModelResolutionSupported
+	require.Nil(t, cfg.EffectiveModelResolutions("custom-video-model"))
+	require.True(t, cfg.IsModelResolutionSupported("custom-video-model", "4k"))
+	// Non-video model returns nil
+	require.Nil(t, cfg.EffectiveModelResolutions("seedream-5.5"))
+
+	// Mutating returned slice must not mutate cfg.ModelResolutions
+	gotCopy := cfg.EffectiveModelResolutions("seedance-2.6")
+	gotCopy[0] = "mutated"
+	require.Equal(t, []string{"720p", "4k"}, cfg.EffectiveModelResolutions("seedance-2.6"))
+
+	// Account convenience methods
+	restrictedAcc := &Account{
+		Platform: PlatformAsyncVideo,
+		Extra:    extra,
+	}
+	require.Equal(t, []string{"720p", "4k"}, restrictedAcc.EffectiveAsyncModelResolutions("seedance-2.6"))
+	require.True(t, restrictedAcc.IsAsyncModelResolutionSupported("seedance-2.6", "720p"))
+	require.False(t, restrictedAcc.IsAsyncModelResolutionSupported("seedance-2.6", "1080p"))
+
+	// Legacy account without model_resolutions defaults to full spec resolutions
+	legacyAcc := &Account{
+		Platform: PlatformAsyncVideo,
+		Extra: map[string]any{
+			AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryFollowGlobal,
+			},
+		},
+	}
+	require.Equal(t, []string{"720p", "1080p", "4k"}, legacyAcc.EffectiveAsyncModelResolutions("seedance-2.6"))
+	require.True(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.6", "1080p"))
+	require.True(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.5", "480p"))
+	require.False(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.6-flash", "480p"))
+	var nilCfg *AsyncAccountConfig
+	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, nilCfg.EffectiveModelResolutions("seedance-2.5"))
+	require.True(t, nilCfg.IsModelResolutionSupported("seedance-2.5", "4k"))
+
+	// 2. Non-video platforms clear model_resolutions cleanly without error
+	for _, platform := range []string{PlatformAsyncAudio, PlatformAsyncImage} {
+		cleanExtra, cleanErr := NormalizeAsyncAccountExtra(platform, map[string]any{
+			AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": AsyncArtifactDeliveryFollowGlobal,
+				"model_resolutions": map[string]any{
+					"seedance-2.6": []string{"720p"},
+				},
+			},
+		})
+		require.NoError(t, cleanErr, platform)
+		cfgMap, ok := cleanExtra[AsyncAccountConfigExtraKey].(map[string]any)
+		require.True(t, ok)
+		require.NotContains(t, cfgMap, "model_resolutions")
+		parsed, parseErr := ParseAndNormalizeAsyncAccountConfig(platform, cfgMap)
+		require.NoError(t, parseErr)
+		require.Nil(t, parsed.ModelResolutions)
+	}
+
+	// 3. Invalid cases must return 400 INVALID_ASYNC_ACCOUNT_CONFIG
+	invalidCases := []struct {
+		name string
+		mr   map[string]any
+	}{
+		{
+			name: "empty_array",
+			mr:   map[string]any{"seedance-2.6": []string{}},
+		},
+		{
+			name: "empty_model_key",
+			mr:   map[string]any{"   ": []string{"720p"}},
+		},
+		{
+			name: "unknown_model",
+			mr:   map[string]any{"unknown-video-model": []string{"720p"}},
+		},
+		{
+			name: "non_video_image_model",
+			mr:   map[string]any{"seedream-5.5": []string{"1K"}},
+		},
+		{
+			name: "non_video_audio_model",
+			mr:   map[string]any{"seed-audio-1.5": []string{"720p"}},
+		},
+		{
+			name: "seedance_2_6_flash_rejects_480p",
+			mr:   map[string]any{"seedance-2.6-flash": []string{"480p"}},
+		},
+		{
+			name: "seedance_2_6_flash_rejects_4k",
+			mr:   map[string]any{"seedance-2.6-flash": []string{"720p", "4k"}},
+		},
+		{
+			name: "seedance_2_6_rejects_480p",
+			mr:   map[string]any{"seedance-2.6": []string{"480p"}},
+		},
+		{
+			name: "seedance_2_5_flash_rejects_1080p",
+			mr:   map[string]any{"seedance-2.5-flash": []string{"1080p"}},
+		},
+		{
+			name: "unknown_resolution_8k",
+			mr:   map[string]any{"seedance-2.5": []string{"8k"}},
+		},
+		{
+			name: "blank_resolution_item",
+			mr:   map[string]any{"seedance-2.5": []string{"720p", "  "}},
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NormalizeAsyncAccountExtra(PlatformAsyncVideo, map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": AsyncArtifactDeliveryFollowGlobal,
+					"model_resolutions":      tc.mr,
+				},
+			})
+			require.Error(t, err)
+			status, appStatus := infraerrors.ToHTTP(err)
+			require.Equal(t, http.StatusBadRequest, status)
+			require.Equal(t, "INVALID_ASYNC_ACCOUNT_CONFIG", appStatus.Reason)
+		})
+	}
 }

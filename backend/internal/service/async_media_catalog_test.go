@@ -672,3 +672,113 @@ func TestNewtokenSeedanceCatalogAndAssetURIValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, reqOmitted.DraftFlag)
 }
+
+func TestValidateAsyncVideoRequest_VolcengineOfficialContentAndDraftTaskAndImageRoleDefaults(t *testing.T) {
+	// 1. All 7 official doubao-seedance-* model IDs parse and validate cleanly.
+	officialModels := map[string]string{
+		"doubao-seedance-2-6-flash-261215": "seedance-2.6-flash",
+		"doubao-seedance-2-6-261215":       "seedance-2.6",
+		"doubao-seedance-2-5-260628":       "seedance-2.5",
+		"doubao-seedance-2-5-flash-261115": "seedance-2.5-flash",
+		"doubao-seedance-2-0-260128":       "seedance-2.0",
+		"doubao-seedance-2-0-fast-260128":  "seedance-2.0-fast",
+		"doubao-seedance-2-0-mini-260615":  "seedance-2.0-mini",
+	}
+	for official, canonical := range officialModels {
+		req, spec, err := ValidateAsyncVideoRequest([]byte(fmt.Sprintf(`{
+			"model": %q,
+			"content": [{"type": "text", "text": "volcengine official prompt"}],
+			"resolution": "720p",
+			"duration": 5,
+			"ratio": "16:9"
+		}`, official)))
+		require.NoError(t, err, official)
+		require.Equal(t, canonical, req.Model, official)
+		require.Equal(t, canonical, spec.Name, official)
+		require.Equal(t, official, req.RawModel, official)
+	}
+
+	// 2. seedance-2.5 official draft_task upgrade without any text item passes validation.
+	reqDraft, specDraft, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "doubao-seedance-2-5-260628",
+		"content": [{"type": "draft_task", "draft_task": {"id": "amv_draft_123"}}],
+		"resolution": "1080p"
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, "seedance-2.5", reqDraft.Model)
+	require.Equal(t, "seedance-2.5", specDraft.Name)
+	require.Equal(t, "amv_draft_123", reqDraft.DraftTaskID)
+	require.Equal(t, "1080p", reqDraft.Resolution)
+	require.Empty(t, reqDraft.Prompt)
+
+	// 3. Single content[].image_url without role defaults to first_frame (Volcengine I2V convention).
+	reqSingleNoRole, _, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "doubao-seedance-2-6-261215",
+		"content": [
+			{"type": "text", "text": "gentle camera zoom"},
+			{"type": "image_url", "image_url": {"url": "https://cdn.example.com/start.jpg"}}
+		],
+		"resolution": "720p"
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://cdn.example.com/start.jpg"}, reqSingleNoRole.FirstFrameURLs)
+	require.Empty(t, reqSingleNoRole.ReferenceImageURLs)
+	require.True(t, reqSingleNoRole.HasFirstOrLastFrame)
+
+	// 4. First image without role paired with explicit role=last_frame passes as first_frame + last_frame.
+	reqPairNoFirstRole, _, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "doubao-seedance-2-6-261215",
+		"content": [
+			{"type": "text", "text": "smooth morph"},
+			{"type": "image_url", "image_url": {"url": "https://cdn.example.com/first.jpg"}},
+			{"type": "image_url", "role": "last_frame", "image_url": {"url": "https://cdn.example.com/last.jpg"}}
+		],
+		"resolution": "720p"
+	}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://cdn.example.com/first.jpg"}, reqPairNoFirstRole.FirstFrameURLs)
+	require.Equal(t, []string{"https://cdn.example.com/last.jpg"}, reqPairNoFirstRole.LastFrameURLs)
+	require.Empty(t, reqPairNoFirstRole.ReferenceImageURLs)
+
+	// 5. Multiple content[].image_url items without role fall back to reference_image (omni-reference).
+	reqMultiNoRole, _, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "doubao-seedance-2-6-261215",
+		"content": [
+			{"type": "text", "text": "combine both characters"},
+			{"type": "image_url", "image_url": {"url": "https://cdn.example.com/a.jpg"}},
+			{"type": "image_url", "image_url": {"url": "https://cdn.example.com/b.jpg"}}
+		],
+		"resolution": "720p"
+	}`))
+	require.NoError(t, err)
+	require.Empty(t, reqMultiNoRole.FirstFrameURLs)
+	require.Equal(t, []string{"https://cdn.example.com/a.jpg", "https://cdn.example.com/b.jpg"}, reqMultiNoRole.ReferenceImageURLs)
+
+	// 6. Single unroled image accompanied by a reference_video falls back to reference_image (not mixed frame+ref).
+	reqWithVideo, _, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "doubao-seedance-2-6-261215",
+		"content": [
+			{"type": "text", "text": "style transfer"},
+			{"type": "image_url", "image_url": {"url": "https://cdn.example.com/style.jpg"}},
+			{"type": "video_url", "role": "reference_video", "video_url": {"url": "https://cdn.example.com/clip.mp4"}}
+		],
+		"resolution": "720p"
+	}`))
+	require.NoError(t, err)
+	require.Empty(t, reqWithVideo.FirstFrameURLs)
+	require.Equal(t, []string{"https://cdn.example.com/style.jpg"}, reqWithVideo.ReferenceImageURLs)
+	require.True(t, reqWithVideo.HasVideoInput)
+
+	// 7. Single image with explicit role=reference_image stays reference_image.
+	reqExplicitRef, _, err := ValidateAsyncVideoRequest([]byte(`{
+		"model": "doubao-seedance-2-6-261215",
+		"content": [
+			{"type": "text", "text": "character consistency"},
+			{"type": "image_url", "role": "reference_image", "image_url": {"url": "https://cdn.example.com/char.jpg"}}
+		],
+		"resolution": "720p"
+	}`))
+	require.NoError(t, err)
+	require.Empty(t, reqExplicitRef.FirstFrameURLs)
+	require.Equal(t, []string{"https://cdn.example.com/char.jpg"}, reqExplicitRef.ReferenceImageURLs)
+}

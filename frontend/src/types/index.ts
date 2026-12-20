@@ -1019,6 +1019,7 @@ export interface AsyncGroupAccountModelsResponse {
 export interface AsyncAccountConfig {
   upstream_adapter?: AsyncUpstreamAdapter
   artifact_delivery_mode: AsyncArtifactDeliveryMode
+  model_resolutions?: Record<string, string[]>
   video_pricing?: AsyncVideoPricing
   audio_pricing?: AsyncAudioPricing
   image_pricing?: AsyncImagePricing

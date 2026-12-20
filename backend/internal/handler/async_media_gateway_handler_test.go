@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,8 +187,14 @@ func (r *stubTaskRepo) ListAdmin(_ context.Context, filter service.AsyncMediaTas
 		if filter.Status != "" && t.Status != filter.Status {
 			continue
 		}
-		if filter.Model != "" && t.Model != filter.Model {
-			continue
+		if filter.Model != "" {
+			if filter.ModelExact {
+				if service.CanonicalizeAsyncModelName(t.Model) != service.CanonicalizeAsyncModelName(filter.Model) {
+					continue
+				}
+			} else if !strings.Contains(strings.ToLower(t.Model), strings.ToLower(filter.Model)) {
+				continue
+			}
 		}
 		if filter.TaskID != "" && t.TaskID != filter.TaskID {
 			continue
@@ -203,6 +210,12 @@ func (r *stubTaskRepo) ListAdmin(_ context.Context, filter service.AsyncMediaTas
 		}
 		items = append(items, r.copyTask(t))
 	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].CreatedAt.After(items[j].CreatedAt)
+		}
+		return items[i].ID > items[j].ID
+	})
 	page := filter.Page
 	if page <= 0 {
 		page = 1
@@ -211,12 +224,27 @@ func (r *stubTaskRepo) ListAdmin(_ context.Context, filter service.AsyncMediaTas
 	if pageSize <= 0 {
 		pageSize = 20
 	}
+	total := int64(len(items))
+	start := (page - 1) * pageSize
+	if start >= len(items) {
+		items = []*service.AsyncMediaTask{}
+	} else {
+		end := start + pageSize
+		if end > len(items) {
+			end = len(items)
+		}
+		items = items[start:end]
+	}
+	pages := 0
+	if total > 0 {
+		pages = int((total + int64(pageSize) - 1) / int64(pageSize))
+	}
 	return &service.AsyncMediaTaskListResult{
 		Items:    items,
-		Total:    int64(len(items)),
+		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
-		Pages:    1,
+		Pages:    pages,
 	}, nil
 }
 
@@ -1233,6 +1261,8 @@ func TestAsyncMediaGatewayHandler_MuseVideo20UnifiedEndpoints(t *testing.T) {
 	require.Equal(t, []any{"https://example.com/ref.mp3"}, capturedBodies[1]["referenceAudios"])
 	require.Equal(t, "9:16", capturedBodies[1]["ratio"])
 
+	// 4b. POST /api/v3/contents/generations/tasks is restricted to Seedance official-relay groups:
+	//     muse-video-2.0 must receive HTTP 400 protocol_not_supported without leaking internal adapter names.
 	reqArk := httptest.NewRequest(http.MethodPost, "/api/v3/contents/generations/tasks", strings.NewReader(`{
 		"model": "muse-video-2.0",
 		"content": [{"type": "text", "text": "ark compat text-to-video"}],
@@ -1242,11 +1272,18 @@ func TestAsyncMediaGatewayHandler_MuseVideo20UnifiedEndpoints(t *testing.T) {
 	reqArk.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, reqArk)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Len(t, capturedBodies, 3)
-	require.Equal(t, float64(30), capturedBodies[2]["duration"])
-	require.Equal(t, "ark compat text-to-video", capturedBodies[2]["prompt"])
-	require.NotContains(t, capturedBodies[2], "content")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	arkBodyLower := strings.ToLower(rec.Body.String())
+	require.NotContains(t, arkBodyLower, "newtoken")
+	require.NotContains(t, arkBodyLower, "maitoken")
+	require.NotContains(t, arkBodyLower, "oairegbox")
+	require.NotContains(t, arkBodyLower, "upstream_adapter")
+	var arkErrResp map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &arkErrResp))
+	arkErrObj, ok := arkErrResp["error"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "protocol_not_supported", arkErrObj["code"])
+	require.Len(t, capturedBodies, 2, "protocol_not_supported must not call upstream")
 
 	// 5. Unsupported 21:9 ratio & >30s durations (31s / 60s) on muse-video-2.0 return HTTP 400 validation error without calling upstream
 	reqBadRatio := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{
@@ -1280,7 +1317,7 @@ func TestAsyncMediaGatewayHandler_MuseVideo20UnifiedEndpoints(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "invalid_duration", durErrObj["code"])
 	}
-	require.Len(t, capturedBodies, 3, "invalid ratio or duration must not trigger upstream submission")
+	require.Len(t, capturedBodies, 2, "invalid ratio or duration must not trigger upstream submission")
 }
 
 func TestAsyncMediaGatewayHandler_NewtokenPerTokenUsageAndLastFrame(t *testing.T) {
@@ -1551,4 +1588,699 @@ func TestAsyncMediaGatewayHandler_MuseImage20UnifiedEndpointsAndSyncFallback(t *
 		require.Contains(t, recGet.Body.String(), "https://cdn.example.com/sync_1.png")
 		require.Contains(t, recGet.Body.String(), "https://cdn.example.com/sync_2.png")
 	}
+}
+
+type stubMultiGroupAccountRepo struct {
+	service.AccountRepository
+	byGroup map[int64][]service.Account
+	byID    map[int64]*service.Account
+}
+
+func (r *stubMultiGroupAccountRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	a, ok := r.byID[id]
+	if !ok {
+		return nil, service.ErrAccountNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (r *stubMultiGroupAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, groupID int64, platform string) ([]service.Account, error) {
+	var out []service.Account
+	for _, a := range r.byGroup[groupID] {
+		if a.Platform == platform && a.IsSchedulable() {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubMultiGroupAccountRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	var out []service.Account
+	for _, a := range r.byID {
+		if a.Platform == platform && a.IsSchedulable() {
+			out = append(out, *a)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubMultiGroupAccountRepo) UpdateLastUsed(_ context.Context, _ int64) error { return nil }
+
+func assertNoInternalAdapterLeak(t *testing.T, body string) {
+	t.Helper()
+	lower := strings.ToLower(body)
+	for _, forbidden := range []string{"newtoken", "maitoken", "oairegbox", "upstream_adapter", "account_id"} {
+		require.NotContains(t, lower, forbidden, "response must never leak %q: %s", forbidden, body)
+	}
+}
+
+func TestAsyncMediaGatewayHandler_VolcengineOfficialProtocolDualAccessGatingAndList(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	taskRepo := newStubTaskRepo()
+	billingRepo := &stubBillingRepo{
+		balance: map[int64]float64{10: 500.0, 20: 500.0},
+		frozen:  map[int64]float64{},
+	}
+
+	ntAcc := service.Account{
+		ID: 801, Name: "seedance-official-acc", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 10,
+		Credentials: map[string]any{"api_key": "sk-nt-801", "base_url": "https://official.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
+			},
+		},
+	}
+	defaultAcc := service.Account{
+		ID: 802, Name: "default-relay-acc", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 1,
+		Credentials: map[string]any{"api_key": "sk-default-802", "base_url": "https://default.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterDefault,
+			},
+		},
+	}
+	oaiAcc := service.Account{
+		ID: 803, Name: "muse-relay-acc", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 1,
+		Credentials: map[string]any{"api_key": "sk-muse-803", "base_url": "https://muse.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterOairegbox,
+			},
+		},
+	}
+
+	accRepo := &stubMultiGroupAccountRepo{
+		byGroup: map[int64][]service.Account{
+			100: {ntAcc},             // Seedance 官转分组
+			200: {defaultAcc},        // 普通默认视频分组
+			300: {oaiAcc},            // Muse 视频分组
+			400: {defaultAcc, ntAcc}, // 混合分组（default 优先级更高，官转优先级更低）
+		},
+		byID: map[int64]*service.Account{
+			801: &ntAcc,
+			802: &defaultAcc,
+			803: &oaiAcc,
+		},
+	}
+
+	perTokenPricing := &service.AsyncGroupPricingConfig{
+		VideoModelPrices: map[string]*service.AsyncVideoPricing{
+			"seedance-2.6": {
+				BillingMode:                            service.VideoBillingModePerToken,
+				WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(50),
+			},
+			"seedance-2.6-flash": {
+				BillingMode:                            service.VideoBillingModePerToken,
+				WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(30),
+			},
+			"seedance-2.5": {
+				BillingMode:                            service.VideoBillingModePerToken,
+				WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(70),
+			},
+			"muse-video-2.0": {
+				WithoutVideoInputPricePerSec: service.AsyncPricePtr(0.07),
+			},
+		},
+	}
+	groups := map[int64]*service.Group{
+		100: {
+			ID: 100, Name: "Seedance-官转", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0,
+			ModelAllowlist:     service.GroupModelAllowlist{Enabled: true, Models: []string{"seedance-2.6", "seedance-2.6-flash", "seedance-2.5"}},
+			AsyncPricingConfig: perTokenPricing,
+		},
+		200: {
+			ID: 200, Name: "Seedance-普通", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0,
+			AsyncPricingConfig: perTokenPricing,
+		},
+		300: {
+			ID: 300, Name: "Muse-视频", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0,
+			AsyncPricingConfig: perTokenPricing,
+		},
+		400: {
+			ID: 400, Name: "Seedance-混合", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0,
+			AsyncPricingConfig: perTokenPricing,
+		},
+	}
+
+	var mu sync.Mutex
+	var upstreamSeq int
+	var upstreamCalls []string
+	pollStateByUpID := map[string]int{}
+	upstream := &stubHTTPUpstream{
+		fn: func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			upstreamCalls = append(upstreamCalls, req.Method+" "+req.URL.String())
+			switch {
+			case req.Method == http.MethodPost && req.URL.Host == "official.example.com" && req.URL.Path == "/api/v3/contents/generations/tasks":
+				upstreamSeq++
+				upID := "cgt_up_" + strconv.Itoa(upstreamSeq)
+				return makeJSONResp(http.StatusOK, map[string]any{"id": upID, "status": "queued"}), nil
+			case req.Method == http.MethodGet && req.URL.Host == "official.example.com" && strings.HasPrefix(req.URL.Path, "/api/v3/contents/generations/tasks/"):
+				upID := strings.TrimPrefix(req.URL.Path, "/api/v3/contents/generations/tasks/")
+				pollStateByUpID[upID]++
+				if upID == "cgt_up_2" && pollStateByUpID[upID] == 1 {
+					return makeJSONResp(http.StatusOK, map[string]any{
+						"id":         upID,
+						"status":     "processing",
+						"progress":   45,
+						"resolution": "720p",
+						"duration":   5,
+					}), nil
+				}
+				return makeJSONResp(http.StatusOK, map[string]any{
+					"id":         upID,
+					"status":     "succeeded",
+					"progress":   100,
+					"resolution": "720p",
+					"duration":   5,
+					"content": map[string]any{
+						"video_url":      "https://cdn.example.com/" + upID + ".mp4",
+						"last_frame_url": "https://cdn.example.com/" + upID + "_last.png",
+					},
+					"usage": map[string]any{
+						"completion_tokens": 100000,
+						"total_tokens":      100000,
+					},
+				}), nil
+			case req.Method == http.MethodPost && req.URL.Host == "default.example.com" && req.URL.Path == "/v1/videos":
+				upstreamSeq++
+				return makeJSONResp(http.StatusOK, map[string]any{"task_id": "def_up_" + strconv.Itoa(upstreamSeq), "status": "queued"}), nil
+			default:
+				return makeJSONResp(http.StatusNotFound, map[string]any{"error": "unexpected " + req.URL.String()}), nil
+			}
+		},
+	}
+
+	gwSvc := service.NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil, accRepo,
+		&stubGroupRepo{groups: groups},
+		nil, nil, nil, upstream, nil,
+	)
+	asyncHandler := handler.NewAsyncMediaGatewayHandler(gwSvc, nil, nil)
+
+	apiKeyAuth := middleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		gid, _ := strconv.ParseInt(c.GetHeader("X-Test-Group"), 10, 64)
+		if gid == 0 {
+			gid = 100
+		}
+		uid, _ := strconv.ParseInt(c.GetHeader("X-Test-User"), 10, 64)
+		if uid == 0 {
+			uid = 10
+		}
+		grp := groups[gid]
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 700 + uid, UserID: uid, GroupID: &gid, Group: grp})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: uid, Concurrency: 10})
+		c.Next()
+	})
+	cfg := &config.Config{}
+	cfg.Gateway.MaxBodySize = 10 * 1024 * 1024
+	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
+
+	r := gin.New()
+	routes.RegisterGatewayRoutes(r, &handler.Handlers{
+		Gateway:           &handler.GatewayHandler{},
+		OpenAIGateway:     &handler.OpenAIGatewayHandler{},
+		AsyncImage:        handler.NewAsyncImageHandler(nil, nil),
+		BatchImage:        &handler.BatchImageHandler{},
+		AsyncMediaGateway: asyncHandler,
+	}, apiKeyAuth, nil, nil, nil, nil, nil, cfg)
+
+	doReq := func(method, target string, groupID, userID int64, body string) *httptest.ResponseRecorder {
+		var reader io.Reader
+		if body != "" {
+			reader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, reader)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-Group", strconv.FormatInt(groupID, 10))
+		req.Header.Set("X-Test-User", strconv.FormatInt(userID, 10))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 同一官转账号通过统一协议 POST /v1/videos 提交 -> 查询 -> 按 Token 结算（100,000 tokens * 50/1M = 5.0）
+	rec := doReq(http.MethodPost, "/v1/videos", 100, 10, `{"model":"seedance-2.6","prompt":"unified flow","resolution":"720p","duration":5}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assertNoInternalAdapterLeak(t, rec.Body.String())
+	var unifiedCreated map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &unifiedCreated))
+	unifiedTaskID, _ := unifiedCreated["task_id"].(string)
+	require.Equal(t, "seedance-2.6", unifiedCreated["model"])
+
+	rec = doReq(http.MethodGet, "/v1/videos/"+unifiedTaskID, 100, 10, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assertNoInternalAdapterLeak(t, rec.Body.String())
+	var unifiedDetail map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &unifiedDetail))
+	require.Equal(t, "completed", unifiedDetail["status"])
+	unifiedUsage, ok := unifiedDetail["usage"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(100000), unifiedUsage["total_tokens"])
+	require.Equal(t, float64(100000), unifiedUsage["completion_tokens"])
+	require.InDelta(t, 495.0, billingRepo.balance[10], 1e-6)
+
+	// 2. 同一官转账号通过火山官方协议 POST /api/v3/contents/generations/tasks 传 doubao-seedance-2-5-260628（白名单放行）
+	//    -> 查询依次经过 running -> succeeded -> 按 Token 结算（100,000 tokens * 70/1M = 7.0）
+	rec = doReq(http.MethodPost, "/api/v3/contents/generations/tasks", 100, 10, `{
+		"model": "doubao-seedance-2-5-260628",
+		"content": [{"type": "text", "text": "volc official flow"}],
+		"resolution": "720p",
+		"duration": 5
+	}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assertNoInternalAdapterLeak(t, rec.Body.String())
+	var arkCreated map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &arkCreated))
+	arkTaskID, _ := arkCreated["id"].(string)
+	require.Equal(t, arkTaskID, arkCreated["task_id"])
+	require.Equal(t, "seedance-2.5", arkCreated["model"])
+	require.Equal(t, "queued", arkCreated["status"])
+
+	// 首次轮询：processing -> 对外统一为 running
+	rec = doReq(http.MethodGet, "/api/v3/contents/generations/tasks/"+arkTaskID, 100, 10, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assertNoInternalAdapterLeak(t, rec.Body.String())
+	var arkRunning map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &arkRunning))
+	require.Equal(t, "running", arkRunning["status"])
+
+	// 二次轮询：succeeded + content.video_url + content.last_frame_url + usage.total_tokens/completion_tokens
+	rec = doReq(http.MethodGet, "/api/v3/contents/generations/tasks/"+arkTaskID, 100, 10, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assertNoInternalAdapterLeak(t, rec.Body.String())
+	var arkDone map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &arkDone))
+	require.Equal(t, "succeeded", arkDone["status"])
+	require.Equal(t, "seedance-2.5", arkDone["model"])
+	arkContent, ok := arkDone["content"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "https://cdn.example.com/cgt_up_2.mp4", arkContent["video_url"])
+	require.Equal(t, "https://cdn.example.com/cgt_up_2_last.png", arkContent["last_frame_url"])
+	arkUsage, ok := arkDone["usage"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(100000), arkUsage["total_tokens"])
+	require.Equal(t, float64(100000), arkUsage["completion_tokens"])
+	require.InDelta(t, 488.0, billingRepo.balance[10], 1e-6)
+
+	// 3. 非官转分组（普通 default 分组 200、Muse 分组 300）调用火山官方协议（含全部前缀别名）返回 400 protocol_not_supported 且零内部词泄露
+	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
+		recDef := doReq(http.MethodPost, prefix+"/contents/generations/tasks", 200, 10, `{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"blocked"}],"resolution":"720p"}`)
+		require.Equal(t, http.StatusBadRequest, recDef.Code, prefix+": "+recDef.Body.String())
+		assertNoInternalAdapterLeak(t, recDef.Body.String())
+		require.Contains(t, recDef.Body.String(), `"protocol_not_supported"`)
+
+		recMuse := doReq(http.MethodPost, prefix+"/contents/generations/tasks", 300, 10, `{"model":"muse-video-2.0","content":[{"type":"text","text":"blocked"}],"resolution":"720p"}`)
+		require.Equal(t, http.StatusBadRequest, recMuse.Code, prefix+": "+recMuse.Body.String())
+		assertNoInternalAdapterLeak(t, recMuse.Body.String())
+		require.Contains(t, recMuse.Body.String(), `"protocol_not_supported"`)
+	}
+	// 普通 default 分组调用统一协议 POST /v1/videos 仍正常走 default 上游
+	recDefUnified := doReq(http.MethodPost, "/v1/videos", 200, 10, `{"model":"seedance-2.6","prompt":"ok on default","resolution":"720p","duration":5}`)
+	require.Equal(t, http.StatusOK, recDefUnified.Code, recDefUnified.Body.String())
+	require.Contains(t, upstreamCalls[len(upstreamCalls)-1], "https://default.example.com/v1/videos")
+
+	// 4. 混合分组 400（同时含高优 default 与低优 official 账号）调 POST /api/v3/contents/generations/tasks 精准路由到 official 账号
+	recMixed := doReq(http.MethodPost, "/api/v3/contents/generations/tasks", 400, 10, `{"model":"doubao-seedance-2-6-flash-261215","content":[{"type":"text","text":"mixed group"}],"resolution":"720p"}`)
+	require.Equal(t, http.StatusOK, recMixed.Code, recMixed.Body.String())
+	assertNoInternalAdapterLeak(t, recMixed.Body.String())
+	require.Equal(t, "POST https://official.example.com/api/v3/contents/generations/tasks", upstreamCalls[len(upstreamCalls)-1])
+
+	// 5. 准备额外任务用于 GET /api/v3/contents/generations/tasks 列表分页、状态筛选、模型筛选、媒体类型与用户隔离测试
+	_, err := taskRepo.Create(context.Background(), &service.AsyncMediaTask{
+		TaskID: "task_u10_running", MediaType: service.AsyncMediaTypeVideo, Platform: service.PlatformAsyncVideo,
+		Model: "seedance-2.6-flash", UserID: 10, Status: service.AsyncTaskStatusInProgress, Progress: 50,
+		RequestSummary: map[string]any{"resolution": "720p", "ratio": "16:9", "upstream_adapter": service.AsyncVideoUpstreamAdapterNewtoken},
+	})
+	require.NoError(t, err)
+	_, err = taskRepo.Create(context.Background(), &service.AsyncMediaTask{
+		TaskID: "task_u10_failed", MediaType: service.AsyncMediaTypeVideo, Platform: service.PlatformAsyncVideo,
+		Model: "seedance-2.6", UserID: 10, Status: service.AsyncTaskStatusFailed, ErrorCode: "upstream_failed", ErrorMessage: "generation failed",
+		RequestSummary: map[string]any{"resolution": "1080p", "ratio": "16:9"},
+	})
+	require.NoError(t, err)
+	_, err = taskRepo.Create(context.Background(), &service.AsyncMediaTask{
+		TaskID: "task_u10_audio_should_hide", MediaType: service.AsyncMediaTypeAudio, Platform: service.PlatformAsyncAudio,
+		Model: "seed-audio-1.5", UserID: 10, Status: service.AsyncTaskStatusCompleted,
+	})
+	require.NoError(t, err)
+	_, err = taskRepo.Create(context.Background(), &service.AsyncMediaTask{
+		TaskID: "task_u20_other_user", MediaType: service.AsyncMediaTypeVideo, Platform: service.PlatformAsyncVideo,
+		Model: "seedance-2.6", UserID: 20, Status: service.AsyncTaskStatusCompleted,
+	})
+	require.NoError(t, err)
+
+	// 5a. 全部 4 个前缀别名都支持列表查询，默认 page_num=1, page_size=10，且严格用户隔离与媒体类型隔离
+	for _, prefix := range []string{"/api/v3", "/v3", "/v1", ""} {
+		recList := doReq(http.MethodGet, prefix+"/contents/generations/tasks", 100, 10, "")
+		require.Equal(t, http.StatusOK, recList.Code, prefix+": "+recList.Body.String())
+		assertNoInternalAdapterLeak(t, recList.Body.String())
+		require.NotContains(t, recList.Body.String(), "task_u20_other_user")
+		require.NotContains(t, recList.Body.String(), "task_u10_audio_should_hide")
+		var listResp struct {
+			Items    []map[string]any `json:"items"`
+			Total    int64            `json:"total"`
+			PageNum  int              `json:"page_num"`
+			PageSize int              `json:"page_size"`
+		}
+		require.NoError(t, json.Unmarshal(recList.Body.Bytes(), &listResp))
+		require.Equal(t, int64(6), listResp.Total)
+		require.Equal(t, 1, listResp.PageNum)
+		require.Equal(t, 10, listResp.PageSize)
+		require.Len(t, listResp.Items, 6)
+	}
+
+	// 5b. 分页参数：page_num=2&page_size=2 以及 page_size>100 上限钳位到 100
+	recPage2 := doReq(http.MethodGet, "/api/v3/contents/generations/tasks?page_num=2&page_size=2", 100, 10, "")
+	require.Equal(t, http.StatusOK, recPage2.Code, recPage2.Body.String())
+	var page2Resp struct {
+		Items    []map[string]any `json:"items"`
+		Total    int64            `json:"total"`
+		PageNum  int              `json:"page_num"`
+		PageSize int              `json:"page_size"`
+	}
+	require.NoError(t, json.Unmarshal(recPage2.Body.Bytes(), &page2Resp))
+	require.Equal(t, int64(6), page2Resp.Total)
+	require.Equal(t, 2, page2Resp.PageNum)
+	require.Equal(t, 2, page2Resp.PageSize)
+	require.Len(t, page2Resp.Items, 2)
+
+	recClamped := doReq(http.MethodGet, "/api/v3/contents/generations/tasks?page_num=0&page_size=250", 100, 10, "")
+	require.Equal(t, http.StatusOK, recClamped.Code, recClamped.Body.String())
+	var clampedResp map[string]any
+	require.NoError(t, json.Unmarshal(recClamped.Body.Bytes(), &clampedResp))
+	require.Equal(t, float64(1), clampedResp["page_num"])
+	require.Equal(t, float64(100), clampedResp["page_size"])
+
+	// 5c. 状态筛选：filter[Status]=running / processing / in_progress -> 命中 running；filter.status=succeeded / status=failed；非法状态返回 400
+	for _, query := range []string{"filter[Status]=running", "filter.status=processing", "status=in_progress"} {
+		recRun := doReq(http.MethodGet, "/api/v3/contents/generations/tasks?"+query, 100, 10, "")
+		require.Equal(t, http.StatusOK, recRun.Code, query+": "+recRun.Body.String())
+		var runResp struct {
+			Items []map[string]any `json:"items"`
+			Total int64            `json:"total"`
+		}
+		require.NoError(t, json.Unmarshal(recRun.Body.Bytes(), &runResp))
+		require.Equal(t, int64(1), runResp.Total, query)
+		require.Equal(t, "task_u10_running", runResp.Items[0]["id"])
+		require.Equal(t, "running", runResp.Items[0]["status"])
+	}
+
+	recSucc := doReq(http.MethodGet, "/api/v3/contents/generations/tasks?filter[Status]=succeeded", 100, 10, "")
+	require.Equal(t, http.StatusOK, recSucc.Code, recSucc.Body.String())
+	var succResp struct {
+		Items []map[string]any `json:"items"`
+		Total int64            `json:"total"`
+	}
+	require.NoError(t, json.Unmarshal(recSucc.Body.Bytes(), &succResp))
+	require.Equal(t, int64(2), succResp.Total)
+	for _, item := range succResp.Items {
+		require.Equal(t, "succeeded", item["status"])
+		usageObj, ok := item["usage"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, float64(100000), usageObj["total_tokens"])
+		require.Equal(t, float64(100000), usageObj["completion_tokens"])
+	}
+
+	recBadStatus := doReq(http.MethodGet, "/api/v3/contents/generations/tasks?filter[Status]=unknown", 100, 10, "")
+	require.Equal(t, http.StatusBadRequest, recBadStatus.Code, recBadStatus.Body.String())
+	require.Contains(t, recBadStatus.Body.String(), `"invalid_status"`)
+
+	// 5d. 模型筛选：filter[Model]=doubao-seedance-2-6-261215 归一化为 seedance-2.6，精确匹配且不混入 seedance-2.6-flash
+	for _, query := range []string{"filter[Model]=doubao-seedance-2-6-261215", "filter.model=seedance-2.6", "model=doubao-seedance-2-6-261215"} {
+		recMod := doReq(http.MethodGet, "/api/v3/contents/generations/tasks?"+query, 100, 10, "")
+		require.Equal(t, http.StatusOK, recMod.Code, query+": "+recMod.Body.String())
+		var modResp struct {
+			Items []map[string]any `json:"items"`
+			Total int64            `json:"total"`
+		}
+		require.NoError(t, json.Unmarshal(recMod.Body.Bytes(), &modResp))
+		require.Equal(t, int64(3), modResp.Total, query)
+		for _, item := range modResp.Items {
+			require.Equal(t, "seedance-2.6", item["model"], query)
+		}
+	}
+
+	// 5e. 用户 20 只能看到自己的 1 条任务，严禁越权看到用户 10 的任务
+	recU20 := doReq(http.MethodGet, "/api/v3/contents/generations/tasks", 100, 20, "")
+	require.Equal(t, http.StatusOK, recU20.Code, recU20.Body.String())
+	var u20Resp struct {
+		Items []map[string]any `json:"items"`
+		Total int64            `json:"total"`
+	}
+	require.NoError(t, json.Unmarshal(recU20.Body.Bytes(), &u20Resp))
+	require.Equal(t, int64(1), u20Resp.Total)
+	require.Equal(t, "task_u20_other_user", u20Resp.Items[0]["id"])
+}
+
+func TestAsyncMediaGatewayHandler_AccountModelResolutionsEnforcementAndRouting(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	taskRepo := newStubTaskRepo()
+	billingRepo := &stubBillingRepo{
+		balance: map[int64]float64{10: 500.0},
+		frozen:  map[int64]float64{},
+	}
+
+	singleAcc := service.Account{
+		ID: 901, Name: "single-720-only", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 1,
+		Credentials: map[string]any{"api_key": "sk-single", "base_url": "https://single.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
+				"model_resolutions": map[string]any{
+					"seedance-2.6": []string{"720p"},
+					"seedance-2.5": []string{"720p"},
+				},
+			},
+		},
+	}
+	splitAccA := service.Account{
+		ID: 902, Name: "split-a-720", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 1,
+		Credentials: map[string]any{"api_key": "sk-split-a", "base_url": "https://split-a.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
+				"model_resolutions": map[string]any{
+					"seedance-2.5": []string{"720p"},
+				},
+			},
+		},
+	}
+	splitAccB := service.Account{
+		ID: 903, Name: "split-b-1080-4k", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 5,
+		Credentials: map[string]any{"api_key": "sk-split-b", "base_url": "https://split-b.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
+				"model_resolutions": map[string]any{
+					"seedance-2.5": []string{"1080p", "4k"},
+				},
+			},
+		},
+	}
+	mixedDefaultAcc := service.Account{
+		ID: 904, Name: "mixed-default-4k", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 1,
+		Credentials: map[string]any{"api_key": "sk-mixed-def", "base_url": "https://mixed-def.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterDefault,
+				"model_resolutions": map[string]any{
+					"seedance-2.6": []string{"720p", "1080p", "4k"},
+				},
+			},
+		},
+	}
+	mixedNewtokenAcc := service.Account{
+		ID: 905, Name: "mixed-official-720", Platform: service.PlatformAsyncVideo, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 5,
+		Credentials: map[string]any{"api_key": "sk-mixed-nt", "base_url": "https://mixed-nt.example.com"},
+		Extra: map[string]any{
+			service.AsyncAccountConfigExtraKey: map[string]any{
+				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
+				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
+				"model_resolutions": map[string]any{
+					"seedance-2.6": []string{"720p"},
+				},
+			},
+		},
+	}
+
+	accRepo := &stubMultiGroupAccountRepo{
+		byGroup: map[int64][]service.Account{
+			501: {singleAcc},
+			502: {splitAccA, splitAccB},
+			503: {mixedDefaultAcc, mixedNewtokenAcc},
+		},
+		byID: map[int64]*service.Account{
+			901: &singleAcc,
+			902: &splitAccA,
+			903: &splitAccB,
+			904: &mixedDefaultAcc,
+			905: &mixedNewtokenAcc,
+		},
+	}
+
+	pricing := &service.AsyncGroupPricingConfig{
+		VideoModelPrices: map[string]*service.AsyncVideoPricing{
+			"seedance-2.6": {
+				BillingMode:                            service.VideoBillingModePerToken,
+				WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(50),
+			},
+			"seedance-2.5": {
+				BillingMode:                            service.VideoBillingModePerToken,
+				WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(70),
+			},
+		},
+	}
+	groups := map[int64]*service.Group{
+		501: {ID: 501, Name: "single-720", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0, AsyncPricingConfig: pricing},
+		502: {ID: 502, Name: "split-res", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0, AsyncPricingConfig: pricing},
+		503: {ID: 503, Name: "mixed-adapter", Platform: service.PlatformAsyncVideo, Status: service.StatusActive, RateMultiplier: 1.0, AsyncPricingConfig: pricing},
+	}
+
+	var mu sync.Mutex
+	var upstreamCalls []string
+	upstream := &stubHTTPUpstream{
+		fn: func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			upstreamCalls = append(upstreamCalls, req.Method+" "+req.URL.String())
+			return makeJSONResp(http.StatusOK, map[string]any{
+				"id":     "up_res_" + strconv.Itoa(len(upstreamCalls)),
+				"status": "queued",
+			}), nil
+		},
+	}
+
+	gwSvc := service.NewAsyncMediaGatewayService(
+		taskRepo, billingRepo, nil, nil, accRepo,
+		&stubGroupRepo{groups: groups},
+		nil, nil, nil, upstream, nil,
+	)
+	asyncHandler := handler.NewAsyncMediaGatewayHandler(gwSvc, nil, nil)
+
+	apiKeyAuth := middleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		gid, _ := strconv.ParseInt(c.GetHeader("X-Test-Group"), 10, 64)
+		grp := groups[gid]
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: 710, UserID: 10, GroupID: &gid, Group: grp})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10, Concurrency: 10})
+		c.Next()
+	})
+	cfg := &config.Config{}
+	cfg.Gateway.MaxBodySize = 10 * 1024 * 1024
+	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
+
+	r := gin.New()
+	routes.RegisterGatewayRoutes(r, &handler.Handlers{
+		Gateway:           &handler.GatewayHandler{},
+		OpenAIGateway:     &handler.OpenAIGatewayHandler{},
+		AsyncImage:        handler.NewAsyncImageHandler(nil, nil),
+		BatchImage:        &handler.BatchImageHandler{},
+		AsyncMediaGateway: asyncHandler,
+	}, apiKeyAuth, nil, nil, nil, nil, nil, cfg)
+
+	doPost := func(path string, groupID int64, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Test-Group", strconv.FormatInt(groupID, 10))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	assertRejectedResolution := func(t *testing.T, rec *httptest.ResponseRecorder, expectedSupport string) {
+		t.Helper()
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assertNoInternalAdapterLeak(t, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "账号")
+		var errResp struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		require.Equal(t, "invalid_resolution", errResp.Error.Code)
+		require.Contains(t, errResp.Error.Message, "该分组不支持此分辨率")
+		if expectedSupport != "" {
+			require.Contains(t, errResp.Error.Message, expectedSupport)
+		}
+	}
+
+	// 1. Group 501 (720p only): 720p succeeds on /v1/videos, /v1/video/generations, and /api/v3/contents/generations/tasks
+	for _, ep := range []string{"/v1/videos", "/v1/video/generations", "/api/v3/contents/generations/tasks"} {
+		rec := doPost(ep, 501, `{"model":"seedance-2.6","content":[{"type":"text","text":"ok 720p"}],"resolution":"720p","duration":5}`)
+		require.Equal(t, http.StatusOK, rec.Code, ep+": "+rec.Body.String())
+	}
+	balAfterOK := billingRepo.balance[10]
+	frozenAfterOK := billingRepo.frozen[10]
+	callsAfterOK := len(upstreamCalls)
+
+	// 1b. Group 501 rejects 1080p and 4k on all endpoints, plus seedance-2.5 draft=true (480p), with 0 balance change and 0 upstream calls
+	for _, tc := range []struct {
+		ep   string
+		body string
+	}{
+		{"/v1/videos", `{"model":"seedance-2.6","prompt":"no 1080p","resolution":"1080p","duration":5}`},
+		{"/v1/video/generations", `{"model":"seedance-2.6","prompt":"no 4k","resolution":"4k","duration":5}`},
+		{"/api/v3/contents/generations/tasks", `{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"no 1080p"}],"resolution":"1080p","duration":5}`},
+		{"/api/v3/contents/generations/tasks", `{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"no 4k"}],"resolution":"4k","duration":5}`},
+		{"/v1/videos", `{"model":"seedance-2.5","prompt":"draft","draft":true,"duration":5}`},
+		{"/api/v3/contents/generations/tasks", `{"model":"doubao-seedance-2-5-260628","content":[{"type":"text","text":"draft"}],"draft":true,"duration":5}`},
+	} {
+		rec := doPost(tc.ep, 501, tc.body)
+		assertRejectedResolution(t, rec, "720p")
+		require.InDelta(t, balAfterOK, billingRepo.balance[10], 1e-8)
+		require.InDelta(t, frozenAfterOK, billingRepo.frozen[10], 1e-8)
+		require.Equal(t, callsAfterOK, len(upstreamCalls))
+	}
+
+	// 2. Group 502 (Acc A=720p, Acc B=1080p/4k): 720p hits A, 1080p hits B, 480p rejected with union "720p, 1080p, 4k"
+	recA := doPost("/v1/videos", 502, `{"model":"seedance-2.5","prompt":"hit A","resolution":"720p","duration":5}`)
+	require.Equal(t, http.StatusOK, recA.Code, recA.Body.String())
+	require.Contains(t, upstreamCalls[len(upstreamCalls)-1], "https://split-a.example.com/")
+
+	recB := doPost("/api/v3/contents/generations/tasks", 502, `{"model":"doubao-seedance-2-5-260628","content":[{"type":"text","text":"hit B"}],"resolution":"1080p","duration":5}`)
+	require.Equal(t, http.StatusOK, recB.Code, recB.Body.String())
+	require.Contains(t, upstreamCalls[len(upstreamCalls)-1], "https://split-b.example.com/")
+
+	balBefore480 := billingRepo.balance[10]
+	callsBefore480 := len(upstreamCalls)
+	rec480 := doPost("/api/v3/contents/generations/tasks", 502, `{"model":"doubao-seedance-2-5-260628","content":[{"type":"text","text":"reject 480"}],"resolution":"480p","duration":5}`)
+	assertRejectedResolution(t, rec480, "720p, 1080p, 4k")
+	require.InDelta(t, balBefore480, billingRepo.balance[10], 1e-8)
+	require.Equal(t, callsBefore480, len(upstreamCalls))
+
+	// 3. Group 503 (mixed: default has 4k, official only 720p):
+	//    Volc official endpoint requesting 4k returns 400 "该分组不支持此分辨率" (0 upstream calls, 0 balance change)
+	balBeforeMixed := billingRepo.balance[10]
+	callsBeforeMixed := len(upstreamCalls)
+	recMixed4k := doPost("/api/v3/contents/generations/tasks", 503, `{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"mixed 4k"}],"resolution":"4k","duration":5}`)
+	assertRejectedResolution(t, recMixed4k, "720p")
+	require.InDelta(t, balBeforeMixed, billingRepo.balance[10], 1e-8)
+	require.Equal(t, callsBeforeMixed, len(upstreamCalls))
+
+	//    Unified /v1/videos requesting 4k on group 503 routes to default account and succeeds
+	recMixedUnified := doPost("/v1/videos", 503, `{"model":"seedance-2.6","prompt":"mixed unified 4k","resolution":"4k","duration":5}`)
+	require.Equal(t, http.StatusOK, recMixedUnified.Code, recMixedUnified.Body.String())
+	require.Contains(t, upstreamCalls[len(upstreamCalls)-1], "https://mixed-def.example.com/v1/videos")
 }

@@ -108,7 +108,18 @@
                           isGroupExpanded(group.mediaType) ? 'rotate-0' : '-rotate-90'
                         ]"
                       />
-                      <span class="truncate text-xs font-semibold uppercase tracking-wider text-gray-500 group-hover/header:text-gray-800 dark:text-dark-400 dark:group-hover/header:text-gray-200">
+                      <span
+                        v-if="group.mediaType === 'volcengine_official'"
+                        class="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500 dark:bg-violet-400"
+                      />
+                      <span
+                        :class="[
+                          'truncate text-xs font-semibold uppercase tracking-wider',
+                          group.mediaType === 'volcengine_official'
+                            ? 'text-indigo-700 group-hover/header:text-indigo-800 dark:text-violet-300 dark:group-hover/header:text-violet-200'
+                            : 'text-gray-500 group-hover/header:text-gray-800 dark:text-dark-400 dark:group-hover/header:text-gray-200'
+                        ]"
+                      >
                         {{ group.label }}
                       </span>
                       <span
@@ -207,7 +218,7 @@
                 </div>
 
                 <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white" data-testid="api-docs-model-title">
-                  {{ currentDoc.displayName }}
+                  {{ currentDoc.displayNameLocalized ? localized(currentDoc.displayNameLocalized) : currentDoc.displayName }}
                 </h1>
 
                 <p class="max-w-3xl text-sm leading-relaxed text-gray-600 dark:text-gray-300">
@@ -217,7 +228,11 @@
                 <!-- Canonical Model ID Copy Pill -->
                 <div class="flex flex-wrap items-center gap-2 pt-1">
                   <span class="text-xs font-medium text-gray-500 dark:text-dark-400">
-                    {{ t('apiDocs.header.modelIdLabel') }}:
+                    {{
+                      currentDoc.mediaType === 'volcengine_official'
+                        ? t('apiDocs.header.protocolIdLabel')
+                        : t('apiDocs.header.modelIdLabel')
+                    }}:
                   </span>
                   <div class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-2.5 py-1 dark:border-dark-700 dark:bg-dark-800">
                     <code class="font-mono text-xs font-semibold text-gray-900 dark:text-gray-100" data-testid="api-docs-model-id">
@@ -236,10 +251,14 @@
                   </div>
                 </div>
 
-                <!-- Built-in Model Family Chips (e.g. gpt-image series) -->
+                <!-- Built-in Model Family Chips (e.g. gpt-image series / 7 Seedance Volcengine official IDs) -->
                 <div v-if="currentDoc.modelFamily?.length" class="flex flex-wrap items-center gap-1.5 pt-1">
                   <span class="text-[11px] font-medium text-gray-500 dark:text-dark-400">
-                    {{ t('apiDocs.header.modelFamilyLabel') }}:
+                    {{
+                      currentDoc.mediaType === 'volcengine_official'
+                        ? t('apiDocs.header.volcengineModelFamilyLabel')
+                        : t('apiDocs.header.modelFamilyLabel')
+                    }}:
                   </span>
                   <button
                     v-for="modelName in currentDoc.modelFamily"
@@ -278,7 +297,7 @@
                   <span>{{ t('apiDocs.header.copyMd') }}</span>
                 </button>
                 <router-link
-                  :to="{ path: '/model-plaza', query: { embedded: '1', search: currentDoc.id } }"
+                  :to="{ path: '/model-plaza', query: { embedded: '1', search: plazaSearchQuery } }"
                   class="btn btn-secondary"
                   data-testid="api-docs-plaza-link"
                 >
@@ -339,8 +358,40 @@
               </div>
             </div>
 
+            <!-- Highlighted Scope Banner (e.g. Seedance-官转 Volcengine Official Protocol) -->
+            <div
+              v-if="currentDoc.highlightBanner"
+              data-testid="api-docs-volcengine-banner"
+              class="mt-4 rounded-xl border-2 border-amber-400/70 bg-gradient-to-r from-amber-50/90 via-indigo-50/70 to-violet-50/80 p-4 dark:border-amber-500/50 dark:from-amber-950/40 dark:via-indigo-950/35 dark:to-violet-950/40"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-2.5 py-0.5 text-[11px] font-semibold text-white shadow-sm dark:bg-violet-500">
+                  <Icon name="shield" size="xs" />
+                  <span>{{ localized(currentDoc.highlightBanner.badge) }}</span>
+                </span>
+                <span class="text-xs font-bold text-amber-950 dark:text-amber-200">
+                  {{ localized(currentDoc.highlightBanner.title) }}
+                </span>
+              </div>
+              <ul class="mt-2.5 space-y-1.5 text-xs leading-relaxed text-gray-800 dark:text-gray-100">
+                <li
+                  v-for="(point, idx) in currentDoc.highlightBanner.points"
+                  :key="idx"
+                  class="flex items-start gap-2"
+                >
+                  <span class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500/20 font-mono text-[10px] font-bold text-amber-900 dark:bg-amber-400/20 dark:text-amber-200">
+                    {{ idx + 1 }}
+                  </span>
+                  <span class="font-medium">{{ localized(point) }}</span>
+                </li>
+              </ul>
+            </div>
+
             <!-- Protocol Note Banner -->
-            <div class="mt-4 flex items-start gap-2.5 rounded-xl bg-primary-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-primary-900 dark:bg-primary-900/20 dark:text-primary-200">
+            <div
+              v-else
+              class="mt-4 flex items-start gap-2.5 rounded-xl bg-primary-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-primary-900 dark:bg-primary-900/20 dark:text-primary-200"
+            >
               <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0 text-primary-600 dark:text-primary-400" />
               <span>{{ localized(currentDoc.protocolNote) }}</span>
             </div>
@@ -439,6 +490,13 @@
                     {{ t('apiDocs.pricing.imageRulePerImage') }}
                   </span>
                   <span
+                    v-else-if="currentDoc.mediaType === 'volcengine_official'"
+                    class="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 dark:bg-violet-900/30 dark:text-violet-300"
+                    data-testid="api-docs-volcengine-rule-badge"
+                  >
+                    {{ t('apiDocs.pricing.volcengineRuleBadge') }}
+                  </span>
+                  <span
                     v-else-if="currentDoc.mediaType === 'sync_image' && gp.pricingConfigured"
                     class="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
                   >
@@ -446,8 +504,113 @@
                   </span>
                 </div>
 
+                <!-- Volcengine Official Multi-Model Seedance Live Pricing Table -->
+                <template v-if="currentDoc.mediaType === 'volcengine_official'">
+                  <div
+                    v-if="gp.isVolcengineFallbackGroup"
+                    data-testid="api-docs-volcengine-fallback-notice"
+                    class="mb-3 flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200"
+                  >
+                    <Icon name="infoCircle" size="xs" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>{{ t('apiDocs.pricing.volcengineFallbackNotice') }}</span>
+                  </div>
+                  <div
+                    v-if="!gp.volcengineModels?.length"
+                    class="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-300"
+                  >
+                    {{ t('apiDocs.pricing.notConfigured') }}
+                  </div>
+                  <div v-else class="overflow-x-auto" data-testid="api-docs-volcengine-pricing-table">
+                    <table class="w-full min-w-[680px] border-collapse text-left text-xs tabular-nums">
+                      <thead>
+                        <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
+                          <th class="py-2 pr-3 font-semibold">{{ t('apiDocs.pricing.columns.volcengineModel') }}</th>
+                          <th class="px-3 py-2 font-semibold">{{ t('apiDocs.pricing.columns.volcengineBillingMode') }}</th>
+                          <th class="px-3 py-2 font-semibold">{{ t('apiDocs.pricing.columns.volcengineWithoutVideo') }}</th>
+                          <th class="px-3 py-2 font-semibold">{{ t('apiDocs.pricing.columns.volcengineWithVideo') }}</th>
+                          <th class="py-2 pl-3 text-right font-semibold">{{ t('apiDocs.pricing.columns.syncEffectiveRate') }}</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-gray-200/70 dark:divide-dark-700/70">
+                        <tr
+                          v-for="item in gp.volcengineModels"
+                          :key="item.canonicalModelId"
+                          :data-testid="`api-docs-volcengine-model-row-${item.canonicalModelId}`"
+                        >
+                          <td class="py-2.5 pr-3 align-top">
+                            <button
+                              type="button"
+                              class="group inline-flex items-center gap-1 font-mono font-semibold text-gray-900 hover:text-indigo-600 dark:text-white dark:hover:text-violet-300"
+                              @click="copySpecificModelId(item.officialModelId)"
+                            >
+                              <span>{{ item.officialModelId }}</span>
+                              <Icon name="copy" size="xs" class="opacity-50 group-hover:opacity-100" />
+                            </button>
+                            <div class="mt-0.5 font-mono text-[11px] text-gray-500 dark:text-dark-400">
+                              {{ item.canonicalModelId }}
+                            </div>
+                          </td>
+                          <td class="whitespace-nowrap px-3 py-2.5 align-top">
+                            <span
+                              v-if="!volcengineModelPrices(item, gp.effectiveRate).configured"
+                              class="rounded bg-amber-100/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                            >
+                              {{ t('apiDocs.pricing.notConfigured') }}
+                            </span>
+                            <span
+                              v-else-if="volcengineModelPrices(item, gp.effectiveRate).perToken"
+                              class="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300"
+                            >
+                              {{ t('apiDocs.pricing.volcengineModePerToken') }}
+                            </span>
+                            <span
+                              v-else
+                              class="rounded bg-purple-50 px-1.5 py-0.5 text-[11px] font-medium text-purple-700 dark:bg-purple-900/30 dark:text-purple-300"
+                            >
+                              {{ t('apiDocs.pricing.volcengineModePerSecond') }}
+                            </span>
+                          </td>
+                          <td class="px-3 py-2.5 align-top font-mono text-gray-900 dark:text-gray-100">
+                            <template v-if="volcengineModelPrices(item, gp.effectiveRate).lines.length > 0">
+                              <div
+                                v-for="line in volcengineModelPrices(item, gp.effectiveRate).lines"
+                                :key="`wo-${line.resolution}`"
+                                class="flex items-center gap-1.5 leading-5"
+                              >
+                                <span class="inline-block w-11 text-[11px] font-semibold text-gray-500 dark:text-dark-400">
+                                  {{ line.resolution }}
+                                </span>
+                                <span class="font-semibold">{{ line.withoutVideo }}</span>
+                              </div>
+                            </template>
+                            <span v-else class="text-gray-400">—</span>
+                          </td>
+                          <td class="px-3 py-2.5 align-top font-mono text-gray-900 dark:text-gray-100">
+                            <template v-if="volcengineModelPrices(item, gp.effectiveRate).lines.length > 0">
+                              <div
+                                v-for="line in volcengineModelPrices(item, gp.effectiveRate).lines"
+                                :key="`wi-${line.resolution}`"
+                                class="flex items-center gap-1.5 leading-5"
+                              >
+                                <span class="inline-block w-11 text-[11px] font-semibold text-gray-500 dark:text-dark-400">
+                                  {{ line.resolution }}
+                                </span>
+                                <span class="font-semibold">{{ line.withVideo }}</span>
+                              </div>
+                            </template>
+                            <span v-else class="text-gray-400">—</span>
+                          </td>
+                          <td class="whitespace-nowrap py-2.5 pl-3 text-right align-top font-mono font-semibold text-gray-700 dark:text-gray-200">
+                            {{ gp.effectiveRate }}x
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </template>
+
                 <!-- Sync OpenAI Image Live Pricing Table -->
-                <template v-if="currentDoc.mediaType === 'sync_image'">
+                <template v-else-if="currentDoc.mediaType === 'sync_image'">
                   <div
                     v-if="!gp.pricingConfigured || !gp.syncImageModels?.length"
                     class="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-300"
@@ -664,7 +827,9 @@
                         'inline-flex rounded-md px-2 py-0.5 font-mono text-[11px] font-bold',
                         ep.method === 'POST'
                           ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-                          : 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300'
+                          : ep.method === 'DELETE'
+                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+                            : 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300'
                       ]"
                     >
                       {{ ep.method }}
@@ -696,6 +861,77 @@
                   </code>
                 </div>
               </div>
+            </div>
+          </section>
+
+          <!-- 7 Seedance Models Mapping Table (Volcengine Official Protocol) -->
+          <section
+            v-if="currentDoc.modelMappingTable?.length"
+            data-testid="api-docs-model-mapping-table"
+            class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-900 md:p-6"
+          >
+            <div class="mb-4">
+              <h2 class="text-base font-semibold text-gray-900 dark:text-white">
+                {{ t('apiDocs.sections.modelMappingTitle') }}
+              </h2>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+                {{ t('apiDocs.sections.modelMappingSubtitle') }}
+              </p>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[700px] border-collapse text-left text-xs">
+                <thead>
+                  <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
+                    <th class="py-2.5 pr-3 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.officialId') }}</th>
+                    <th class="px-3 py-2.5 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.canonicalId') }}</th>
+                    <th class="px-3 py-2.5 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.resolutions') }}</th>
+                    <th class="px-3 py-2.5 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.duration') }}</th>
+                    <th class="py-2.5 pl-3 font-semibold">{{ t('apiDocs.sections.modelMappingColumns.capabilities') }}</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
+                  <tr v-for="row in currentDoc.modelMappingTable" :key="row.officialModelId">
+                    <td class="whitespace-nowrap py-2.5 pr-3 align-top">
+                      <button
+                        type="button"
+                        class="group inline-flex items-center gap-1 rounded bg-indigo-50/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:bg-violet-900/30 dark:text-violet-300 dark:hover:bg-violet-900/50"
+                        @click="copySpecificModelId(row.officialModelId)"
+                      >
+                        <span>{{ row.officialModelId }}</span>
+                        <Icon name="copy" size="xs" class="opacity-60 group-hover:opacity-100" />
+                      </button>
+                    </td>
+                    <td class="whitespace-nowrap px-3 py-2.5 align-top">
+                      <button
+                        type="button"
+                        class="group inline-flex items-center gap-1 rounded bg-gray-100 px-2 py-0.5 font-mono text-[11px] font-medium text-gray-800 transition-colors hover:bg-gray-200/80 dark:bg-dark-800 dark:text-gray-200 dark:hover:bg-dark-700"
+                        @click="copySpecificModelId(row.canonicalModelId)"
+                      >
+                        <span>{{ row.canonicalModelId }}</span>
+                        <Icon name="copy" size="xs" class="opacity-50 group-hover:opacity-100" />
+                      </button>
+                    </td>
+                    <td class="whitespace-nowrap px-3 py-2.5 align-top font-mono text-gray-700 dark:text-gray-300">
+                      {{ row.resolutions }}
+                    </td>
+                    <td class="whitespace-nowrap px-3 py-2.5 align-top font-mono text-gray-700 dark:text-gray-300">
+                      {{ row.duration }}
+                    </td>
+                    <td class="py-2.5 pl-3 align-top leading-relaxed text-gray-700 dark:text-gray-300">
+                      {{ localized(row.capabilities) }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div
+              v-if="currentDoc.modelMappingNote"
+              class="mt-3.5 flex items-start gap-2 rounded-xl bg-indigo-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-indigo-900 dark:bg-violet-900/20 dark:text-violet-200"
+            >
+              <Icon name="infoCircle" size="sm" class="mt-0.5 shrink-0 text-indigo-600 dark:text-violet-400" />
+              <span>{{ localized(currentDoc.modelMappingNote) }}</span>
             </div>
           </section>
 
@@ -1295,15 +1531,27 @@
           >
             <div class="mb-4">
               <h2 class="text-base font-semibold text-gray-900 dark:text-white">
-                {{ currentDoc.isSync ? t('apiDocs.sections.boundariesTitleSync') : t('apiDocs.sections.boundariesTitleAsync') }}
+                {{
+                  currentDoc.isSync
+                    ? t('apiDocs.sections.boundariesTitleSync')
+                    : currentDoc.mediaType === 'volcengine_official'
+                      ? t('apiDocs.sections.boundariesTitleVolcengine')
+                      : t('apiDocs.sections.boundariesTitleAsync')
+                }}
               </h2>
               <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
-                {{ currentDoc.isSync ? t('apiDocs.sections.boundariesSubtitleSync') : t('apiDocs.sections.boundariesSubtitleAsync') }}
+                {{
+                  currentDoc.isSync
+                    ? t('apiDocs.sections.boundariesSubtitleSync')
+                    : currentDoc.mediaType === 'volcengine_official'
+                      ? t('apiDocs.sections.boundariesSubtitleVolcengine')
+                      : t('apiDocs.sections.boundariesSubtitleAsync')
+                }}
               </p>
             </div>
 
             <!-- Async Unified Query Envelope Table -->
-            <div v-if="!currentDoc.isSync" class="mb-4">
+            <div v-if="!currentDoc.isSync && currentDoc.mediaType !== 'volcengine_official'" class="mb-4">
               <h3 class="mb-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
                 {{ t('apiDocs.sections.unifiedEnvelopeTitle') }}
               </h3>
@@ -1576,6 +1824,7 @@ import {
   buildIntegratedUploadCurl,
   buildIntegratedUploadPython,
   buildIntegratedUploadTypeScript,
+  buildVolcengineModelPriceLines,
   downloadModelDocMarkdown,
   extractLiveModelGroupPrices,
   formatAsyncPrice,
@@ -1589,6 +1838,7 @@ import {
   type AsyncMediaType,
   type AsyncModelDocSpec,
   type LiveModelGroupPrice,
+  type LiveVolcengineSeedanceModelPrice,
   type LocalizedText,
 } from '@/data/asyncModelDocs'
 
@@ -1657,6 +1907,7 @@ const isSearchingModels = computed(() => modelSearch.value.trim().length > 0)
 
 const collapsedGroups = ref<Record<AsyncMediaType, boolean>>({
   video: false,
+  volcengine_official: false,
   audio: false,
   image: false,
   sync_image: false,
@@ -1703,6 +1954,10 @@ const currentDoc = computed<AsyncModelDocSpec>(
   () => getAsyncModelDoc(selectedModelId.value) ?? ASYNC_MODEL_DOCS[0]
 )
 
+const plazaSearchQuery = computed(() =>
+  currentDoc.value.mediaType === 'volcengine_official' ? 'seedance' : currentDoc.value.id
+)
+
 function selectModel(modelId: string) {
   const doc = getAsyncModelDoc(modelId)
   if (!doc) return
@@ -1743,6 +1998,8 @@ const filteredModelGroups = computed(() => {
     const haystack = [
       doc.id,
       doc.displayName,
+      doc.displayNameLocalized?.zh ?? '',
+      doc.displayNameLocalized?.en ?? '',
       doc.badge.zh,
       doc.badge.en,
       doc.summary.zh,
@@ -1750,6 +2007,7 @@ const filteredModelGroups = computed(() => {
       ...doc.resolutions,
       ...doc.supportedModes,
       ...(doc.modelFamily ?? []),
+      ...(doc.aliases ?? []),
     ]
       .join(' ')
       .toLowerCase()
@@ -1758,6 +2016,7 @@ const filteredModelGroups = computed(() => {
 
   const order: Array<{ mediaType: AsyncMediaType; label: string }> = [
     { mediaType: 'video', label: t('apiDocs.sidebar.groups.video') },
+    { mediaType: 'volcengine_official', label: t('apiDocs.sidebar.groups.volcengine_official') },
     { mediaType: 'audio', label: t('apiDocs.sidebar.groups.audio') },
     { mediaType: 'image', label: t('apiDocs.sidebar.groups.image') },
     { mediaType: 'sync_image', label: t('apiDocs.sidebar.groups.sync_image') },
@@ -1831,6 +2090,10 @@ function syncBillingModeLabel(billingMode: string): string {
   if (billingMode === 'image') return t('apiDocs.pricing.syncModePerImage')
   if (billingMode === 'per_request') return t('apiDocs.pricing.syncModePerRequest')
   return t('apiDocs.pricing.syncModeToken')
+}
+
+function volcengineModelPrices(item: LiveVolcengineSeedanceModelPrice, effectiveRate: number) {
+  return buildVolcengineModelPriceLines(item, effectiveRate, docLocale.value)
 }
 
 function buildVideoPriceRows(gp: LiveModelGroupPrice) {
@@ -2003,6 +2266,8 @@ function mediaTypeLabel(mediaType: AsyncMediaType): string {
   switch (mediaType) {
     case 'video':
       return t('apiDocs.mediaTypes.video')
+    case 'volcengine_official':
+      return t('apiDocs.mediaTypes.volcengine_official')
     case 'audio':
       return t('apiDocs.mediaTypes.audio')
     case 'image':
@@ -2016,6 +2281,8 @@ function mediaTypeBadgeClass(mediaType: AsyncMediaType): string {
   switch (mediaType) {
     case 'video':
       return 'border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300'
+    case 'volcengine_official':
+      return 'border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:border-violet-400/30 dark:bg-violet-500/15 dark:text-violet-300'
     case 'audio':
       return 'border-lime-500/30 bg-lime-500/10 text-lime-700 dark:text-lime-300'
     case 'image':
@@ -2028,11 +2295,13 @@ function mediaTypeBadgeClass(mediaType: AsyncMediaType): string {
 function statusBadgeClass(status: string): string {
   switch (status) {
     case 'completed':
+    case 'succeeded':
       return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
     case 'failed':
       return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
     case 'in_progress':
     case 'processing':
+    case 'running':
       return 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
     default:
       return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'

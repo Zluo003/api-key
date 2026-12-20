@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -58,7 +59,7 @@ func (h *AsyncMediaGatewayHandler) HasTask(ctx context.Context, taskID string) b
 
 // CreateVideo 处理 POST /v1/videos
 func (h *AsyncMediaGatewayHandler) CreateVideo(c *gin.Context) {
-	task, ok := h.submitMedia(c, service.AsyncMediaTypeVideo)
+	task, ok := h.submitMedia(c, service.AsyncMediaTypeVideo, "")
 	if !ok {
 		return
 	}
@@ -67,7 +68,7 @@ func (h *AsyncMediaGatewayHandler) CreateVideo(c *gin.Context) {
 
 // CreateVideoGenerations 处理 POST /v1/video/generations（兼容入口）
 func (h *AsyncMediaGatewayHandler) CreateVideoGenerations(c *gin.Context) {
-	task, ok := h.submitMedia(c, service.AsyncMediaTypeVideo)
+	task, ok := h.submitMedia(c, service.AsyncMediaTypeVideo, "")
 	if !ok {
 		return
 	}
@@ -82,9 +83,9 @@ func (h *AsyncMediaGatewayHandler) CreateVideoGenerations(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-// CreateVideoArkTask 处理 POST /api/v3/contents/generations/tasks（Ark 兼容入口）
+// CreateVideoArkTask 处理 POST /api/v3/contents/generations/tasks（火山官方协议入口，仅限 Seedance 官转分组）
 func (h *AsyncMediaGatewayHandler) CreateVideoArkTask(c *gin.Context) {
-	task, ok := h.submitMedia(c, service.AsyncMediaTypeVideo)
+	task, ok := h.submitMedia(c, service.AsyncMediaTypeVideo, service.AsyncVideoUpstreamAdapterNewtoken)
 	if !ok {
 		return
 	}
@@ -149,51 +150,88 @@ func (h *AsyncMediaGatewayHandler) GetVideoArkTask(c *gin.Context) {
 	if !ok {
 		return
 	}
-	videoURL, jmURL := extractDeliveredVideoURLs(task)
-	contentObj := map[string]any{}
-	if videoURL != "" {
-		contentObj["video_url"] = videoURL
-	}
-	if jmURL != "" {
-		contentObj["jm_video_url"] = jmURL
-	}
-	if lastFrameURL := extractDeliveredLastFrameURL(task); lastFrameURL != "" {
-		contentObj["last_frame_url"] = lastFrameURL
-	}
-	durationVal := resolvedVideoDisplayDuration(task)
+	c.JSON(http.StatusOK, formatVideoArkTaskResponse(task))
+}
 
-	resp := map[string]any{
-		"id":           task.TaskID,
-		"task_id":      task.TaskID,
-		"object":       "video",
-		"model":        publicAsyncModelName(task.Model),
-		"status":       mapArkVideoStatus(task.Status),
-		"progress":     task.Progress,
-		"resolution":   summaryString(task.RequestSummary, "resolution"),
-		"ratio":        summaryString(task.RequestSummary, "ratio"),
-		"duration":     durationVal,
-		"seconds":      durationVal,
-		"created_at":   task.CreatedAt.Unix(),
-		"updated_at":   task.UpdatedAt.Unix(),
-		"completed_at": nil,
-		"content":      contentObj,
-		"artifacts":    formatVideoArtifacts(task),
-		"usage":        formatVideoUsage(task),
-		"error":        nil,
+// ListVideoArkTasks 处理 GET /api/v3/contents/generations/tasks（及 /v3、/v1、根路径别名）
+func (h *AsyncMediaGatewayHandler) ListVideoArkTasks(c *gin.Context) {
+	if h == nil || h.gatewayService == nil {
+		h.writeGatewayError(c, http.StatusServiceUnavailable, "service_unavailable", "async_media_unavailable", "async media gateway service is unavailable")
+		return
 	}
-	if videoURL != "" {
-		resp["video_url"] = videoURL
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		h.writeGatewayError(c, http.StatusUnauthorized, "authentication_error", "unauthorized", "user context not found")
+		return
 	}
-	if jmURL != "" {
-		resp["jm_video_url"] = jmURL
+
+	pageNum := 1
+	if rawPage := strings.TrimSpace(c.Query("page_num")); rawPage != "" {
+		if parsed, err := strconv.Atoi(rawPage); err == nil && parsed >= 1 {
+			pageNum = parsed
+		}
 	}
-	if task.CompletedAt != nil {
-		resp["completed_at"] = task.CompletedAt.Unix()
+	pageSize := 10
+	if rawSize := strings.TrimSpace(c.Query("page_size")); rawSize != "" {
+		if parsed, err := strconv.Atoi(rawSize); err == nil && parsed >= 1 {
+			if parsed > 100 {
+				parsed = 100
+			}
+			pageSize = parsed
+		}
 	}
-	if task.ErrorMessage != "" || task.ErrorCode != "" {
-		resp["error"] = map[string]any{"code": task.ErrorCode, "message": task.ErrorMessage}
+	if pageNum > math.MaxInt/pageSize {
+		pageNum = math.MaxInt / pageSize
 	}
-	c.JSON(http.StatusOK, resp)
+
+	var mappedStatus string
+	if rawStatus := firstNonEmptyQuery(c, "filter[Status]", "filter[status]", "filter.status", "filter.Status", "status"); rawStatus != "" {
+		switch strings.ToLower(rawStatus) {
+		case "queued":
+			mappedStatus = service.AsyncTaskStatusQueued
+		case "running", "processing", "in_progress":
+			mappedStatus = service.AsyncTaskStatusInProgress
+		case "succeeded", "completed":
+			mappedStatus = service.AsyncTaskStatusCompleted
+		case "failed":
+			mappedStatus = service.AsyncTaskStatusFailed
+		default:
+			h.writeGatewayError(c, http.StatusBadRequest, "invalid_request_error", "invalid_status", "unsupported status filter; allowed values: queued, running, succeeded, failed")
+			return
+		}
+	}
+
+	var canonicalModel string
+	if rawModel := firstNonEmptyQuery(c, "filter[Model]", "filter[model]", "filter.model", "filter.Model", "model"); rawModel != "" {
+		canonicalModel = service.CanonicalizeAsyncModelName(rawModel)
+	}
+
+	result, err := h.gatewayService.ListTasksForUser(c.Request.Context(), subject.UserID, service.AsyncMediaTaskListFilter{
+		Page:       pageNum,
+		PageSize:   pageSize,
+		MediaType:  service.AsyncMediaTypeVideo,
+		Status:     mappedStatus,
+		Model:      canonicalModel,
+		ModelExact: canonicalModel != "",
+	})
+	if err != nil {
+		h.handleServiceError(c, err)
+		return
+	}
+
+	items := make([]map[string]any, 0, len(result.Items))
+	for _, task := range result.Items {
+		if task == nil {
+			continue
+		}
+		items = append(items, formatVideoArkTaskResponse(task))
+	}
+	c.JSON(http.StatusOK, map[string]any{
+		"items":     items,
+		"total":     result.Total,
+		"page_num":  pageNum,
+		"page_size": pageSize,
+	})
 }
 
 // DeleteVideoArkTask 处理 DELETE /api/v3/contents/generations/tasks/:task_id（及前缀别名）。
@@ -229,7 +267,7 @@ func (h *AsyncMediaGatewayHandler) GetVideoContent(c *gin.Context) {
 
 // CreateAudio 处理 POST /v1/audio/generations
 func (h *AsyncMediaGatewayHandler) CreateAudio(c *gin.Context) {
-	task, ok := h.submitMedia(c, service.AsyncMediaTypeAudio)
+	task, ok := h.submitMedia(c, service.AsyncMediaTypeAudio, "")
 	if !ok {
 		return
 	}
@@ -262,7 +300,7 @@ func (h *AsyncMediaGatewayHandler) GetAudioContent(c *gin.Context) {
 
 // CreateImage 处理 POST /v1/images/tasks、/v1/images/generations、/v1/images/edits
 func (h *AsyncMediaGatewayHandler) CreateImage(c *gin.Context) {
-	task, ok := h.submitMedia(c, service.AsyncMediaTypeImage)
+	task, ok := h.submitMedia(c, service.AsyncMediaTypeImage, "")
 	if !ok {
 		return
 	}
@@ -337,7 +375,7 @@ func (h *AsyncMediaGatewayHandler) PresignUpload(c *gin.Context) {
 
 // ─── 内部共享实现 ───
 
-func (h *AsyncMediaGatewayHandler) submitMedia(c *gin.Context, mediaType string) (*service.AsyncMediaTask, bool) {
+func (h *AsyncMediaGatewayHandler) submitMedia(c *gin.Context, mediaType, requiredUpstreamAdapter string) (*service.AsyncMediaTask, bool) {
 	if h == nil || h.gatewayService == nil {
 		h.writeGatewayError(c, http.StatusServiceUnavailable, "service_unavailable", "async_media_unavailable", "async media gateway service is unavailable")
 		return nil, false
@@ -388,14 +426,15 @@ func (h *AsyncMediaGatewayHandler) submitMedia(c *gin.Context, mediaType string)
 	}
 
 	input := service.AsyncMediaSubmitInput{
-		UserID:          subject.UserID,
-		APIKeyID:        apiKey.ID,
-		GroupID:         apiKey.GroupID,
-		Group:           apiKey.Group,
-		RateMultiplier:  rateMultiplier,
-		IdempotencyKey:  strings.TrimSpace(c.GetHeader("Idempotency-Key")),
-		RequestEndpoint: c.Request.URL.Path,
-		RawBody:         body,
+		UserID:                  subject.UserID,
+		APIKeyID:                apiKey.ID,
+		GroupID:                 apiKey.GroupID,
+		Group:                   apiKey.Group,
+		RateMultiplier:          rateMultiplier,
+		IdempotencyKey:          strings.TrimSpace(c.GetHeader("Idempotency-Key")),
+		RequestEndpoint:         c.Request.URL.Path,
+		RequiredUpstreamAdapter: requiredUpstreamAdapter,
+		RawBody:                 body,
 	}
 
 	var task *service.AsyncMediaTask
@@ -565,6 +604,15 @@ func (h *AsyncMediaGatewayHandler) writeGatewayError(c *gin.Context, statusCode 
 func extractTaskIDParam(c *gin.Context) string {
 	for _, key := range []string{"task_id", "request_id", "id"} {
 		if v := strings.TrimSpace(c.Param(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func firstNonEmptyQuery(c *gin.Context, keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(c.Query(key)); v != "" {
 			return v
 		}
 	}
@@ -759,11 +807,59 @@ func extractDeliveredLastFrameURL(task *service.AsyncMediaTask) string {
 	return ""
 }
 
+func formatVideoArkTaskResponse(task *service.AsyncMediaTask) map[string]any {
+	videoURL, jmURL := extractDeliveredVideoURLs(task)
+	contentObj := map[string]any{}
+	if videoURL != "" {
+		contentObj["video_url"] = videoURL
+	}
+	if jmURL != "" {
+		contentObj["jm_video_url"] = jmURL
+	}
+	if lastFrameURL := extractDeliveredLastFrameURL(task); lastFrameURL != "" {
+		contentObj["last_frame_url"] = lastFrameURL
+	}
+	durationVal := resolvedVideoDisplayDuration(task)
+
+	resp := map[string]any{
+		"id":           task.TaskID,
+		"task_id":      task.TaskID,
+		"object":       "video",
+		"model":        publicAsyncModelName(task.Model),
+		"status":       mapArkVideoStatus(task.Status),
+		"progress":     task.Progress,
+		"resolution":   summaryString(task.RequestSummary, "resolution"),
+		"ratio":        summaryString(task.RequestSummary, "ratio"),
+		"duration":     durationVal,
+		"seconds":      durationVal,
+		"created_at":   task.CreatedAt.Unix(),
+		"updated_at":   task.UpdatedAt.Unix(),
+		"completed_at": nil,
+		"content":      contentObj,
+		"artifacts":    formatVideoArtifacts(task),
+		"usage":        formatVideoUsage(task),
+		"error":        nil,
+	}
+	if videoURL != "" {
+		resp["video_url"] = videoURL
+	}
+	if jmURL != "" {
+		resp["jm_video_url"] = jmURL
+	}
+	if task.CompletedAt != nil {
+		resp["completed_at"] = task.CompletedAt.Unix()
+	}
+	if task.ErrorMessage != "" || task.ErrorCode != "" {
+		resp["error"] = map[string]any{"code": task.ErrorCode, "message": task.ErrorMessage}
+	}
+	return resp
+}
+
 func mapArkVideoStatus(status string) string {
 	switch status {
 	case service.AsyncTaskStatusCompleted:
 		return "succeeded"
-	case service.AsyncTaskStatusInProgress:
+	case service.AsyncTaskStatusInProgress, "processing":
 		return "running"
 	default:
 		return status

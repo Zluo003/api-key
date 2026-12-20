@@ -273,16 +273,17 @@ describe('ApiDocsView.vue', () => {
     vi.restoreAllMocks()
   })
 
-  it('lists all 14 models (13 async + 1 sync gpt-image) in sidebar and switches docs while syncing route', async () => {
+  it('lists all 15 models (10 async video + 1 volcengine official + 1 audio + 2 image + 1 sync gpt-image) in sidebar and switches docs while syncing route', async () => {
     const { wrapper, router } = await mountApiDocsView('/api-docs')
 
-    expect(wrapper.get('[data-testid="api-docs-total-count"]').text()).toBe('14')
+    expect(wrapper.get('[data-testid="api-docs-total-count"]').text()).toBe('15')
     for (const modelId of ASYNC_MODEL_IDS) {
       expect(wrapper.find(`[data-testid="api-docs-nav-${modelId}"]`).exists()).toBe(true)
     }
 
     // Enabled badges rendered for models present in Model Plaza
     expect(wrapper.find('[data-testid="api-docs-enabled-badge-seedance-2.6"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="api-docs-enabled-badge-seedance-volcengine-official"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="api-docs-enabled-badge-seed-audio-1.5"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="api-docs-enabled-badge-gpt-image"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="api-docs-enabled-badge-seedream-5.5"]').exists()).toBe(false)
@@ -623,16 +624,18 @@ describe('ApiDocsView.vue', () => {
     expect(list.classes()).toContain('overscroll-contain')
   })
 
-  it('supports independent group collapse/expand and collapse-all/expand-all toggle across all 4 groups', async () => {
+  it('supports independent group collapse/expand and collapse-all/expand-all toggle across all 5 groups', async () => {
     const { wrapper } = await mountApiDocsView('/api-docs')
 
     const videoToggle = wrapper.find('[data-testid="api-docs-group-toggle-video"]')
+    const volcToggle = wrapper.find('[data-testid="api-docs-group-toggle-volcengine_official"]')
     const audioToggle = wrapper.find('[data-testid="api-docs-group-toggle-audio"]')
     const imageToggle = wrapper.find('[data-testid="api-docs-group-toggle-image"]')
     const syncImageToggle = wrapper.find('[data-testid="api-docs-group-toggle-sync_image"]')
     const toggleAllBtn = wrapper.find('[data-testid="api-docs-toggle-all-groups"]')
 
     expect(videoToggle.attributes('aria-expanded')).toBe('true')
+    expect(volcToggle.attributes('aria-expanded')).toBe('true')
     expect(audioToggle.attributes('aria-expanded')).toBe('true')
     expect(imageToggle.attributes('aria-expanded')).toBe('true')
     expect(syncImageToggle.attributes('aria-expanded')).toBe('true')
@@ -649,19 +652,22 @@ describe('ApiDocsView.vue', () => {
     expect(syncImageToggle.attributes('aria-expanded')).toBe('true')
     expect(wrapper.find('[data-testid="api-docs-nav-gpt-image"]').exists()).toBe(true)
 
-    // Collapse all 4 groups
+    // Collapse all 5 groups
     await toggleAllBtn.trigger('click')
     expect(videoToggle.attributes('aria-expanded')).toBe('false')
+    expect(volcToggle.attributes('aria-expanded')).toBe('false')
     expect(audioToggle.attributes('aria-expanded')).toBe('false')
     expect(imageToggle.attributes('aria-expanded')).toBe('false')
     expect(syncImageToggle.attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('[data-testid="api-docs-nav-seedance-2.6"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="api-docs-nav-seedance-volcengine-official"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="api-docs-nav-gpt-image"]').exists()).toBe(false)
     expect(toggleAllBtn.text()).toContain('全部展开')
 
-    // Expand all 4 groups
+    // Expand all 5 groups
     await toggleAllBtn.trigger('click')
     expect(videoToggle.attributes('aria-expanded')).toBe('true')
+    expect(volcToggle.attributes('aria-expanded')).toBe('true')
     expect(audioToggle.attributes('aria-expanded')).toBe('true')
     expect(imageToggle.attributes('aria-expanded')).toBe('true')
     expect(syncImageToggle.attributes('aria-expanded')).toBe('true')
@@ -1010,5 +1016,177 @@ describe('ApiDocsView.vue', () => {
     expect(copiedMd).toContain('| 按张单价（每张成图） | ¥0.03 |')
     expect(copiedMd).toContain('/v1/media/upload-presign')
     expect(copiedMd.toLowerCase()).not.toContain('oairegbox')
+  })
+
+  it('renders Seedance Volcengine Official Protocol banner, 7-model mapping, prioritized official Token pricing, search=seedance link, and .md download without leakage', async () => {
+    const resp = buildSamplePlazaResponse()
+    resp.groups.push({
+      id: 66,
+      name: 'Seedance-官转',
+      description: 'Seedance 火山官转高速分组',
+      platform: 'async_video',
+      subscription_type: 'standard',
+      rate_multiplier: 1.0,
+      user_rate_multiplier: 0.5,
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1.0,
+      is_exclusive: false,
+      image_rate_independent: false,
+      image_rate_multiplier: 1.0,
+      video_rate_independent: false,
+      video_rate_multiplier: 1.0,
+      long_context_pricing_enabled: false,
+      models: [
+        {
+          name: 'doubao-seedance-2-6-261215',
+          platform: 'async_video',
+          pricing: null,
+          official_pricing: null,
+          media_type: 'video',
+          has_doc: true,
+          pricing_configured: true,
+          resolutions: ['720p', '1080p', '4k'],
+          async_pricing: {
+            video: {
+              billing_mode: 'per_token',
+              resolution_prices: {
+                '720p': {
+                  without_video_input_price_per_million_tokens: 70,
+                  with_video_input_price_per_million_tokens: 42,
+                },
+                '1080p': {
+                  without_video_input_price_per_million_tokens: 77,
+                  with_video_input_price_per_million_tokens: 46,
+                },
+                '4k': {
+                  without_video_input_price_per_million_tokens: 31,
+                  with_video_input_price_per_million_tokens: 19,
+                },
+              },
+            },
+          },
+        },
+        {
+          name: 'seedance-2.5',
+          platform: 'async_video',
+          pricing: null,
+          official_pricing: null,
+          media_type: 'video',
+          has_doc: true,
+          pricing_configured: true,
+          resolutions: ['480p', '720p'],
+          async_pricing: {
+            video: {
+              billing_mode: 'per_token',
+              without_video_input_price_per_million_tokens: 60,
+              with_video_input_price_per_million_tokens: 36,
+            },
+          },
+        },
+      ],
+    })
+    mocks.getModelPlaza.mockResolvedValueOnce(resp)
+
+    const { wrapper, router } = await mountApiDocsView('/api-docs')
+
+    // Search "官转" finds seedance-volcengine-official in volcengine_official group
+    const searchInput = wrapper.get('[data-testid="api-docs-model-search"]')
+    await searchInput.setValue('官转')
+    expect(wrapper.find('[data-testid="api-docs-group-volcengine_official"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="api-docs-nav-seedance-volcengine-official"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="api-docs-nav-seedance-volcengine-official"]').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/api-docs/seedance-volcengine-official')
+    expect(wrapper.get('[data-testid="api-docs-model-title"]').text()).toBe('Seedance 火山官方协议')
+
+    // Dedicated highlight banner
+    const banner = wrapper.get('[data-testid="api-docs-volcengine-banner"]')
+    expect(banner.text()).toContain('仅限 Seedance-官转系列分组')
+    expect(banner.text()).toContain('双协议支持')
+    expect(banner.text()).toContain('protocol_not_supported')
+    expect(banner.text()).toContain('/v1/videos')
+    expect(banner.text()).toContain('/api/v3/contents/generations/tasks')
+
+    // Model Plaza link passes search=seedance
+    const plazaHref = wrapper.get('[data-testid="api-docs-plaza-link"]').attributes('href') ?? ''
+    expect(plazaHref).toContain('search=seedance')
+
+    // 7-model mapping table
+    const mappingTable = wrapper.get('[data-testid="api-docs-model-mapping-table"]')
+    expect(mappingTable.text()).toContain('doubao-seedance-2-6-flash-261215')
+    expect(mappingTable.text()).toContain('doubao-seedance-2-6-261215')
+    expect(mappingTable.text()).toContain('doubao-seedance-2-5-260628')
+    expect(mappingTable.text()).toContain('doubao-seedance-2-0-mini-260615')
+
+    // Prioritized live group pricing shows Seedance-官转 Token table (excludes regular per-second group 11)
+    const pricingCard = wrapper.get('[data-testid="api-docs-live-pricing"]')
+    expect(pricingCard.find('[data-testid="api-docs-pricing-group-66"]').exists()).toBe(true)
+    expect(pricingCard.find('[data-testid="api-docs-pricing-group-11"]').exists()).toBe(false)
+    expect(pricingCard.find('[data-testid="api-docs-volcengine-fallback-notice"]').exists()).toBe(false)
+
+    const volcTable = pricingCard.get('[data-testid="api-docs-volcengine-pricing-table"]')
+    const row26 = volcTable.get('[data-testid="api-docs-volcengine-model-row-seedance-2.6"]')
+    expect(row26.text()).toContain('doubao-seedance-2-6-261215')
+    expect(row26.text()).toContain('按百万 Token')
+    expect(row26.text()).toContain('¥35.00 / 百万 Tokens') // 70 * 0.5
+    expect(row26.text()).toContain('¥21.00 / 百万 Tokens') // 42 * 0.5
+    expect(row26.text()).toContain('¥15.50 / 百万 Tokens') // 31 * 0.5
+    expect(volcTable.get('[data-testid="api-docs-volcengine-model-row-seedance-2.5"]').text()).toContain('¥30.00 / 百万 Tokens')
+
+    // Red-line check on full rendered page text
+    const fullTextLower = wrapper.text().toLowerCase()
+    for (const forbidden of ['newtoken', 'maitoken', 'oairegbox', 'upstream_adapter']) {
+      expect(fullTextLower).not.toContain(forbidden)
+    }
+    expect(wrapper.text()).not.toContain('可用账号')
+    expect(wrapper.text()).not.toContain('阿里云')
+
+    // Download .md triggers seedance-volcengine-official-api-docs.md
+    const createObjectURL = vi.fn().mockReturnValue('blob:volc-official-doc-url')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true, writable: true })
+    const clickSpy = vi.fn()
+    const createdLinks: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName)
+      if (tagName.toLowerCase() === 'a') {
+        el.click = clickSpy
+        createdLinks.push(el as HTMLAnchorElement)
+      }
+      return el
+    }) as typeof document.createElement)
+
+    await wrapper.get('[data-testid="api-docs-download-md-btn"]').trigger('click')
+    expect(createdLinks).toHaveLength(1)
+    expect(createdLinks[0].download).toBe('seedance-volcengine-official-api-docs.md')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:volc-official-doc-url')
+    expect(mocks.showSuccess).toHaveBeenCalledWith('已下载 seedance-volcengine-official-api-docs.md')
+
+    // Copy Markdown includes system effectiveBaseUrl, banner, 7 models, and live Token pricing without leakage
+    await wrapper.get('[data-testid="api-docs-copy-md-btn"]').trigger('click')
+    const copiedMd = mocks.copyToClipboard.mock.calls[0][0] as string
+    expect(copiedMd).toContain('https://api.system.example.com/api/v3/contents/generations/tasks')
+    expect(copiedMd).toContain('Seedance-官转')
+    expect(copiedMd).toContain('¥35.00 / 百万 Tokens')
+    expect(copiedMd).toContain('protocol_not_supported')
+    for (const forbidden of ['newtoken', 'maitoken', 'oairegbox', 'upstream_adapter']) {
+      expect(copiedMd.toLowerCase()).not.toContain(forbidden)
+    }
+  })
+
+  it('falls back to visible Seedance group pricing with gentle scope notice when no official/per_token group is visible', async () => {
+    const { wrapper } = await mountApiDocsView('/api-docs/seedance-volcengine-official')
+
+    const pricingCard = wrapper.get('[data-testid="api-docs-live-pricing"]')
+    expect(pricingCard.find('[data-testid="api-docs-pricing-group-11"]').exists()).toBe(true)
+    expect(pricingCard.get('[data-testid="api-docs-volcengine-fallback-notice"]').text()).toContain('Seedance-官转')
+    expect(pricingCard.get('[data-testid="api-docs-volcengine-model-row-seedance-2.6"]').text()).toContain('¥0.18 / 秒')
   })
 })

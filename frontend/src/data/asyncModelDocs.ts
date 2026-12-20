@@ -1,10 +1,11 @@
 /**
- * 用户侧 14 份多模态模型独立接口文档数据源与 Markdown 生成 / 下载引擎。
+ * 用户侧 15 份多模态模型独立接口文档数据源与 Markdown 生成 / 下载引擎。
  *
  * 覆盖模型（统一标准公开名）：
  * - 异步视频（10）：seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash,
  *                   seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime,
  *                   muse-video-2.0
+ * - 火山官方协议（1）：seedance-volcengine-official（仅限 Seedance-官转系列分组，覆盖 7 款 Seedance 官方模型 ID）
  * - 异步音频（1）：seed-audio-1.5（关联全部 143 个官方音色）
  * - 异步图片（2）：seedream-5.5（含像素分档与原生图层拆解）、muse-image-2.0（原生 2K · 20 参考图 · 按张计费）
  * - 同步图片（1）：gpt-image（OpenAI gpt-image-* 同步文生图 / 图生图编辑系列）
@@ -14,11 +15,12 @@ import { SEED_AUDIO_VOICES, SEED_AUDIO_VOICE_COUNT } from './seedAudioVoices'
 import { formatScaled } from '@/utils/pricing'
 
 export type AsyncDocLocale = 'zh' | 'en'
-export type AsyncMediaType = 'video' | 'audio' | 'image' | 'sync_image'
+export type AsyncMediaType = 'video' | 'volcengine_official' | 'audio' | 'image' | 'sync_image'
 export type AsyncPlatform = 'async_video' | 'async_audio' | 'async_image' | 'openai'
 export type AsyncBillingRule =
   | 'output_only'
   | 'output_plus_input'
+  | 'per_token'
   | 'audio_ceil_sec'
   | 'image_tier'
   | 'image_per_image'
@@ -30,7 +32,7 @@ export interface LocalizedText {
 }
 
 export interface ApiEndpointSpec {
-  method: 'POST' | 'GET'
+  method: 'POST' | 'GET' | 'DELETE'
   path: string
   compatPaths?: string[]
   purpose: LocalizedText
@@ -124,18 +126,38 @@ export interface AsyncModelAssetLimits {
   notes: LocalizedText
 }
 
+export interface ProtocolHighlightBanner {
+  badge: LocalizedText
+  title: LocalizedText
+  points: LocalizedText[]
+}
+
+export interface ModelMappingRow {
+  officialModelId: string
+  canonicalModelId: string
+  resolutions: string
+  duration: string
+  capabilities: LocalizedText
+}
+
 export interface AsyncModelDocSpec {
   id: string
   displayName: string
+  displayNameLocalized?: LocalizedText
+  exportFilename?: string
   mediaType: AsyncMediaType
   platform: AsyncPlatform
   isSync?: boolean
   supportsIdempotency?: boolean
   modelFamily?: string[]
   aliases?: string[]
+  routeAliases?: string[]
   badge: LocalizedText
   summary: LocalizedText
   protocolNote: LocalizedText
+  highlightBanner?: ProtocolHighlightBanner
+  modelMappingTable?: ModelMappingRow[]
+  modelMappingNote?: LocalizedText
   resolutions: string[]
   defaultResolution?: string
   durationRange?: string
@@ -254,6 +276,14 @@ export interface LiveSyncImageModelPrice {
   cacheReadPrice?: number
 }
 
+export interface LiveVolcengineSeedanceModelPrice {
+  canonicalModelId: string
+  officialModelId: string
+  resolutions: string[]
+  pricingConfigured: boolean
+  videoPricing?: LiveAsyncVideoPricing
+}
+
 export interface LiveModelGroupPrice {
   groupId: number
   groupName: string
@@ -269,6 +299,8 @@ export interface LiveModelGroupPrice {
   mediaType: AsyncMediaType
   asyncPricing?: LiveAsyncPricing
   syncImageModels?: LiveSyncImageModelPrice[]
+  volcengineModels?: LiveVolcengineSeedanceModelPrice[]
+  isVolcengineFallbackGroup?: boolean
   resolutions?: string[]
   durationRange?: string
 }
@@ -839,6 +871,65 @@ while true; do
 done`
   }
 
+  if (doc.mediaType === 'volcengine_official') {
+    return `# 一体化流程（仅限 Seedance-官转分组）：1) 本地参考图直传 OSS -> 2) 提交火山官方协议任务 -> 3) 轮询获取成片
+FILE_PATH="./character.png"
+FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
+[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
+
+# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
+PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"character.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
+
+UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
+PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
+
+# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
+curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
+  -H "Content-Type: image/png" \\
+  -H "Content-Length: $FILE_SIZE" \\
+  --data-binary "@$FILE_PATH"
+
+# Step 3: 将 PUBLIC_URL（或已托管的 asset:// 素材引用）填入火山官方 content[] 提交生成
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-volc-upload-001" \\
+  -d "{
+    \\"model\\": \\"doubao-seedance-2-6-261215\\",
+    \\"content\\": [
+      { \\"type\\": \\"text\\", \\"text\\": \\"保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进\\" },
+      { \\"type\\": \\"image_url\\", \\"image_url\\": { \\"url\\": \\"\${PUBLIC_URL}\\" }, \\"role\\": \\"reference_image\\" }
+    ],
+    \\"resolution\\": \\"1080p\\",
+    \\"ratio\\": \\"16:9\\",
+    \\"duration\\": 5,
+    \\"generate_audio\\": true,
+    \\"watermark\\": false,
+    \\"return_last_frame\\": true
+  }")
+TASK_ID=$(echo "$SUBMIT" | jq -r '.id')
+echo "Submitted volcengine task: $TASK_ID"
+
+# Step 4: 轮询状态（queued / running / succeeded / failed，查询免余额校验）
+while true; do
+  POLL=$(curl --fail-with-body -sS "${base}/api/v3/contents/generations/tasks/$TASK_ID" \\
+    -H "Authorization: Bearer $API_KEY")
+  STATUS=$(echo "$POLL" | jq -r '.status')
+  echo "status=$STATUS progress=$(echo "$POLL" | jq -r '.progress')%"
+  if [ "$STATUS" = "succeeded" ]; then
+    echo "Video URL: $(echo "$POLL" | jq -r '.content.video_url')"
+    echo "Last Frame: $(echo "$POLL" | jq -r '.content.last_frame_url // empty')"
+    echo "Total Tokens: $(echo "$POLL" | jq -r '.usage.total_tokens')"
+    break
+  fi
+  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
+  sleep 5
+done`
+  }
+
   // Video model integrated workflow
   const res = doc.defaultResolution ?? '720p'
   const taskTypeLine = doc.forbidTaskType ? '' : `\n    \\"task_type\\": \\"reference\\",`
@@ -1071,6 +1162,57 @@ while True:
     if result["status"] == "failed":
         raise RuntimeError(result.get("error"))
     time.sleep(2)`
+  }
+
+  if (doc.mediaType === 'volcengine_official') {
+    return `${uploadHelper}
+
+# 1) 客户端自动直传本地参考图至 OSS，拿到稳定公网 public_url（也支持直接使用 asset://... 素材引用）
+ref_image_url = upload_reference_to_oss("./character.png", "image", "image/png")
+
+# 2) 使用火山官方协议提交任务（仅限 Seedance-官转分组，推荐携带 Idempotency-Key 防重复扣费）
+submit = requests.post(
+    f"{BASE_URL}/api/v3/contents/generations/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "doubao-seedance-2-6-261215",
+        "content": [
+            {"type": "text", "text": "保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进"},
+            {"type": "image_url", "image_url": {"url": ref_image_url}, "role": "reference_image"},
+        ],
+        "resolution": "1080p",
+        "ratio": "16:9",
+        "duration": 5,
+        "generate_audio": True,
+        "watermark": False,
+        "return_last_frame": True,
+    },
+    timeout=60,
+)
+submit.raise_for_status()
+task_id = submit.json()["id"]
+
+# 3) 轮询任务状态（queued / running / succeeded / failed；查询免余额校验）
+while True:
+    poll = requests.get(
+        f"{BASE_URL}/api/v3/contents/generations/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    result = poll.json()
+    if result["status"] == "succeeded":
+        print("Video URL:", result["content"]["video_url"])
+        print("Last Frame URL:", result["content"].get("last_frame_url"))
+        print("Total Tokens:", (result.get("usage") or {}).get("total_tokens"))
+        break
+    if result["status"] == "failed":
+        raise RuntimeError(result.get("error"))
+    time.sleep(5)`
   }
 
   const res = doc.defaultResolution ?? '720p'
@@ -1307,6 +1449,60 @@ export async function editSeedreamWithLocalImage(apiKey: string, imageFile: File
     if (result.status === 'completed') return result.images[0].url as string
     if (result.status === 'failed') throw new Error(result.error?.message || 'Image task failed')
     await new Promise((r) => setTimeout(r, 2000))
+  }
+}`
+  }
+
+  if (doc.mediaType === 'volcengine_official') {
+    return `${helper}
+
+export async function generateVolcengineVideoWithLocalReference(apiKey: string, imageFile: File) {
+  // 1) 自动直传本地参考图获取 public_url（也支持直接传 asset://... 素材引用）
+  const refImageUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
+
+  // 2) 调用火山官方协议创建视频任务（仅限 Seedance-官转分组，支持 Idempotency-Key）
+  const submitRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'doubao-seedance-2-6-261215',
+      content: [
+        { type: 'text', text: '保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进' },
+        { type: 'image_url', image_url: { url: refImageUrl }, role: 'reference_image' },
+      ],
+      resolution: '1080p',
+      ratio: '16:9',
+      duration: 5,
+      generate_audio: true,
+      watermark: false,
+      return_last_frame: true,
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { id: taskId } = await submitRes.json()
+
+  // 3) 轮询任务状态（queued / running / succeeded / failed；查询免余额校验）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${apiKey}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const result = await pollRes.json()
+    if (result.status === 'succeeded') {
+      return {
+        videoUrl: result.content?.video_url as string,
+        lastFrameUrl: result.content?.last_frame_url as string | undefined,
+        totalTokens: result.usage?.total_tokens as number | undefined,
+      }
+    }
+    if (result.status === 'failed') {
+      throw new Error(result.error?.message || 'Volcengine video task failed')
+    }
+    await new Promise((r) => setTimeout(r, 5000))
   }
 }`
   }
@@ -1662,7 +1858,7 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
     {
       method: 'POST',
       path: '/v1/videos',
-      compatPaths: ['/v1/videos/generations', '/v1/video/generations', '/api/v3/contents/generations/tasks'],
+      compatPaths: ['/v1/video/generations'],
       purpose: { zh: '创建异步视频任务（HTTP 200）', en: 'Create Async Video Task (HTTP 200)' },
       description: {
         zh: '统一视频提交入口，返回 HTTP 200 顶层对象与 task_id；支持标准 content[] 与顶层便捷字段；支持 Idempotency-Key 幂等防重复建单；不支持取消任务',
@@ -1672,11 +1868,11 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
     {
       method: 'GET',
       path: '/v1/videos/{task_id}',
-      compatPaths: ['/v1/tasks/{task_id}', '/v1/video/generations/{task_id}', '/api/v3/contents/generations/tasks/{task_id}'],
+      compatPaths: ['/v1/tasks/{task_id}', '/v1/video/generations/{task_id}'],
       purpose: { zh: '查询任务状态与产物（免余额校验）', en: 'Query Task Status & Output (Zero-Balance OK)' },
       description: {
-        zh: '轮询状态机（queued / in_progress / completed / failed；Ark 兼容口映射为 queued / running / succeeded / failed）、进度、video_url、artifacts、metadata 与 usage 明细',
-        en: 'Polls status (queued / in_progress / completed / failed; Ark compat maps to queued / running / succeeded / failed), progress, video_url, artifacts, metadata, and usage.',
+        zh: '轮询状态机（queued / in_progress / completed / failed）、进度、video_url、artifacts、metadata 与 usage 明细',
+        en: 'Polls status (queued / in_progress / completed / failed), progress, video_url, artifacts, metadata, and usage.',
       },
     },
     {
@@ -2536,8 +2732,8 @@ print("Final 1080p video:", final_result["video_url"])`
     badge: cfg.badge,
     summary: cfg.summary,
     protocolNote: {
-      zh: '全部 10 款异步视频模型遵循 100% 统一协议（POST /v1/videos 返回 HTTP 200 · GET /v1/videos/{task_id} · GET /v1/videos/{task_id}/content · POST /v1/media/upload-presign），网关自动适配不同模型底层差异，下游切换 model 字段即可无缝调用；网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时），仅当上游返回失败/超时终态时同步为 failed 并 100% 全额退还预扣额度；支持 Idempotency-Key 与 callback_url（转发上游不主动回调），不支持取消任务。',
-      en: 'All 10 async video models share one 100% unified protocol (POST /v1/videos HTTP 200, GET /v1/videos/{task_id}, GET /v1/videos/{task_id}/content, POST /v1/media/upload-presign); the gateway adapts model-specific differences automatically so callers can switch the model field seamlessly. The gateway never proactively aborts or prematurely times out in-flight video tasks while upstream has not reported failure or timeout—it keeps polling until a terminal status and marks failed with a 100% automatic refund only on upstream failure/timeout. Supports Idempotency-Key and upstream-forwarded callback_url; task cancellation is not supported.',
+      zh: `全部 10 款异步视频模型遵循 100% 统一协议（POST /v1/videos 返回 HTTP 200 · GET /v1/videos/{task_id} · GET /v1/videos/{task_id}/content · POST /v1/media/upload-presign），网关自动适配不同模型底层差异，下游切换 model 字段即可无缝调用；网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时），仅当上游返回失败/超时终态时同步为 failed 并 100% 全额退还预扣额度；支持 Idempotency-Key 与 callback_url（转发上游不主动回调），不支持取消任务。${isSeedanceModel ? '若使用「Seedance-官转」系列分组，还可切换至左侧「火山官方协议」文档使用原生 /api/v3/contents/generations/tasks 接口接入（同一 API Key、定价与任务记录双协议共享）。' : ''}`,
+      en: `All 10 async video models share one 100% unified protocol (POST /v1/videos HTTP 200, GET /v1/videos/{task_id}, GET /v1/videos/{task_id}/content, POST /v1/media/upload-presign); the gateway adapts model-specific differences automatically so callers can switch the model field seamlessly. The gateway never proactively aborts or prematurely times out in-flight video tasks while upstream has not reported failure or timeout—it keeps polling until a terminal status and marks failed with a 100% automatic refund only on upstream failure/timeout. Supports Idempotency-Key and upstream-forwarded callback_url; task cancellation is not supported.${isSeedanceModel ? ' If you use a "Seedance-官转" (official) group, you may also switch to the "Volcengine Official Protocol" doc in the sidebar to call the native /api/v3/contents/generations/tasks endpoints directly (sharing the same API key, pricing, and task history).' : ''}`,
     },
     resolutions: cfg.resolutions,
     defaultResolution: cfg.defaultResolution,
@@ -2626,8 +2822,12 @@ print("Final 1080p video:", final_result["video_url"])`
     queryResponseExample,
     responseNotes: [
       {
-        zh: '提交 POST /v1/videos 返回 HTTP 200 OK 顶层对象；兼容入口 GET /api/v3/contents/generations/tasks/{task_id} 的状态枚举会映射为 queued | running | succeeded | failed。',
-        en: 'POST /v1/videos returns HTTP 200 OK top-level JSON; Ark compatibility endpoint GET /api/v3/contents/generations/tasks/{task_id} maps status to queued | running | succeeded | failed.',
+        zh: isSeedanceModel
+          ? '提交 POST /v1/videos 返回 HTTP 200 OK 顶层对象（状态枚举：queued | in_progress | completed | failed）。若使用「Seedance-官转」分组接入火山官方协议（/api/v3/contents/generations/tasks），详见左侧「火山官方协议」独立文档。'
+          : '提交 POST /v1/videos 返回 HTTP 200 OK 顶层对象，查询 GET /v1/videos/{task_id} 返回顶层状态机（queued | in_progress | completed | failed）与产物地址。',
+        en: isSeedanceModel
+          ? 'POST /v1/videos returns HTTP 200 OK top-level JSON (status enum: queued | in_progress | completed | failed). For native /api/v3/contents/generations/tasks access on Seedance-官转 groups, see the dedicated "Volcengine Official Protocol" guide in the sidebar.'
+          : 'POST /v1/videos returns HTTP 200 OK top-level JSON, and GET /v1/videos/{task_id} returns top-level status (queued | in_progress | completed | failed) and output URLs.',
       },
       {
         zh: isSeedanceModel
@@ -2920,6 +3120,1401 @@ const VIDEO_MODEL_DOCS: AsyncModelDocSpec[] = [
     billingRule: 'output_only',
   }),
 ]
+
+// ── 1 Volcengine Official Protocol Doc (Seedance-官转 Exclusive · 7 Models) ──
+
+export const SEEDANCE_VOLCENGINE_MODEL_MAPPINGS: readonly ModelMappingRow[] = [
+  {
+    officialModelId: 'doubao-seedance-2-6-flash-261215',
+    canonicalModelId: 'seedance-2.6-flash',
+    resolutions: '720p / 1080p',
+    duration: '4~30s · -1',
+    capabilities: {
+      zh: '极速全能，支持 omni_reference_task_type（auto / reference / edit / extend）与 -1 自动时长',
+      en: 'Fast all-rounder; supports omni_reference_task_type (auto / reference / edit / extend) and -1 auto duration',
+    },
+  },
+  {
+    officialModelId: 'doubao-seedance-2-6-261215',
+    canonicalModelId: 'seedance-2.6',
+    resolutions: '720p / 1080p / 4k',
+    duration: '4~30s · -1',
+    capabilities: {
+      zh: '4K 高清旗舰，支持 omni_reference_task_type（auto / reference / edit / extend）与 -1 自动时长',
+      en: '4K flagship; supports omni_reference_task_type (auto / reference / edit / extend) and -1 auto duration',
+    },
+  },
+  {
+    officialModelId: 'doubao-seedance-2-5-260628',
+    canonicalModelId: 'seedance-2.5',
+    resolutions: '480p / 720p / 1080p / 4k',
+    duration: '4~30s',
+    capabilities: {
+      zh: '独家支持 draft: true（480p 草稿生成）与 content[].draft_task 升级 1080p/4k；支持 omni_reference_task_type',
+      en: 'Exclusive draft: true (480p preview) + content[].draft_task upgrade to 1080p/4k; supports omni_reference_task_type',
+    },
+  },
+  {
+    officialModelId: 'doubao-seedance-2-5-flash-261115',
+    canonicalModelId: 'seedance-2.5-flash',
+    resolutions: '480p / 720p',
+    duration: '4~30s',
+    capabilities: {
+      zh: '高速高性价比版，支持文生、首尾帧与多模态参考生视频',
+      en: 'Fast cost-efficient tier for text-to-video, first/last frame, and multimodal reference',
+    },
+  },
+  {
+    officialModelId: 'doubao-seedance-2-0-260128',
+    canonicalModelId: 'seedance-2.0',
+    resolutions: '480p / 720p / 1080p / 4k',
+    duration: '4~15s',
+    capabilities: {
+      zh: '经典高清版（最高 4K），支持文生、首尾帧与多模态参考生视频',
+      en: 'Classic HD/4K tier for text-to-video, first/last frame, and multimodal reference',
+    },
+  },
+  {
+    officialModelId: 'doubao-seedance-2-0-fast-260128',
+    canonicalModelId: 'seedance-2.0-fast',
+    resolutions: '480p / 720p',
+    duration: '4~15s',
+    capabilities: {
+      zh: '极速批量版，适合短视频高频产出与分镜验证',
+      en: 'High-throughput batch tier for short videos and rapid storyboarding',
+    },
+  },
+  {
+    officialModelId: 'doubao-seedance-2-0-mini-260615',
+    canonicalModelId: 'seedance-2.0-mini',
+    resolutions: '480p / 720p',
+    duration: '4~15s',
+    capabilities: {
+      zh: '轻量经济版，适合低成本联调与快速抽卡预览',
+      en: 'Lightweight economy tier ideal for low-cost prototyping and previews',
+    },
+  },
+] as const
+
+export const VOLCENGINE_SEEDANCE_MODEL_FAMILY: readonly string[] =
+  SEEDANCE_VOLCENGINE_MODEL_MAPPINGS.map((row) => row.officialModelId)
+
+export const SEEDANCE_MODEL_ORDER: readonly string[] =
+  SEEDANCE_VOLCENGINE_MODEL_MAPPINGS.map((row) => row.canonicalModelId)
+
+export const SEEDANCE_CANONICAL_TO_OFFICIAL_MAP: Record<string, string> = Object.fromEntries(
+  SEEDANCE_VOLCENGINE_MODEL_MAPPINGS.map((row) => [row.canonicalModelId, row.officialModelId])
+)
+
+const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
+  id: 'seedance-volcengine-official',
+  displayName: 'Seedance 火山官方协议',
+  displayNameLocalized: {
+    zh: 'Seedance 火山官方协议',
+    en: 'Seedance Volcengine Official Protocol',
+  },
+  exportFilename: 'seedance-volcengine-official-api-docs.md',
+  mediaType: 'volcengine_official',
+  platform: 'async_video',
+  supportsIdempotency: true,
+  modelFamily: [...VOLCENGINE_SEEDANCE_MODEL_FAMILY],
+  routeAliases: ['volcengine', 'volcengine-official', 'ark', 'seedance-ark', 'seedance-volcengine'],
+  aliases: [
+    'volcengine',
+    'volcengine-official',
+    'ark',
+    'seedance-ark',
+    'seedance-volcengine',
+    '官转',
+    '火山',
+    '火山官方协议',
+    'Seedance-官转',
+    ...SEEDANCE_MODEL_ORDER,
+    ...VOLCENGINE_SEEDANCE_MODEL_FAMILY,
+  ],
+  badge: {
+    zh: '7 款 Seedance · 仅限 Seedance-官转分组 · 双协议支持',
+    en: '7 Seedance Models · Seedance-官转 Groups Only · Dual Protocol',
+  },
+  summary: {
+    zh: '面向「Seedance-官转」系列分组的原生火山官方视频生成协议文档（/api/v3/contents/generations/tasks），完整覆盖 7 款 Seedance 模型、多模态 content[] 编排、草稿升级、分页任务列表筛选与按百万 Token 实耗结算。同一 Seedance-官转 分组同时兼容统一视频协议（/v1/videos）与本火山官方协议，共享 API Key、分组定价与任务记录，可按业务 SDK 自由切换。',
+    en: 'Native Volcengine Official Video Generation Protocol (/api/v3/contents/generations/tasks) for "Seedance-官转" groups, covering all 7 Seedance models, multimodal content[] payloads, draft-to-HD upgrades, paginated task list queries, and per-million-token settlement. Seedance-官转 groups support both the unified video protocol (/v1/videos) and this official protocol with the same API key, group pricing, and task history.',
+  },
+  highlightBanner: {
+    badge: {
+      zh: '仅限 Seedance-官转系列分组 · 双协议支持',
+      en: 'Seedance-官转 Groups Only · Dual-Protocol Support',
+    },
+    title: {
+      zh: '接入前必读：生效分组范围与双协议切换说明',
+      en: 'Important Scope Notice: Eligible Groups & Dual-Protocol Compatibility',
+    },
+    points: [
+      {
+        zh: '本协议仅对「Seedance-官转」系列分组起作用：使用非 Seedance-官转 分组的 API Key 调用 /api/v3/contents/generations/tasks 将返回 HTTP 400 protocol_not_supported，需改用统一视频接口 POST /v1/videos。',
+        en: 'Exclusive to "Seedance-官转" groups: calling /api/v3/contents/generations/tasks with a non-Seedance-官转 group key returns HTTP 400 protocol_not_supported — switch to POST /v1/videos instead.',
+      },
+      {
+        zh: '「Seedance-官转」系列分组同时支持两种下游接口：现有统一视频协议（/v1/videos）与本火山官方协议（/api/v3/contents/generations/tasks）完全并行可用，共享同一套 API Key、分组实时定价与异步任务记录，可按客户端或 SDK 形态自由切换。',
+        en: 'Dual-protocol support on "Seedance-官转" groups: both the unified video protocol (/v1/videos) and this Volcengine official protocol (/api/v3/contents/generations/tasks) work side-by-side sharing the exact same API key, live group pricing, and task records.',
+      },
+    ],
+  },
+  protocolNote: {
+    zh: '【重要】本协议仅对「Seedance-官转」系列分组起作用（非 Seedance-官转 分组调用将返回 HTTP 400 protocol_not_supported，请改用统一视频接口 /v1/videos）。「Seedance-官转」系列分组同时支持两种下游接口：统一视频协议（/v1/videos）与本火山官方协议（/api/v3/contents/generations/tasks），共享同一套 API Key、分组定价与任务记录，可按业务 SDK 自由切换。支持 Idempotency-Key 幂等防重复扣费；查询单任务、列表分页与成片下载均免余额校验；异步任务不支持取消（DELETE 固定返 HTTP 405 task_cancel_not_supported）；网关不主动中断正在生成的视频任务，失败终态自动 100% 全额退还预扣额度。',
+    en: '[IMPORTANT] This protocol only works on "Seedance-官转" groups (non-Seedance-官转 groups receive HTTP 400 protocol_not_supported and must use /v1/videos). "Seedance-官转" groups simultaneously support both the unified video protocol (/v1/videos) and this Volcengine official protocol (/api/v3/contents/generations/tasks), sharing one API key, group pricing, and task history. Supports Idempotency-Key; all GET queries and /content downloads bypass balance checks; DELETE returns HTTP 405 task_cancel_not_supported; the gateway never prematurely times out in-flight tasks and automatically refunds 100% on failed terminal states.',
+  },
+  modelMappingTable: [...SEEDANCE_VOLCENGINE_MODEL_MAPPINGS],
+  modelMappingNote: {
+    zh: '模型名规范：请求体 model 字段推荐传火山官方模型 ID（如 doubao-seedance-2-6-261215），同时也兼容标准模型名（如 seedance-2.6）；响应体中的 model 字段由网关统一归一化为标准模型名（如 seedance-2.6）。',
+    en: 'Model ID convention: official Volcengine model IDs (e.g. doubao-seedance-2-6-261215) are recommended in requests, while canonical IDs (e.g. seedance-2.6) are also accepted. Responses normalize the model field to the canonical ID (e.g. seedance-2.6).',
+  },
+  resolutions: ['480p', '720p', '1080p', '4k'],
+  defaultResolution: '1080p',
+  durationRange: '4~30s（2.0 系列 4~15s；2.6 系列支持 -1）',
+  supportsAutoDuration: true,
+  ratios: ['16:9', '9:16', '1:1', '21:9', '4:3', '3:4'],
+  supportsAdaptiveRatio: false,
+  supportsAutoRatio: false,
+  supportedModes: ['t2v', 'first_frame', 'first_last_frame', 'reference', 'edit', 'extend', 'draft'],
+  allowedTaskTypes: ['auto', 'reference', 'edit', 'extend'],
+  supportsDraft: true,
+  assetLimits: {
+    notes: {
+      zh: '多模态素材通过 content[] 传入（image_url / video_url / audio_url），支持公网 HTTP/HTTPS URL（推荐先经 POST /v1/media/upload-presign 直传 OSS 获取稳定 public_url）或 asset://... 素材引用；具体素材数量上限随所选 Seedance 模型版本而定。',
+      en: 'Pass multimodal assets via content[] (image_url / video_url / audio_url) using public HTTP/HTTPS URLs (recommended via POST /v1/media/upload-presign) or asset://... references; exact asset count caps follow the selected Seedance model version.',
+    },
+  },
+  billingRule: 'per_token',
+  billingTitle: {
+    zh: '按百万 Token 预扣与实耗结算（支持官转分组实价同步）',
+    en: 'Per-Million-Token Pre-Hold & Actual Usage Settlement',
+  },
+  billingFormula: {
+    zh: '实付费用 = (usage.total_tokens / 1,000,000) × 对应模型分辨率单价（无/含参考视频） × 分组生效倍率',
+    en: 'cost = (usage.total_tokens / 1,000,000) * model_resolution_rate_per_1m_tokens * effective_group_rate',
+  },
+  billingDetails: [
+    {
+      zh: '提交任务时网关按所选模型、分辨率、请求时长及是否携带参考视频估算 Token 进行余额预扣；任务进入 succeeded 终态后，严格按响应体 usage.total_tokens 实耗执行多退少补结算。',
+      en: 'At submission, the gateway pre-holds estimated balance based on model, resolution, duration, and reference video presence; upon reaching succeeded, billing is reconciled strictly against actual usage.total_tokens.',
+    },
+    {
+      zh: '是否携带参考视频（content[].type = "video_url"）决定命中「无参考视频」或「含参考视频」单价档位；Seedance 2.5 草稿模式（draft: true，480p）与后续 draft_task 升级（1080p/4k）分别按各自任务实耗独立结算。',
+      en: 'Whether a reference video (content[].type = "video_url") is supplied selects the with-video or without-video tier rate. Seedance 2.5 draft previews (480p) and draft_task upgrades (1080p/4k) are settled independently per task.',
+    },
+    {
+      zh: '同一「Seedance-官转」分组下，通过本火山官方协议（/api/v3/contents/generations/tasks）与统一视频协议（/v1/videos）调用共享完全一致的实时报价、生效倍率与账单记录。',
+      en: 'Within the same "Seedance-官转" group, calls via /api/v3/contents/generations/tasks and /v1/videos share identical live pricing, effective multipliers, and billing records.',
+    },
+    {
+      zh: '若分组配置为按秒计费，则按实际成片秒数结算；最终计费模式与人民币单价以上方「当前可用分组与实时价格」卡片及模型广场为准。',
+      en: 'If a group is configured for per-second billing, actual output seconds apply; check the live pricing card above and Model Plaza for real-time rates.',
+    },
+    {
+      zh: '网关不主动中断正在生成的视频任务（不会提前判定超时）；任务到达 failed（失败、超时终态或审核拦截）时，预扣额度自动 100% 全额退还；单任务查询、任务列表查询与成片直下均免余额校验。',
+      en: 'The gateway never proactively aborts or prematurely times out in-flight tasks; failed terminal states (failure, timeout, moderation) trigger an automatic 100% refund. Single-task polling, task list queries, and content downloads bypass balance checks.',
+    },
+  ],
+  endpoints: [
+    {
+      method: 'POST',
+      path: '/v1/media/upload-presign',
+      compatPaths: ['/v1/uploads/presign'],
+      purpose: { zh: 'OSS 参考素材直传预签名（可选 · ≤50MB）', en: 'OSS Reference Media Presign (Optional · <=50MB)' },
+      description: {
+        zh: '客户端直传本地图片/视频/音频至对象存储（OSS）获取稳定公网 public_url，单文件 ≤50 MB（52,428,800 字节），零凭证暴露，随后填入 content[] 对应 URL 字段',
+        en: 'Presigns a single-use direct upload (PUT/POST, <=50 MB / 52,428,800 bytes) with zero credential exposure so clients obtain a reliable public_url for content[].',
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v3/contents/generations/tasks',
+      compatPaths: ['/v3/contents/generations/tasks', '/v1/contents/generations/tasks'],
+      purpose: { zh: '创建火山官方视频任务（仅限 Seedance-官转分组）', en: 'Create Volcengine Video Task (Seedance-官转 Only)' },
+      description: {
+        zh: '接收火山官方标准 content[] 请求体创建异步视频任务；非 Seedance-官转 分组返回 HTTP 400 protocol_not_supported；推荐附带 Idempotency-Key 防重复扣费',
+        en: 'Creates an async Seedance video task using the official content[] payload. Non-Seedance-官转 groups return HTTP 400 protocol_not_supported. Pass Idempotency-Key to avoid duplicate holds.',
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/v3/contents/generations/tasks/{task_id}',
+      compatPaths: ['/v3/contents/generations/tasks/{task_id}', '/v1/contents/generations/tasks/{task_id}'],
+      purpose: { zh: '查询单个任务状态与产物（免余额校验）', en: 'Query Task Status & Output (Zero-Balance OK)' },
+      description: {
+        zh: '返回状态机（queued / running / succeeded / failed）、成片 content.video_url、尾帧 content.last_frame_url 与 usage.total_tokens；查询免余额校验',
+        en: 'Returns status (queued / running / succeeded / failed), content.video_url, content.last_frame_url, and usage.total_tokens. Bypasses balance checks.',
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/v3/contents/generations/tasks',
+      compatPaths: ['/v3/contents/generations/tasks', '/v1/contents/generations/tasks'],
+      purpose: { zh: '分页筛选查询任务列表（免余额校验）', en: 'List & Filter Tasks Paginated (Zero-Balance OK)' },
+      description: {
+        zh: '支持 page_num、page_size、filter[Status]（queued / running / succeeded / failed）、filter[Model] 筛选当前用户视频任务，返回 {items, total, page_num, page_size}；免余额校验',
+        en: 'Paginated user video task list supporting page_num, page_size, filter[Status] (queued / running / succeeded / failed), and filter[Model], returning {items, total, page_num, page_size}. Bypasses balance checks.',
+      },
+    },
+    {
+      method: 'DELETE',
+      path: '/api/v3/contents/generations/tasks/{task_id}',
+      compatPaths: ['/v3/contents/generations/tasks/{task_id}', '/v1/contents/generations/tasks/{task_id}'],
+      purpose: { zh: '取消 / 删除任务（不支持 · 固定返 405）', en: 'Cancel / Delete Task (Unsupported · HTTP 405)' },
+      description: {
+        zh: '本平台异步视频任务不支持取消或删除，调用固定返回 HTTP 405 task_cancel_not_supported（不会误路由或扣费）',
+        en: 'Async video tasks on this platform do not support cancellation or deletion; calling DELETE always returns HTTP 405 task_cancel_not_supported.',
+      },
+    },
+    {
+      method: 'GET',
+      path: '/v1/videos/{task_id}/content',
+      purpose: { zh: '兼容成片直下（302 跳转 · 免余额校验）', en: 'Direct Video Download (302 Redirect · Zero-Balance OK)' },
+      description: {
+        zh: '任务到达 succeeded 后可直接访问本路径 302 跳转下载成片（支持 ?index=N，未就绪返 409）；跨源跟随 Location 跳转时严禁附带平台 Authorization 头',
+        en: 'Redirects (302 Found) to download the completed video once status is succeeded (supports ?index=N; 409 if not ready). Never forward platform Authorization headers across cross-origin redirects.',
+      },
+    },
+  ],
+  specs: [
+    {
+      label: { zh: '适用分组范围', en: 'Eligible Groups' },
+      value: {
+        zh: '仅对「Seedance-官转」系列分组起作用（非该系列分组调用返回 HTTP 400 protocol_not_supported，需改用 /v1/videos）',
+        en: 'Only active on "Seedance-官转" groups (other groups return HTTP 400 protocol_not_supported and must use /v1/videos)',
+      },
+    },
+    {
+      label: { zh: '双协议并行能力', en: 'Dual-Protocol Support' },
+      value: {
+        zh: '「Seedance-官转」系列分组同时支持统一视频协议（/v1/videos）与本火山官方协议（/api/v3/contents/generations/tasks），共享 API Key、实时单价与任务记录',
+        en: '"Seedance-官转" groups support both unified /v1/videos and native /api/v3/contents/generations/tasks with the same API key, pricing, and task history',
+      },
+    },
+    {
+      label: { zh: '覆盖模型数量', en: 'Covered Models' },
+      value: {
+        zh: '7 款 Seedance 模型（2.6-flash / 2.6 / 2.5 / 2.5-flash / 2.0 / 2.0-fast / 2.0-mini）；请求推荐传 doubao-seedance-* 官方 ID，亦兼容标准名，响应统一归一化为标准名',
+        en: '7 Seedance models (2.6-flash / 2.6 / 2.5 / 2.5-flash / 2.0 / 2.0-fast / 2.0-mini); official doubao-seedance-* IDs recommended in requests (canonical IDs accepted); responses return canonical model IDs',
+      },
+    },
+    {
+      label: { zh: '支持画幅（ratio）', en: 'Supported Ratios' },
+      value: {
+        zh: '16:9、9:16、1:1、21:9、4:3、3:4（不支持 adaptive / auto）',
+        en: '16:9, 9:16, 1:1, 21:9, 4:3, 3:4 (adaptive / auto are NOT supported)',
+      },
+    },
+    {
+      label: { zh: '素材输入方式', en: 'Asset Input Modes' },
+      value: {
+        zh: 'content[] 中图片 / 视频 / 音频均支持公网 HTTP/HTTPS URL（推荐先经 /v1/media/upload-presign 直传 OSS 获取 public_url）或 asset://... 素材引用',
+        en: 'Images, videos, and audio in content[] accept public HTTP/HTTPS URLs (recommended via /v1/media/upload-presign) or asset://... references',
+      },
+    },
+    {
+      label: { zh: '状态机枚举', en: 'Status Machine' },
+      value: {
+        zh: 'queued（排队中）→ running（生成中）→ succeeded（已完成）/ failed（失败并自动全额退款）',
+        en: 'queued -> running -> succeeded / failed (100% auto-refund on failure)',
+      },
+    },
+    {
+      label: { zh: '幂等与取消策略', en: 'Idempotency & Cancel' },
+      value: {
+        zh: '支持 Idempotency-Key 请求头防重复扣费；不支持取消或删除任务（DELETE 固定返 HTTP 405 task_cancel_not_supported）',
+        en: 'Supports Idempotency-Key header to prevent duplicate holds; task cancellation is unsupported (DELETE returns HTTP 405 task_cancel_not_supported)',
+      },
+    },
+    {
+      label: { zh: '任务超时与轮询策略', en: 'Timeout & Polling Policy' },
+      value: {
+        zh: '网关不主动中断正在生成的视频任务（不会提前判定超时），仅上游返回失败/超时终态时标记 failed 并 100% 自动退费；建议客户端每 5~10s 持续轮询至终态（高峰或长视频建议放宽等待窗口如 2 小时）',
+        en: 'Gateway never proactively aborts or prematurely times out in-flight tasks; marks failed with 100% automatic refund only on upstream failure/timeout. Poll every 5-10s until terminal status (allow up to 2h for peak queues or long videos).',
+      },
+    },
+  ],
+  requestParams: [
+    {
+      name: 'model',
+      type: 'string',
+      required: { zh: '必填', en: 'Required' },
+      description: {
+        zh: '目标 Seedance 模型 ID。推荐传火山官方模型 ID（如 doubao-seedance-2-6-261215），同时也兼容标准模型名（如 seedance-2.6）；响应体 model 字段由网关归一化为标准模型名。',
+        en: 'Target Seedance model ID. Official Volcengine model IDs (e.g. doubao-seedance-2-6-261215) are recommended; canonical IDs (e.g. seedance-2.6) are also accepted. Responses normalize model to the canonical ID.',
+      },
+    },
+    {
+      name: 'content',
+      type: 'array',
+      required: { zh: '必填', en: 'Required' },
+      description: {
+        zh: '火山官方多模态输入数组，每项为对象，支持：① text（{type:"text", text:"..."}）；② image_url（{type:"image_url", image_url:{url}, role:"reference_image"|"first_frame"|"last_frame"}）；③ video_url（{type:"video_url", video_url:{url}, role:"reference_video"}）；④ audio_url（{type:"audio_url", audio_url:{url}, role:"reference_audio"}）；⑤ draft_task（{type:"draft_task", draft_task:{id:"amv_..."}}，仅 seedance-2.5 升级 1080p/4k 时使用）。图片/视频/音频的 url 均支持公网 HTTP/HTTPS URL 或 asset://... 素材引用。',
+        en: 'Volcengine multimodal input array supporting: (1) text ({type:"text", text}); (2) image_url ({type:"image_url", image_url:{url}, role:"reference_image"|"first_frame"|"last_frame"}); (3) video_url ({type:"video_url", video_url:{url}, role:"reference_video"}); (4) audio_url ({type:"audio_url", audio_url:{url}, role:"reference_audio"}); (5) draft_task ({type:"draft_task", draft_task:{id}}, seedance-2.5 upgrade only). Media urls accept public HTTP/HTTPS URLs or asset://... references.',
+      },
+    },
+    {
+      name: 'resolution',
+      type: 'string',
+      required: { zh: '必填', en: 'Required' },
+      description: {
+        zh: '输出视频分辨率（必填）。须符合所选模型支持档位（480p / 720p / 1080p / 4k，见上方 7 款模型对照表）；传入不支持的值将返回 HTTP 400 invalid_resolution。',
+        en: 'Output video resolution (required). Must match the model’s supported tiers (480p / 720p / 1080p / 4k; see model table above). Unsupported values return HTTP 400 invalid_resolution.',
+      },
+    },
+    {
+      name: 'duration',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: '5',
+      description: {
+        zh: '生成视频时长（秒）：Seedance 2.0 系列支持 4~15s，Seedance 2.5 / 2.6 系列支持 4~30s；Seedance 2.6 与 2.6-flash 额外支持 -1（自动匹配参考素材时长）。',
+        en: 'Video duration in seconds: 4-15s for Seedance 2.0 series, 4-30s for Seedance 2.5 / 2.6 series; Seedance 2.6 and 2.6-flash additionally accept -1 (auto duration).',
+      },
+    },
+    {
+      name: 'ratio',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: '16:9',
+      description: {
+        zh: '输出画幅比例，仅允许：16:9 / 9:16 / 1:1 / 21:9 / 4:3 / 3:4。注意：本协议不支持 adaptive 与 auto。',
+        en: 'Output aspect ratio: 16:9 / 9:16 / 1:1 / 21:9 / 4:3 / 3:4 only. Note: adaptive and auto are NOT supported.',
+      },
+    },
+    {
+      name: 'draft',
+      type: 'boolean',
+      required: { zh: '可选（仅 seedance-2.5）', en: 'Optional (seedance-2.5 only)' },
+      defaultValue: 'false',
+      description: {
+        zh: '仅 doubao-seedance-2-5-260628（seedance-2.5）支持。设为 true 且 resolution 传 480p 可生成低成本草稿样片；完成后可将样片 task_id 传入 content[].draft_task 升级为 1080p 或 4k 成片。',
+        en: 'Supported only on doubao-seedance-2-5-260628 (seedance-2.5). Set true with resolution="480p" to generate a preview draft, then pass its task_id in content[].draft_task to upgrade to 1080p or 4k.',
+      },
+    },
+    {
+      name: 'omni_reference_task_type',
+      type: 'string',
+      required: { zh: '可选（2.5 / 2.6 / 2.6-flash）', en: 'Optional (2.5 / 2.6 / 2.6-flash)' },
+      defaultValue: 'auto',
+      description: {
+        zh: '仅 seedance-2.5、seedance-2.6、seedance-2.6-flash 且请求携带参考视频（video_url）时生效，可选值：auto / reference / edit / extend。',
+        en: 'Effective only on seedance-2.5, seedance-2.6, and seedance-2.6-flash when a reference video (video_url) is provided. Values: auto / reference / edit / extend.',
+      },
+    },
+    {
+      name: 'generate_audio',
+      type: 'boolean',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'true',
+      description: {
+        zh: '是否同步生成与画面匹配的原生环境音与音效。',
+        en: 'Whether to generate synchronized native audio alongside the video.',
+      },
+    },
+    {
+      name: 'watermark',
+      type: 'boolean',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'false',
+      description: {
+        zh: '是否在生成视频中叠加水印。',
+        en: 'Whether to overlay a watermark on the generated video.',
+      },
+    },
+    {
+      name: 'seed',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '随机种子，传入相同整数便于固定随机性、复现构图与运镜风格。',
+        en: 'Random seed integer for reproducible visual composition and motion.',
+      },
+    },
+    {
+      name: 'return_last_frame',
+      type: 'boolean',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'false',
+      description: {
+        zh: '设为 true 时，任务成功后会在响应体 content.last_frame_url 中一并返回成片尾帧图片链接，便于多段连续镜头首尾衔接。',
+        en: 'When true, completed responses include content.last_frame_url with the final video frame image for seamless multi-shot chaining.',
+      },
+    },
+    {
+      name: 'output_format',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      defaultValue: 'mp4',
+      description: {
+        zh: '输出视频封装格式（默认 mp4）。',
+        en: 'Output video container format (default mp4).',
+      },
+    },
+    {
+      name: 'priority',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '任务调度优先级参数，按火山官方协议定义透传。',
+        en: 'Task scheduling priority parameter passed through per official Volcengine specification.',
+      },
+    },
+    {
+      name: 'execution_expires_after',
+      type: 'integer',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '任务排队与执行超时阈值（单位：秒），按火山官方协议透传。',
+        en: 'Task queue & execution expiry threshold in seconds, passed through per official specification.',
+      },
+    },
+    {
+      name: 'tools',
+      type: 'array',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '火山官方扩展工具配置数组（按协议原样透传）。',
+        en: 'Optional extension tools configuration array passed through per official specification.',
+      },
+    },
+    {
+      name: 'safety_identifier',
+      type: 'string',
+      required: { zh: '可选', en: 'Optional' },
+      description: {
+        zh: '业务终端用户风控 / 安全审计追踪标识（原样透传）。',
+        en: 'End-user safety / moderation tracking identifier passed through to upstream.',
+      },
+    },
+  ],
+  aliasNotes: [
+    {
+      zh: '任务列表查询 Query 参数（GET /api/v3/contents/generations/tasks）：page_num（默认 1）、page_size（默认 10）、filter[Status]（可选 queued / running / succeeded / failed）、filter[Model]（支持传官方模型 ID 或标准模型名），响应返回 { "items": [...], "total": N, "page_num": 1, "page_size": 10 }，查询免余额校验。',
+      en: 'Task list query parameters (GET /api/v3/contents/generations/tasks): page_num (default 1), page_size (default 10), filter[Status] (queued / running / succeeded / failed), filter[Model] (official or canonical model ID). Returns { "items": [...], "total": N, "page_num": 1, "page_size": 10 } with zero-balance access.',
+    },
+    {
+      zh: '素材引用说明：content[] 中的 image_url / video_url / audio_url 既支持公网可匿名访问的 HTTP/HTTPS URL（本地文件推荐先经 POST /v1/media/upload-presign 直传 OSS 拿到 public_url），也支持直接传入 asset://... 协议素材引用。',
+      en: 'Asset URLs: image_url, video_url, and audio_url entries in content[] accept either publicly reachable HTTP/HTTPS URLs (use POST /v1/media/upload-presign for local files) or asset://... asset references.',
+    },
+  ],
+  scenarios: [
+    {
+      id: 'volc-t2v',
+      title: { zh: '1. 文生视频（Text-to-Video）', en: '1. Text-to-Video' },
+      description: {
+        zh: '使用火山官方协议与推荐官方模型 ID doubao-seedance-2-6-261215 创建 1080p 文生视频任务，开启原生音频与尾帧返回，并附带 Idempotency-Key 防重复扣费。',
+        en: 'Create a 1080p text-to-video task with doubao-seedance-2-6-261215, native audio, last-frame output, and Idempotency-Key.',
+      },
+      notes: [
+        {
+          zh: '请确认当前 API Key 属于「Seedance-官转」系列分组；非官转分组将返回 HTTP 400 protocol_not_supported。',
+          en: 'Requires a "Seedance-官转" group API key; other groups receive HTTP 400 protocol_not_supported.',
+        },
+      ],
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `# 创建火山官方文生视频任务（仅限 Seedance-官转分组）
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-volc-t2v-001" \\
+  -d '{
+    "model": "doubao-seedance-2-6-261215",
+    "content": [
+      {
+        "type": "text",
+        "text": "清晨的雪山日出，金色阳光穿透云海洒在山脊上，航拍镜头缓慢向前推进，电影级光影与细腻氛围感"
+      }
+    ],
+    "resolution": "1080p",
+    "ratio": "16:9",
+    "duration": 5,
+    "generate_audio": true,
+    "watermark": false,
+    "return_last_frame": true,
+    "seed": 42
+  }')
+TASK_ID=$(echo "$SUBMIT" | jq -r '.id')
+echo "Created task: $TASK_ID (model=$(echo "$SUBMIT" | jq -r '.model'))"
+
+# 轮询单任务状态（queued / running / succeeded / failed；查询免余额校验）
+while true; do
+  POLL=$(curl --fail-with-body -sS "${base}/api/v3/contents/generations/tasks/$TASK_ID" \\
+    -H "Authorization: Bearer $API_KEY")
+  STATUS=$(echo "$POLL" | jq -r '.status')
+  echo "status=$STATUS progress=$(echo "$POLL" | jq -r '.progress')%"
+  if [ "$STATUS" = "succeeded" ]; then
+    echo "Video URL: $(echo "$POLL" | jq -r '.content.video_url')"
+    echo "Last Frame: $(echo "$POLL" | jq -r '.content.last_frame_url // empty')"
+    echo "Total Tokens: $(echo "$POLL" | jq -r '.usage.total_tokens')"
+    break
+  fi
+  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
+  sleep 5
+done`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import os
+import time
+import uuid
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+# 1) 创建火山官方文生视频任务（仅限 Seedance-官转分组，附带 Idempotency-Key 防重复扣费）
+submit = requests.post(
+    f"{BASE_URL}/api/v3/contents/generations/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "doubao-seedance-2-6-261215",
+        "content": [
+            {
+                "type": "text",
+                "text": "清晨的雪山日出，金色阳光穿透云海洒在山脊上，航拍镜头缓慢向前推进，电影级光影与细腻氛围感",
+            }
+        ],
+        "resolution": "1080p",
+        "ratio": "16:9",
+        "duration": 5,
+        "generate_audio": True,
+        "watermark": False,
+        "return_last_frame": True,
+        "seed": 42,
+    },
+    timeout=60,
+)
+submit.raise_for_status()
+created = submit.json()
+task_id = created["id"]
+print("Created:", task_id, "normalized model:", created["model"])
+
+# 2) 轮询状态（queued / running / succeeded / failed；查询免余额校验）
+while True:
+    poll = requests.get(
+        f"{BASE_URL}/api/v3/contents/generations/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    result = poll.json()
+    status = result["status"]
+    print(f"status={status} progress={result.get('progress', 0)}%")
+    if status == "succeeded":
+        print("Video URL:", result["content"]["video_url"])
+        print("Last Frame URL:", result["content"].get("last_frame_url"))
+        print("Total Tokens:", (result.get("usage") or {}).get("total_tokens"))
+        break
+    if status == "failed":
+        raise RuntimeError(result.get("error"))
+    time.sleep(5)`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function runVolcengineT2V() {
+  // 1) 创建火山官方文生视频任务（仅限 Seedance-官转分组）
+  const submitRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'doubao-seedance-2-6-261215',
+      content: [
+        {
+          type: 'text',
+          text: '清晨的雪山日出，金色阳光穿透云海洒在山脊上，航拍镜头缓慢向前推进，电影级光影与细腻氛围感',
+        },
+      ],
+      resolution: '1080p',
+      ratio: '16:9',
+      duration: 5,
+      generate_audio: true,
+      watermark: false,
+      return_last_frame: true,
+      seed: 42,
+    }),
+  })
+  if (!submitRes.ok) throw new Error(await submitRes.text())
+  const { id: taskId, model } = await submitRes.json()
+  console.log('Created:', taskId, 'normalized model:', model)
+
+  // 2) 轮询状态（queued / running / succeeded / failed；免余额校验）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const result = await pollRes.json()
+    if (result.status === 'succeeded') {
+      console.log('Video URL:', result.content?.video_url)
+      console.log('Last Frame:', result.content?.last_frame_url)
+      console.log('Total Tokens:', result.usage?.total_tokens)
+      return result
+    }
+    if (result.status === 'failed') {
+      throw new Error(result.error?.message || 'Task failed')
+    }
+    await new Promise((r) => setTimeout(r, 5000))
+  }
+}
+
+void runVolcengineT2V()`
+      },
+    },
+    {
+      id: 'volc-oss-multimodal',
+      title: { zh: '2. 本地素材直传 OSS + 多模态参考生视频', en: '2. OSS Direct Upload + Multimodal Reference' },
+      description: {
+        zh: '先经 POST /v1/media/upload-presign 将本地参考图与参考视频直传 OSS 拿到稳定公网 public_url（也支持直接传入 asset://... 素材引用），再通过 content[] 与 omni_reference_task_type 提交多模态参考任务（2.6 支持 duration: -1）。',
+        en: 'Upload local reference image/video via POST /v1/media/upload-presign (or pass asset://... references directly) and submit a multimodal reference task with omni_reference_task_type and duration: -1 on Seedance 2.6.',
+      },
+      notes: [
+        {
+          zh: 'omni_reference_task_type 仅在 seedance-2.5 / 2.6 / 2.6-flash 且携带参考视频时生效（可选 auto / reference / edit / extend）。',
+          en: 'omni_reference_task_type applies only on seedance-2.5 / 2.6 / 2.6-flash when a reference video is included (auto / reference / edit / extend).',
+        },
+        {
+          zh: '如已有平台素材库资产，可将 image_url / video_url / audio_url 中的 url 直接替换为 asset://... 引用，无需重复上传。',
+          en: 'If you already have managed asset IDs, pass asset://... directly in image_url / video_url / audio_url without re-uploading.',
+        },
+      ],
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `# Step 1: 本地参考图直传 OSS 拿到 public_url（≤ 50 MB / 52428800 字节）
+IMG_PATH="./character.png"
+IMG_SIZE=$(wc -c < "$IMG_PATH" | tr -d ' ')
+IMG_PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"character.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${IMG_SIZE},\\"upload_mode\\":\\"put\\"}")
+curl --fail-with-body -sS -X PUT "$(echo "$IMG_PRESIGN" | jq -r '.upload_url')" \\
+  -H "Content-Type: image/png" \\
+  -H "Content-Length: $IMG_SIZE" \\
+  --data-binary "@$IMG_PATH"
+IMG_PUBLIC_URL=$(echo "$IMG_PRESIGN" | jq -r '.public_url')
+
+# Step 2: 组装火山官方 content[] 提交多模态参考（支持公网 URL 或 asset://... 素材引用）
+curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-volc-multimodal-001" \\
+  -d "{
+    \\"model\\": \\"doubao-seedance-2-6-261215\\",
+    \\"content\\": [
+      { \\"type\\": \\"text\\", \\"text\\": \\"参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声\\" },
+      { \\"type\\": \\"image_url\\", \\"image_url\\": { \\"url\\": \\"\${IMG_PUBLIC_URL}\\" }, \\"role\\": \\"reference_image\\" },
+      { \\"type\\": \\"video_url\\", \\"video_url\\": { \\"url\\": \\"https://cdn.example.com/refs/camera-motion.mp4\\" }, \\"role\\": \\"reference_video\\" },
+      { \\"type\\": \\"audio_url\\", \\"audio_url\\": { \\"url\\": \\"asset://asset-audio-demo-001\\" }, \\"role\\": \\"reference_audio\\" }
+    ],
+    \\"resolution\\": \\"1080p\\",
+    \\"ratio\\": \\"16:9\\",
+    \\"duration\\": -1,
+    \\"omni_reference_task_type\\": \\"reference\\",
+    \\"generate_audio\\": true,
+    \\"watermark\\": false
+  }"`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import os
+import uuid
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+def upload_to_oss(file_path: str, media_type: str, content_type: str) -> str:
+    size = os.path.getsize(file_path)
+    presign = requests.post(
+        f"{BASE_URL}/v1/media/upload-presign",
+        headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+        json={
+            "media_type": media_type,
+            "filename": os.path.basename(file_path),
+            "content_type": content_type,
+            "file_size": size,
+            "upload_mode": "put",
+        },
+        timeout=30,
+    )
+    presign.raise_for_status()
+    info = presign.json()
+    with open(file_path, "rb") as fp:
+        # 直传 OSS 严禁附带平台 Authorization 请求头
+        up = requests.put(info["upload_url"], headers=info["headers"], data=fp, timeout=120)
+        up.raise_for_status()
+    return info["public_url"]
+
+# 1) 直传本地参考图与参考视频获取稳定 public_url
+ref_img_url = upload_to_oss("./character.png", "image", "image/png")
+ref_vid_url = upload_to_oss("./motion.mp4", "video", "video/mp4")
+
+# 2) 提交多模态参考任务（同时演示 audio_url 使用 asset://... 引用与 2.6 的 duration=-1）
+resp = requests.post(
+    f"{BASE_URL}/api/v3/contents/generations/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "doubao-seedance-2-6-261215",
+        "content": [
+            {"type": "text", "text": "参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声"},
+            {"type": "image_url", "image_url": {"url": ref_img_url}, "role": "reference_image"},
+            {"type": "video_url", "video_url": {"url": ref_vid_url}, "role": "reference_video"},
+            {"type": "audio_url", "audio_url": {"url": "asset://asset-audio-demo-001"}, "role": "reference_audio"},
+        ],
+        "resolution": "1080p",
+        "ratio": "16:9",
+        "duration": -1,
+        "omni_reference_task_type": "reference",
+        "generate_audio": True,
+        "watermark": False,
+    },
+    timeout=60,
+)
+resp.raise_for_status()
+print("Submitted multimodal task:", resp.json())`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+
+async function uploadToOss(apiKey: string, file: File, mediaType: 'image' | 'video' | 'audio') {
+  const presignRes = await fetch(\`\${BASE_URL}/v1/media/upload-presign\`, {
+    method: 'POST',
+    headers: { Authorization: \`Bearer \${apiKey}\`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      media_type: mediaType,
+      filename: file.name,
+      content_type: file.type,
+      file_size: file.size,
+      upload_mode: 'post',
+    }),
+  })
+  if (!presignRes.ok) throw new Error(await presignRes.text())
+  const presign = await presignRes.json()
+  const form = new FormData()
+  for (const [k, v] of Object.entries(presign.form_fields as Record<string, string>)) {
+    form.append(k, v)
+  }
+  form.append('file', file)
+  const up = await fetch(presign.upload_url, { method: 'POST', body: form })
+  if (!up.ok) throw new Error(\`OSS upload failed: \${up.status}\`)
+  return presign.public_url as string
+}
+
+export async function createMultimodalVolcTask(apiKey: string, imageFile: File, videoFile: File) {
+  const [imgUrl, vidUrl] = await Promise.all([
+    uploadToOss(apiKey, imageFile, 'image'),
+    uploadToOss(apiKey, videoFile, 'video'),
+  ])
+
+  const res = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${apiKey}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'doubao-seedance-2-6-261215',
+      content: [
+        { type: 'text', text: '参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声' },
+        { type: 'image_url', image_url: { url: imgUrl }, role: 'reference_image' },
+        { type: 'video_url', video_url: { url: vidUrl }, role: 'reference_video' },
+        { type: 'audio_url', audio_url: { url: 'asset://asset-audio-demo-001' }, role: 'reference_audio' },
+      ],
+      resolution: '1080p',
+      ratio: '16:9',
+      duration: -1,
+      omni_reference_task_type: 'reference',
+      generate_audio: true,
+      watermark: false,
+    }),
+  })
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}`
+      },
+    },
+    {
+      id: 'volc-draft-upgrade',
+      title: { zh: '3. Seedance 2.5 草稿生成与 draft_task 升级 1080p/4K', en: '3. Seedance 2.5 Draft & draft_task Upgrade' },
+      description: {
+        zh: '仅 doubao-seedance-2-5-260628（seedance-2.5）支持两阶段草稿工作流：先以 draft: true + 480p 快速低成本抽卡验证构图，满意后再通过 content[].draft_task 一键升级为 1080p 或 4k 成片。',
+        en: 'Two-stage workflow exclusive to doubao-seedance-2-5-260628 (seedance-2.5): preview cheaply with draft: true at 480p, then upgrade the winning draft to 1080p or 4k via content[].draft_task.',
+      },
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `# Step 1: 生成 480p 低成本草稿样片（draft: true，仅 seedance-2.5 支持）
+DRAFT_SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-volc-draft-step1-001" \\
+  -d '{
+    "model": "doubao-seedance-2-5-260628",
+    "content": [
+      { "type": "text", "text": "宇航员在红色火星沙丘上缓缓抬头望向双星日落，广角电影构图" }
+    ],
+    "resolution": "480p",
+    "ratio": "16:9",
+    "duration": 5,
+    "draft": true,
+    "generate_audio": true
+  }')
+DRAFT_TASK_ID=$(echo "$DRAFT_SUBMIT" | jq -r '.id')
+echo "Draft task created: $DRAFT_TASK_ID"
+
+# 等待草稿任务到达 succeeded 后，Step 2 通过 content[].draft_task 升级 1080p（或 4k）正片
+curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: demo-volc-draft-step2-001" \\
+  -d "{
+    \\"model\\": \\"doubao-seedance-2-5-260628\\",
+    \\"content\\": [
+      { \\"type\\": \\"draft_task\\", \\"draft_task\\": { \\"id\\": \\"\${DRAFT_TASK_ID}\\" } }
+    ],
+    \\"resolution\\": \\"1080p\\"
+  }"`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import os
+import time
+import uuid
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+
+def poll_until_done(task_id: str) -> dict:
+    while True:
+        r = requests.get(
+            f"{BASE_URL}/api/v3/contents/generations/tasks/{task_id}",
+            headers={"Authorization": f"Bearer {API_KEY}"},
+            timeout=30,
+        )
+        r.raise_for_status()
+        data = r.json()
+        if data["status"] == "succeeded":
+            return data
+        if data["status"] == "failed":
+            raise RuntimeError(data.get("error"))
+        time.sleep(5)
+
+# Step 1: 生成 480p 草稿样片
+draft_resp = requests.post(
+    f"{BASE_URL}/api/v3/contents/generations/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "doubao-seedance-2-5-260628",
+        "content": [
+            {"type": "text", "text": "宇航员在红色火星沙丘上缓缓抬头望向双星日落，广角电影构图"}
+        ],
+        "resolution": "480p",
+        "ratio": "16:9",
+        "duration": 5,
+        "draft": True,
+        "generate_audio": True,
+    },
+    timeout=60,
+)
+draft_resp.raise_for_status()
+draft_task_id = draft_resp.json()["id"]
+draft_done = poll_until_done(draft_task_id)
+print("Draft preview URL:", draft_done["content"]["video_url"])
+
+# Step 2: 满意后通过 content[].draft_task 升级 4k（或 1080p）正片
+upgrade_resp = requests.post(
+    f"{BASE_URL}/api/v3/contents/generations/tasks",
+    headers={
+        "Authorization": f"Bearer {API_KEY}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={
+        "model": "doubao-seedance-2-5-260628",
+        "content": [
+            {"type": "draft_task", "draft_task": {"id": draft_task_id}}
+        ],
+        "resolution": "4k",
+    },
+    timeout=60,
+)
+upgrade_resp.raise_for_status()
+final_done = poll_until_done(upgrade_resp.json()["id"])
+print("Upgraded 4K URL:", final_done["content"]["video_url"])
+print("Total Tokens:", (final_done.get("usage") or {}).get("total_tokens"))`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+async function pollTask(taskId: string) {
+  while (true) {
+    const res = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!res.ok) throw new Error(await res.text())
+    const data = await res.json()
+    if (data.status === 'succeeded') return data
+    if (data.status === 'failed') throw new Error(data.error?.message || 'Task failed')
+    await new Promise((r) => setTimeout(r, 5000))
+  }
+}
+
+export async function runSeedance25DraftAndUpgrade() {
+  // 1) 提交 480p 草稿样片（draft: true）
+  const draftRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'doubao-seedance-2-5-260628',
+      content: [{ type: 'text', text: '宇航员在红色火星沙丘上缓缓抬头望向双星日落，广角电影构图' }],
+      resolution: '480p',
+      ratio: '16:9',
+      duration: 5,
+      draft: true,
+      generate_audio: true,
+    }),
+  })
+  if (!draftRes.ok) throw new Error(await draftRes.text())
+  const { id: draftTaskId } = await draftRes.json()
+  await pollTask(draftTaskId)
+
+  // 2) 使用 content[].draft_task 升级为 1080p 或 4k 正片
+  const upgradeRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
+    method: 'POST',
+    headers: {
+      Authorization: \`Bearer \${API_KEY}\`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      model: 'doubao-seedance-2-5-260628',
+      content: [{ type: 'draft_task', draft_task: { id: draftTaskId } }],
+      resolution: '1080p',
+    }),
+  })
+  if (!upgradeRes.ok) throw new Error(await upgradeRes.text())
+  const { id: finalTaskId } = await upgradeRes.json()
+  return pollTask(finalTaskId)
+}`
+      },
+    },
+    {
+      id: 'volc-poll-and-list',
+      title: { zh: '4. 轮询状态、任务列表分页筛选与成片直下', en: '4. Poll Status, Paginated List & Direct Download' },
+      description: {
+        zh: '演示单任务轮询（GET /api/v3/contents/generations/tasks/{task_id}）、按状态/模型筛选分页列表（GET /api/v3/contents/generations/tasks）以及成片 302 直下（GET /v1/videos/{task_id}/content）；三者均免余额校验。',
+        en: 'Demonstrates single-task status polling, paginated task listing with filter[Status] & filter[Model], and 302 direct video download via /v1/videos/{task_id}/content (all zero-balance accessible).',
+      },
+      buildCurl: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `# 1) 查询单个任务详情（免余额校验）
+curl --fail-with-body -sS "${base}/api/v3/contents/generations/tasks/amv_01jxyz9876543210abcdef" \\
+  -H "Authorization: Bearer $API_KEY" | jq '{id, model, status, video_url: .content.video_url, total_tokens: .usage.total_tokens}'
+
+# 2) 分页与筛选查询当前用户视频任务列表（支持 page_num / page_size / filter[Status] / filter[Model]，免余额校验）
+curl --fail-with-body -sS -G "${base}/api/v3/contents/generations/tasks" \\
+  -H "Authorization: Bearer $API_KEY" \\
+  --data-urlencode "page_num=1" \\
+  --data-urlencode "page_size=10" \\
+  --data-urlencode "filter[Status]=succeeded" \\
+  --data-urlencode "filter[Model]=seedance-2.6" | jq '{total, page_num, page_size, count: (.items | length)}'
+
+# 3) 兼容成片直下（302 跳转成片下载，免余额校验；跨源跳转切勿附带平台 Authorization 头）
+curl --fail-with-body -sS -L "${base}/v1/videos/amv_01jxyz9876543210abcdef/content" \\
+  -H "Authorization: Bearer $API_KEY" -o "./output.mp4"`
+      },
+      buildPython: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `import os
+import requests
+
+BASE_URL = "${base}"
+API_KEY = os.environ["API_KEY"]
+AUTH_HEADER = {"Authorization": f"Bearer {API_KEY}"}
+
+# 1) 分页筛选查询当前用户的 Seedance 任务列表（免余额校验）
+list_resp = requests.get(
+    f"{BASE_URL}/api/v3/contents/generations/tasks",
+    headers=AUTH_HEADER,
+    params={
+        "page_num": 1,
+        "page_size": 10,
+        "filter[Status]": "succeeded",
+        "filter[Model]": "seedance-2.6",
+    },
+    timeout=30,
+)
+list_resp.raise_for_status()
+page = list_resp.json()
+print(f"total={page['total']} page={page['page_num']}/{page['page_size']}")
+
+for item in page["items"]:
+    task_id = item["id"]
+    # 2) 查询单个任务详情
+    detail = requests.get(
+        f"{BASE_URL}/api/v3/contents/generations/tasks/{task_id}",
+        headers=AUTH_HEADER,
+        timeout=30,
+    ).json()
+    print(task_id, detail["status"], (detail.get("content") or {}).get("video_url"))
+
+    # 3) 如需经 /v1/videos/{task_id}/content 下载（302 跳转，跨源下载时不转发 Authorization）
+    redir = requests.get(
+        f"{BASE_URL}/v1/videos/{task_id}/content",
+        headers=AUTH_HEADER,
+        allow_redirects=False,
+        timeout=30,
+    )
+    if redir.status_code in (301, 302, 303, 307, 308):
+        download_url = redir.headers["Location"]
+        video_bin = requests.get(download_url, timeout=120)
+        video_bin.raise_for_status()
+        with open(f"./{task_id}.mp4", "wb") as fp:
+            fp.write(video_bin.content)`
+      },
+      buildTypeScript: (baseUrl) => {
+        const base = normalizeBaseUrl(baseUrl)
+        return `const BASE_URL = '${base}'
+const API_KEY = process.env.API_KEY!
+
+export async function listAndInspectVolcTasks() {
+  // 1) 分页与筛选查询当前用户视频任务列表（免余额校验）
+  const params = new URLSearchParams({
+    page_num: '1',
+    page_size: '10',
+    'filter[Status]': 'succeeded',
+    'filter[Model]': 'seedance-2.6',
+  })
+  const listRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks?\${params}\`, {
+    headers: { Authorization: \`Bearer \${API_KEY}\` },
+  })
+  if (!listRes.ok) throw new Error(await listRes.text())
+  const page = await listRes.json()
+  console.log('List total:', page.total, 'items:', page.items.length)
+
+  if (page.items.length > 0) {
+    const taskId: string = page.items[0].id
+    // 2) 查询单任务详情（读取 content.video_url、content.last_frame_url 与 usage.total_tokens）
+    const detailRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${API_KEY}\` },
+    })
+    if (!detailRes.ok) throw new Error(await detailRes.text())
+    const detail = await detailRes.json()
+    console.log('Video URL:', detail.content?.video_url)
+    console.log('Total Tokens:', detail.usage?.total_tokens)
+  }
+  return page
+}`
+      },
+    },
+  ],
+  submitResponseTitle: {
+    zh: '创建任务响应（POST /api/v3/contents/generations/tasks）',
+    en: 'Create Task Response (POST /api/v3/contents/generations/tasks)',
+  },
+  queryResponseTitle: {
+    zh: '查询完成响应（GET /api/v3/contents/generations/tasks/{task_id}）',
+    en: 'Completed Task Response (GET /api/v3/contents/generations/tasks/{task_id})',
+  },
+  submitResponseExample: `{
+  "id": "amv_01jxyz9876543210abcdef",
+  "task_id": "amv_01jxyz9876543210abcdef",
+  "model": "seedance-2.6",
+  "status": "queued",
+  "progress": 0
+}`,
+  queryResponseExample: `{
+  "id": "amv_01jxyz9876543210abcdef",
+  "task_id": "amv_01jxyz9876543210abcdef",
+  "object": "video",
+  "model": "seedance-2.6",
+  "status": "succeeded",
+  "progress": 100,
+  "resolution": "1080p",
+  "ratio": "16:9",
+  "duration": 5,
+  "seconds": 5,
+  "created_at": 1766220000,
+  "updated_at": 1766220068,
+  "completed_at": 1766220068,
+  "content": {
+    "video_url": "https://cdn.example.com/async-outputs/video/amv_01jxyz9876543210abcdef.mp4",
+    "last_frame_url": "https://cdn.example.com/async-outputs/video/amv_01jxyz9876543210abcdef_last.png"
+  },
+  "video_url": "https://cdn.example.com/async-outputs/video/amv_01jxyz9876543210abcdef.mp4",
+  "artifacts": [
+    {
+      "index": 0,
+      "type": "video",
+      "mime_type": "video/mp4",
+      "url": "https://cdn.example.com/async-outputs/video/amv_01jxyz9876543210abcdef.mp4"
+    }
+  ],
+  "usage": {
+    "total_tokens": 115200,
+    "completion_tokens": 115200,
+    "billing_rule": "per_token",
+    "video_count": 1,
+    "output_video_duration": 5,
+    "billing_seconds": 5,
+    "seconds": 5
+  },
+  "error": null
+}`,
+  responseNotes: [
+    {
+      zh: '响应体 model 字段由网关统一归一化为标准模型名（例如请求传 doubao-seedance-2-6-261215 时，响应 model 返回 "seedance-2.6"）；同时返回 id 与 task_id 两个字段，值完全一致。',
+      en: 'Responses normalize model to the canonical ID (e.g. "seedance-2.6" even when requesting "doubao-seedance-2-6-261215"), and return both id and task_id with the same value.',
+    },
+    {
+      zh: '任务到达 succeeded 后，成片直链位于 content.video_url（同时在顶层 video_url 与 artifacts[0].url 冗余提供）；开启 return_last_frame: true 时额外返回 content.last_frame_url；实耗 Token 位于 usage.total_tokens 与 usage.completion_tokens（billing_rule: "per_token"）。',
+      en: 'Once succeeded, read the video URL from content.video_url (also mirrored at top-level video_url and artifacts[0].url), optional content.last_frame_url when return_last_frame is true, and actual token usage from usage.total_tokens / usage.completion_tokens (billing_rule: "per_token").',
+    },
+  ],
+  extraResponseExamples: [
+    {
+      title: {
+        zh: '任务列表分页响应（GET /api/v3/contents/generations/tasks）',
+        en: 'Paginated Task List Response (GET /api/v3/contents/generations/tasks)',
+      },
+      description: {
+        zh: '支持 page_num、page_size、filter[Status]、filter[Model] 筛选，免余额校验',
+        en: 'Supports page_num, page_size, filter[Status], and filter[Model]; zero-balance accessible',
+      },
+      json: `{
+  "items": [
+    {
+      "id": "amv_01jxyz9876543210abcdef",
+      "task_id": "amv_01jxyz9876543210abcdef",
+      "object": "video",
+      "model": "seedance-2.6",
+      "status": "succeeded",
+      "progress": 100,
+      "resolution": "1080p",
+      "ratio": "16:9",
+      "duration": 5,
+      "seconds": 5,
+      "created_at": 1766220000,
+      "updated_at": 1766220068,
+      "completed_at": 1766220068,
+      "content": {
+        "video_url": "https://cdn.example.com/async-outputs/video/amv_01jxyz9876543210abcdef.mp4"
+      },
+      "video_url": "https://cdn.example.com/async-outputs/video/amv_01jxyz9876543210abcdef.mp4",
+      "usage": {
+        "total_tokens": 115200,
+        "completion_tokens": 115200,
+        "billing_rule": "per_token",
+        "video_count": 1,
+        "output_video_duration": 5
+      },
+      "error": null
+    }
+  ],
+  "total": 1,
+  "page_num": 1,
+  "page_size": 10
+}`,
+    },
+    {
+      title: {
+        zh: '非官转分组调用报错响应（HTTP 400 protocol_not_supported）',
+        en: 'Non-Eligible Group Error (HTTP 400 protocol_not_supported)',
+      },
+      description: {
+        zh: '非 Seedance-官转 分组调用火山官方协议时返回，需改用 POST /v1/videos',
+        en: 'Returned when a non-Seedance-官转 group calls the Volcengine official protocol; use POST /v1/videos instead',
+      },
+      json: `{
+  "error": {
+    "type": "invalid_request_error",
+    "code": "protocol_not_supported",
+    "message": "volcengine official protocol is only supported on Seedance-官转 groups; please use POST /v1/videos instead"
+  }
+}`,
+    },
+  ],
+  statusMachine: [
+    {
+      status: 'queued',
+      meaning: { zh: '排队中（任务已创建并完成余额预扣）', en: 'Queued (task accepted and pre-held)' },
+      action: { zh: '保持每 5~10 秒轮询 GET /api/v3/contents/generations/tasks/{task_id}', en: 'Poll GET /api/v3/contents/generations/tasks/{task_id} every 5-10s' },
+    },
+    {
+      status: 'running',
+      meaning: { zh: '生成中（正在渲染视频与音轨）', en: 'Running (rendering video and audio)' },
+      action: { zh: '继续轮询直至终态；网关不提前超时，高峰或长视频建议放宽等待窗口（如 2 小时）', en: 'Keep polling until terminal state; gateway does not prematurely time out (allow up to 2h for long videos)' },
+    },
+    {
+      status: 'succeeded',
+      meaning: { zh: '已完成（已按实际 usage.total_tokens 结算）', en: 'Succeeded (settled on actual usage.total_tokens)' },
+      action: { zh: '读取 content.video_url、content.last_frame_url 与 usage.total_tokens，或访问 GET /v1/videos/{task_id}/content 下载成片', en: 'Read content.video_url, content.last_frame_url, and usage.total_tokens, or download via GET /v1/videos/{task_id}/content' },
+    },
+    {
+      status: 'failed',
+      meaning: { zh: '失败（生成失败、审核拦截或超时终态，预扣额度已 100% 全额退还）', en: 'Failed (generation/moderation error or upstream timeout; pre-held balance 100% refunded)' },
+      action: { zh: '读取 error.code 与 error.message 排查原因后修正参数重试', en: 'Inspect error.code and error.message, fix parameters, and resubmit' },
+    },
+  ],
+  gatewayNotices: [
+    {
+      title: {
+        zh: '仅限「Seedance-官转」系列分组生效（HTTP 400 protocol_not_supported）',
+        en: 'Exclusive to "Seedance-官转" Groups (HTTP 400 protocol_not_supported)',
+      },
+      detail: {
+        zh: '只有所属分组为「Seedance-官转」系列分组的 API Key 才可调用 /api/v3/contents/generations/tasks（及 /v3、/v1 兼容前缀）。其他视频分组调用将直接返回 HTTP 400 protocol_not_supported，请切换至官转分组 API Key 或改用统一视频接口 POST /v1/videos。',
+        en: 'Only API keys belonging to "Seedance-官转" groups may call /api/v3/contents/generations/tasks (and its /v3 or /v1 prefix aliases). All other groups receive HTTP 400 protocol_not_supported and should switch to POST /v1/videos.',
+      },
+    },
+    {
+      title: {
+        zh: '「Seedance-官转」分组双协议并存，共享 Key、定价与任务记录',
+        en: 'Dual-Protocol Support on "Seedance-官转" Groups',
+      },
+      detail: {
+        zh: '「Seedance-官转」系列分组同时支持统一视频协议（/v1/videos）与本火山官方协议（/api/v3/contents/generations/tasks），两者共用同一 API Key、完全一致的分组定价与倍率，且创建的任务均可在任务列表与控制台异步任务记录中统一查询。',
+        en: '"Seedance-官转" groups support both /v1/videos and /api/v3/contents/generations/tasks simultaneously using one API key, identical group pricing/multipliers, and unified task records.',
+      },
+    },
+    VIDEO_TIMEOUT_POLLING_NOTICE,
+    {
+      title: {
+        zh: '幂等防重复扣费（Idempotency-Key）与不可取消策略（HTTP 405）',
+        en: 'Idempotency-Key & Non-Cancellable Policy (HTTP 405)',
+      },
+      detail: {
+        zh: '强烈建议在 POST /api/v3/contents/generations/tasks 请求头中传入唯一 Idempotency-Key，网络超时重试将原样返回既有 task_id，绝不重复预扣或建单。平台异步视频任务不支持取消或删除，调用 DELETE /api/v3/contents/generations/tasks/{task_id} 固定返回 HTTP 405 task_cancel_not_supported。',
+        en: 'Pass a unique Idempotency-Key header on POST /api/v3/contents/generations/tasks so network retries return the existing task_id without duplicate holds. DELETE /api/v3/contents/generations/tasks/{task_id} always returns HTTP 405 task_cancel_not_supported.',
+      },
+    },
+    {
+      title: {
+        zh: '查询 / 列表 / 成片下载免余额校验与 302 跨源跳转规范',
+        en: 'Zero-Balance Polling/List/Download & 302 Redirect Rule',
+      },
+      detail: {
+        zh: '单任务查询（GET /api/v3/contents/generations/tasks/{task_id}）、任务列表分页查询（GET /api/v3/contents/generations/tasks）及成片直下（GET /v1/videos/{task_id}/content）均免余额校验，提交后余额归零仍可正常查询与下载；/content 返回 302 Found 跳转时，客户端跨源请求目标 Location 严禁携带平台 Authorization 请求头。',
+        en: 'Single-task queries, paginated task lists, and /v1/videos/{task_id}/content downloads all bypass balance checks even if your balance drops to zero. Never forward platform Authorization headers across 302 redirects.',
+      },
+    },
+  ],
+  troubleshooting: [
+    {
+      condition: {
+        zh: 'HTTP 400 protocol_not_supported（非官转分组调用）',
+        en: 'HTTP 400 protocol_not_supported (Non-Eligible Group)',
+      },
+      cause: {
+        zh: '当前 API Key 所属分组并非「Seedance-官转」系列分组，不支持直接调用火山官方协议 /api/v3/contents/generations/tasks',
+        en: 'The API key’s group is not a "Seedance-官转" group and does not support /api/v3/contents/generations/tasks.',
+      },
+      solution: {
+        zh: '切换至「Seedance-官转」系列分组对应的 API Key，或改用所有异步视频分组通用的统一视频接口 POST /v1/videos',
+        en: 'Switch to an API key bound to a "Seedance-官转" group, or call the unified endpoint POST /v1/videos.',
+      },
+    },
+    {
+      condition: {
+        zh: 'HTTP 400 invalid_resolution 或参数校验失败',
+        en: 'HTTP 400 invalid_resolution or Parameter Validation Error',
+      },
+      cause: {
+        zh: '缺少必填字段 resolution 或传入了该模型不支持的分辨率；ratio 传了不支持的 adaptive / auto；duration 超出模型范围；非 seedance-2.5 传了 draft / draft_task；或非 2.5/2.6 传了 omni_reference_task_type',
+        en: 'Missing/unsupported resolution, unsupported ratio (adaptive/auto), out-of-range duration, draft/draft_task on non-2.5 models, or omni_reference_task_type on unsupported models.',
+      },
+      solution: {
+        zh: '对照上方「7 款 Seedance 模型对照表」与「核心请求参数」修正 resolution、ratio（仅 16:9/9:16/1:1/21:9/4:3/3:4）与模型专属字段',
+        en: 'Check the 7-model mapping table and request parameters; pass a supported resolution and an explicit ratio (16:9, 9:16, 1:1, 21:9, 4:3, or 3:4).',
+      },
+    },
+    {
+      condition: {
+        zh: 'HTTP 401 / 403 鉴权失败或分组未启用目标模型',
+        en: 'HTTP 401 / 403 Auth Failure or Model Not Enabled',
+      },
+      cause: {
+        zh: 'API Key 无效、请求头缺少 Authorization: Bearer 前缀，或所属 Seedance-官转 分组未开启目标 Seedance 模型',
+        en: 'Invalid API key, missing Authorization: Bearer header, or the requested Seedance model is not enabled in your group.',
+      },
+      solution: {
+        zh: '核对 API Key 并在「模型广场」确认所属 Seedance-官转 分组已启用目标 Seedance 模型',
+        en: 'Verify your API key and confirm the model is enabled in your Seedance-官转 group in Model Plaza.',
+      },
+    },
+    {
+      condition: {
+        zh: 'HTTP 400 pricing_not_configured / HTTP 402 insufficient_balance',
+        en: 'HTTP 400 pricing_not_configured / HTTP 402 insufficient_balance',
+      },
+      cause: {
+        zh: '分组尚未配置对应模型/分辨率单价（400），或账户可用余额低于预扣估算额度（402）',
+        en: 'Group pricing is not configured for the model/resolution (400), or available balance is below the pre-hold estimate (402).',
+      },
+      solution: {
+        zh: '400 请联系管理员配置分组单价；402 请充值或降低分辨率/缩短时长后重试（已提交任务的 GET 查询、列表与 /content 下载均免余额校验）',
+        en: 'Contact an admin for 400; top up or lower resolution/duration for 402 (GET queries, task lists, and /content downloads remain accessible at zero balance).',
+      },
+    },
+    {
+      condition: {
+        zh: 'HTTP 405 task_cancel_not_supported / HTTP 409 ASYNC_MEDIA_ARTIFACT_NOT_READY',
+        en: 'HTTP 405 task_cancel_not_supported / HTTP 409 ASYNC_MEDIA_ARTIFACT_NOT_READY',
+      },
+      cause: {
+        zh: '调用 DELETE /api/v3/contents/generations/tasks/{task_id} 尝试取消/删除任务（平台不支持取消）；或在任务尚未到达 succeeded 时提前调用 /v1/videos/{task_id}/content',
+        en: 'Calling DELETE to cancel/delete an async video task (unsupported), or calling /v1/videos/{task_id}/content before status reaches succeeded.',
+      },
+      solution: {
+        zh: '异步视频任务无需也不支持取消；请轮询等待 status 变为 succeeded 后再读取 content.video_url 或访问 /v1/videos/{task_id}/content',
+        en: 'Do not issue DELETE; wait until status becomes succeeded before reading content.video_url or calling /v1/videos/{task_id}/content.',
+      },
+    },
+    {
+      condition: {
+        zh: '任务状态 failed 或高峰 / 长视频轮询耗时较长',
+        en: 'Status failed or Long-Running Polling',
+      },
+      cause: {
+        zh: '参考素材 URL 不可公网访问、格式不合规、触发内容审核，或高峰期/长视频生成排队耗时较长',
+        en: 'Unreachable reference media URL, invalid format, content moderation rejection, or peak-hour/long-video queue latency.',
+      },
+      solution: {
+        zh: '本地参考素材优先经 POST /v1/media/upload-presign 直传 OSS 获取稳定 public_url（或使用合规 asset:// 引用）；网关不提前超时，请按 5~10s 持续轮询至终态，若返回 failed 预扣额度已自动 100% 全额退还',
+        en: 'Upload local assets via POST /v1/media/upload-presign for reliable public_url (or use valid asset:// references). Keep polling every 5-10s until terminal state; failed tasks are 100% auto-refunded.',
+      },
+    },
+  ],
+}
 
 // ── 1 Audio Model: seed-audio-1.5 ──
 
@@ -5799,6 +7394,7 @@ data: {"type":"image_generation.completed","b64_json":"iVBORw0KGgo...","size":"1
 
 export const ASYNC_MODEL_DOCS: readonly AsyncModelDocSpec[] = [
   ...VIDEO_MODEL_DOCS,
+  SEEDANCE_VOLCENGINE_OFFICIAL_DOC,
   SEED_AUDIO_DOC,
   SEEDREAM_IMAGE_DOC,
   MUSE_IMAGE_DOC,
@@ -5806,17 +7402,6 @@ export const ASYNC_MODEL_DOCS: readonly AsyncModelDocSpec[] = [
 ] as const
 
 export const ASYNC_MODEL_IDS: readonly string[] = ASYNC_MODEL_DOCS.map((doc) => doc.id)
-
-const MODEL_DOC_INDEX: Record<string, AsyncModelDocSpec> = (() => {
-  const index: Record<string, AsyncModelDocSpec> = {}
-  for (const doc of ASYNC_MODEL_DOCS) {
-    index[doc.id.toLowerCase()] = doc
-    for (const alias of doc.aliases ?? []) {
-      index[alias.toLowerCase()] = doc
-    }
-  }
-  return index
-})()
 
 const SEEDANCE_OFFICIAL_ALIAS_MAP: Record<string, string> = {
   'doubao-seedance-2-0-260128': 'seedance-2.0',
@@ -5827,6 +7412,27 @@ const SEEDANCE_OFFICIAL_ALIAS_MAP: Record<string, string> = {
   'doubao-seedance-2-6-261215': 'seedance-2.6',
   'doubao-seedance-2-6-flash-261215': 'seedance-2.6-flash',
 }
+
+const SEEDANCE_CANONICAL_SET = new Set<string>(SEEDANCE_MODEL_ORDER)
+
+const MODEL_DOC_INDEX: Record<string, AsyncModelDocSpec> = (() => {
+  const index: Record<string, AsyncModelDocSpec> = {}
+  // Pass 1: register canonical doc IDs first so aliases never shadow canonical IDs
+  for (const doc of ASYNC_MODEL_DOCS) {
+    index[doc.id.toLowerCase()] = doc
+  }
+  // Pass 2: register routeAliases (or aliases when routeAliases is omitted) without overriding canonical IDs or official Seedance IDs
+  for (const doc of ASYNC_MODEL_DOCS) {
+    const routableAliases = doc.routeAliases ?? doc.aliases ?? []
+    for (const alias of routableAliases) {
+      const key = alias.toLowerCase()
+      if (!index[key] && !SEEDANCE_OFFICIAL_ALIAS_MAP[key]) {
+        index[key] = doc
+      }
+    }
+  }
+  return index
+})()
 
 export function canonicalizeAsyncModelId(raw: string | null | undefined): string {
   const key = (raw ?? '').trim().toLowerCase()
@@ -6024,6 +7630,9 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
   const byModel: Record<string, LiveModelGroupPrice[]> = {}
   if (!isRecord(plaza) || !Array.isArray(plaza.groups)) return byModel
 
+  const preferredVolcGroups: LiveModelGroupPrice[] = []
+  const fallbackVolcGroups: LiveModelGroupPrice[] = []
+
   for (const rawGroup of plaza.groups) {
     if (!isRecord(rawGroup) || !Array.isArray(rawGroup.models)) continue
     const groupId = toFiniteNumber(rawGroup.id) ?? 0
@@ -6038,6 +7647,7 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
     const imageRateMultiplier = toFiniteNumber(rawGroup.image_rate_multiplier) ?? 1
 
     const syncImageModels: LiveSyncImageModelPrice[] = []
+    const volcengineModelsMap = new Map<string, LiveVolcengineSeedanceModelPrice>()
 
     for (const rawModel of rawGroup.models) {
       if (!isRecord(rawModel)) continue
@@ -6051,7 +7661,7 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
         (typeof rawModel.platform === 'string' && rawModel.platform.trim()) || groupPlatform
 
       const doc = getAsyncModelDoc(rawName)
-      if (!doc) continue
+      if (!doc || doc.mediaType === 'volcengine_official') continue
 
       if (doc.mediaType === 'sync_image') {
         // Match OpenAI sync gpt-image* models only (skip async_image platform if any)
@@ -6104,6 +7714,53 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
       if (!byModel[doc.id].some((existing) => existing.groupId === entry.groupId && existing.groupName === entry.groupName)) {
         byModel[doc.id].push(entry)
       }
+
+      // Collect Seedance models under async_video groups for the Volcengine Official Protocol view
+      const normalizedModelPlatform = (modelPlatform || doc.platform).toLowerCase()
+      if (
+        SEEDANCE_CANONICAL_SET.has(doc.id) &&
+        (!normalizedModelPlatform || normalizedModelPlatform === 'async_video') &&
+        !volcengineModelsMap.has(doc.id)
+      ) {
+        volcengineModelsMap.set(doc.id, {
+          canonicalModelId: doc.id,
+          officialModelId: SEEDANCE_CANONICAL_TO_OFFICIAL_MAP[doc.id] ?? doc.id,
+          resolutions: resolutions?.length ? resolutions : [...doc.resolutions],
+          pricingConfigured: pricingConfigured && Boolean(asyncPricing?.video),
+          videoPricing: asyncPricing?.video,
+        })
+      }
+    }
+
+    if (volcengineModelsMap.size > 0) {
+      const volcengineModels = SEEDANCE_MODEL_ORDER.map((id) => volcengineModelsMap.get(id)).filter(
+        (item): item is LiveVolcengineSeedanceModelPrice => Boolean(item)
+      )
+      const lowerName = groupName.toLowerCase()
+      const isOfficialOrTokenGroup =
+        groupName.includes('官转') ||
+        lowerName.includes('official') ||
+        volcengineModels.some((m) => m.pricingConfigured && isLiveVideoPricingPerToken(m.videoPricing))
+
+      const volcEntry: LiveModelGroupPrice = {
+        groupId,
+        groupName,
+        groupDescription,
+        isExclusive,
+        platform: groupPlatform || 'async_video',
+        rateMultiplier,
+        userRateMultiplier,
+        effectiveRate,
+        pricingConfigured: volcengineModels.some((m) => m.pricingConfigured),
+        mediaType: 'volcengine_official',
+        volcengineModels,
+        isVolcengineFallbackGroup: false,
+      }
+
+      const targetBucket = isOfficialOrTokenGroup ? preferredVolcGroups : fallbackVolcGroups
+      if (!targetBucket.some((existing) => existing.groupId === volcEntry.groupId && existing.groupName === volcEntry.groupName)) {
+        targetBucket.push(volcEntry)
+      }
     }
 
     if (syncImageModels.length > 0) {
@@ -6136,7 +7793,71 @@ export function extractLiveModelGroupPrices(plaza: unknown): Record<string, Live
     }
   }
 
+  if (preferredVolcGroups.length > 0) {
+    byModel[SEEDANCE_VOLCENGINE_OFFICIAL_DOC.id] = preferredVolcGroups
+  } else if (fallbackVolcGroups.length > 0) {
+    byModel[SEEDANCE_VOLCENGINE_OFFICIAL_DOC.id] = fallbackVolcGroups.map((g) => ({
+      ...g,
+      isVolcengineFallbackGroup: true,
+    }))
+  }
+
   return byModel
+}
+
+export interface VolcengineResolutionPriceLine {
+  resolution: '480p' | '720p' | '1080p' | '4k'
+  withoutVideo: string
+  withVideo: string
+}
+
+export function buildVolcengineModelPriceLines(
+  item: LiveVolcengineSeedanceModelPrice,
+  effectiveRate: number,
+  locale: AsyncDocLocale = 'zh'
+): { perToken: boolean; configured: boolean; lines: VolcengineResolutionPriceLine[] } {
+  const vp = item.videoPricing
+  if (!item.pricingConfigured || !vp) {
+    return { perToken: false, configured: false, lines: [] }
+  }
+  const perToken = isLiveVideoPricingPerToken(vp)
+  const isEn = locale === 'en'
+  const canonicalDoc = MODEL_DOC_INDEX[item.canonicalModelId]
+  const rawRes = item.resolutions.length > 0 ? item.resolutions : (canonicalDoc?.resolutions ?? [])
+  const allowed = VIDEO_RESOLUTION_ORDER.filter((r) => rawRes.includes(r))
+  const suffix = perToken
+    ? isEn
+      ? '/ 1M Tokens'
+      : '/ 百万 Tokens'
+    : isEn
+      ? '/ s'
+      : '/ 秒'
+
+  const lines: VolcengineResolutionPriceLine[] = allowed.map((resolution) => {
+    const tier = vp.resolution_prices?.[resolution]
+    if (perToken) {
+      const wo =
+        tier?.without_video_input_price_per_million_tokens ??
+        vp.without_video_input_price_per_million_tokens
+      const wi =
+        tier?.with_video_input_price_per_million_tokens ??
+        vp.with_video_input_price_per_million_tokens
+      return {
+        resolution,
+        withoutVideo: wo !== undefined ? `${formatAsyncPrice(wo, effectiveRate)} ${suffix}` : '-',
+        withVideo: wi !== undefined ? `${formatAsyncPrice(wi, effectiveRate)} ${suffix}` : '-',
+      }
+    }
+    const wo = tier?.without_video_input_price_per_sec ?? vp.without_video_input_price_per_sec
+    const wi = tier?.with_video_input_price_per_sec ?? vp.with_video_input_price_per_sec
+    return {
+      resolution,
+      withoutVideo: wo !== undefined ? `${formatAsyncPrice(wo, effectiveRate)} ${suffix}` : '-',
+      withVideo: wi !== undefined ? `${formatAsyncPrice(wi, effectiveRate)} ${suffix}` : '-',
+    }
+  })
+
+  return { perToken, configured: true, lines }
 }
 
 export function formatSyncImageModelSummary(
@@ -6201,6 +7922,56 @@ function renderLivePricingMarkdown(
       `### ${isEn ? 'Group' : '分组'}：\`${gp.groupName}\`（${isEn ? 'Effective Rate' : '生效倍率'}：\`${rateLabel}\`${exclusiveTag}）`
     )
     lines.push('')
+
+    if (doc.mediaType === 'volcengine_official') {
+      const models = gp.volcengineModels ?? []
+      if (gp.isVolcengineFallbackGroup) {
+        lines.push(
+          isEn
+            ? '> Note: Showing reference pricing from your visible Seedance group. Only **"Seedance-官转"** groups support this Volcengine Official Protocol; other groups must use `/v1/videos`.'
+            : '> 提示：当前展示您可见的 Seedance 分组参考报价；请注意仅「**Seedance-官转**」系列分组支持本火山官方协议，其他分组请使用统一视频协议 `/v1/videos`。'
+        )
+        lines.push('')
+      }
+      if (models.length === 0) {
+        lines.push(isEn ? '> No enabled Seedance models in this group yet.' : '> 该分组暂未启用 Seedance 模型或未配置单价，请联系管理员确认。')
+        lines.push('')
+        continue
+      }
+      lines.push(
+        isEn
+          ? '| Model (Official ID / Canonical) | Billing Mode | Without Ref Video | With Ref Video | Rate |'
+          : '| 模型（火山官方 ID / 标准名） | 计费方式 | 无参考视频单价 | 含参考视频单价 | 生效倍率 |'
+      )
+      lines.push('| --- | --- | --- | --- | ---: |')
+      for (const item of models) {
+        const parsed = buildVolcengineModelPriceLines(item, gp.effectiveRate, locale)
+        const modeLabel = !parsed.configured
+          ? isEn
+            ? 'Not priced'
+            : '暂未配置'
+          : parsed.perToken
+            ? isEn
+              ? 'Per 1M Tokens'
+              : '按百万 Token'
+            : isEn
+              ? 'Per Second'
+              : '按秒计费'
+        const woCell =
+          parsed.lines.length > 0
+            ? parsed.lines.map((l) => `\`${l.resolution}\`: ${l.withoutVideo}`).join('<br>')
+            : '-'
+        const wiCell =
+          parsed.lines.length > 0
+            ? parsed.lines.map((l) => `\`${l.resolution}\`: ${l.withVideo}`).join('<br>')
+            : '-'
+        lines.push(
+          `| \`${item.officialModelId}\`<br>(\`${item.canonicalModelId}\`) | ${modeLabel} | ${woCell} | ${wiCell} | ${gp.effectiveRate}x |`
+        )
+      }
+      lines.push('')
+      continue
+    }
 
     if (doc.mediaType === 'sync_image') {
       const models = gp.syncImageModels ?? []
@@ -6364,7 +8135,8 @@ function renderLivePricingMarkdown(
 function renderIntegratedOssSectionMarkdown(
   doc: AsyncModelDocSpec,
   baseUrl: string,
-  locale: AsyncDocLocale
+  locale: AsyncDocLocale,
+  sectionHeading?: string
 ): string {
   const isEn = locale === 'en'
   const presignParamRows = OSS_PRESIGN_REQUEST_PARAMS.map(
@@ -6380,9 +8152,10 @@ function renderIntegratedOssSectionMarkdown(
   )
 
   return [
-    isEn
-      ? '## 3. Recommended End-to-End Flow: Auto-Upload Reference Media to OSS -> Submit Task (<= 50 MB)'
-      : '## 三、一体化推荐接入流程：参考素材自动直传 OSS → 提交任务（≤ 50 MB）',
+    sectionHeading ??
+      (isEn
+        ? '## 3. Recommended End-to-End Flow: Auto-Upload Reference Media to OSS -> Submit Task (<= 50 MB)'
+        : '## 三、一体化推荐接入流程：参考素材自动直传 OSS → 提交任务（≤ 50 MB）'),
     '',
     isEn
       ? 'When submitting a task with local reference images, videos, or audio files, integrate OSS direct upload directly inside your submission pipeline: **1) Call `POST /v1/media/upload-presign` (alias `POST /v1/uploads/presign`; no root alias without `/v1`) -> 2) Upload directly to OSS (PUT or POST) -> 3) Pass `public_url` into task creation -> 4) Poll status -> 5) Fetch output**.'
@@ -6468,17 +8241,37 @@ export function generateModelDocMarkdown(
   }
 
   // Header
-  const docTitleSuffix = isEn ? 'API Documentation' : doc.isSync ? '同步接口文档' : '异步接口文档'
+  const resolvedDisplayName = doc.displayNameLocalized
+    ? pickText(doc.displayNameLocalized, locale)
+    : doc.displayName
+  const docTitleSuffix =
+    doc.mediaType === 'volcengine_official'
+      ? isEn
+        ? 'API Documentation'
+        : '接口文档'
+      : isEn
+        ? 'API Documentation'
+        : doc.isSync
+          ? '同步接口文档'
+          : '异步接口文档'
   sections.push(
     [
-      `# ${doc.displayName} (\`${doc.id}\`) ${docTitleSuffix}`,
+      `# ${resolvedDisplayName} (\`${doc.id}\`) ${docTitleSuffix}`,
       '',
       pickText(doc.summary, locale),
       '',
-      `- **${isEn ? 'Canonical Model ID' : '标准模型 ID'}**：\`${doc.id}\``,
+      ...(doc.highlightBanner
+        ? [
+            `> **${pickText(doc.highlightBanner.badge, locale)} — ${pickText(doc.highlightBanner.title, locale)}**`,
+            '>',
+            ...doc.highlightBanner.points.map((pt, idx) => `> ${idx + 1}. ${pickText(pt, locale)}`),
+            '',
+          ]
+        : []),
+      `- **${isEn ? (doc.mediaType === 'volcengine_official' ? 'Document ID' : 'Canonical Model ID') : doc.mediaType === 'volcengine_official' ? '文档标识' : '标准模型 ID'}**：\`${doc.id}\``,
       ...(doc.modelFamily?.length
         ? [
-            `- **${isEn ? 'Built-in Model Family' : '覆盖模型系列'}**：${doc.modelFamily.map((m) => `\`${m}\``).join('、')}（${isEn ? 'actual availability subject to `GET /v1/models` & Model Plaza' : '实际可用以 `GET /v1/models` 与模型广场为准'}）`,
+            `- **${isEn ? (doc.mediaType === 'volcengine_official' ? 'Covered Official Model IDs (7 Models)' : 'Built-in Model Family') : doc.mediaType === 'volcengine_official' ? '覆盖火山官方模型 ID（7 款）' : '覆盖模型系列'}**：${doc.modelFamily.map((m) => `\`${m}\``).join('、')}（${isEn ? 'actual availability subject to `GET /v1/models` & Model Plaza' : '实际可用以 `GET /v1/models` 与模型广场为准'}）`,
           ]
         : []),
       `- **${isEn ? 'Base URL' : '服务地址（Base URL）'}**：\`${baseUrl}\``,
@@ -6515,10 +8308,33 @@ export function generateModelDocMarkdown(
   secNo++
   sections.push(renderLivePricingMarkdown(doc, options.liveGroupPrices, locale))
 
-  // 3. Integrated OSS Direct Upload Workflow (async docs only)
+  // Optional 7-Model Mapping Table (e.g. Seedance Volcengine Official Protocol)
+  if (doc.modelMappingTable?.length) {
+    const mappingRows = doc.modelMappingTable.map(
+      (row) =>
+        `| \`${row.officialModelId}\` | \`${row.canonicalModelId}\` | ${escapeMdCell(row.resolutions)} | ${escapeMdCell(row.duration)} | ${escapeMdCell(pickText(row.capabilities, locale))} |`
+    )
+    sections.push(
+      [
+        heading('覆盖 7 款 Seedance 模型对照表', 'Supported Seedance Models (7 Models)'),
+        '',
+        isEn
+          ? '| Volcengine Official Model ID (Recommended) | Canonical Model ID (Normalized) | Resolutions | Duration | Capabilities |'
+          : '| 火山官方模型 ID（推荐） | 标准模型 ID（响应归一化） | 支持分辨率 | 时长范围 | 核心能力与专属参数 |',
+        '| --- | --- | --- | --- | --- |',
+        ...mappingRows,
+        ...(doc.modelMappingNote ? ['', `> ${pickText(doc.modelMappingNote, locale)}`] : []),
+      ].join('\n')
+    )
+  }
+
+  // Integrated OSS Direct Upload Workflow (async docs only)
   if (!doc.isSync) {
-    secNo++
-    sections.push(renderIntegratedOssSectionMarkdown(doc, baseUrl, locale))
+    const ossHeading = heading(
+      '一体化推荐接入流程：参考素材自动直传 OSS → 提交任务（≤ 50 MB）',
+      'Recommended End-to-End Flow: Auto-Upload Reference Media to OSS -> Submit Task (<= 50 MB)'
+    )
+    sections.push(renderIntegratedOssSectionMarkdown(doc, baseUrl, locale, ossHeading))
   }
 
   // Model Specs & Billing
@@ -6672,15 +8488,18 @@ export function generateModelDocMarkdown(
 
   // Unified Task Query & Gateway Boundaries / Notices
   if (doc.gatewayNotices?.length) {
+    const isVolc = doc.mediaType === 'volcengine_official'
     const noticeLines: string[] = [
       heading(
-        doc.isSync ? '网关特有注意事项与行为边界' : '统一任务查询 GET /v1/tasks/{task_id} 与公共边界',
-        doc.isSync ? 'Gateway Notes & Behavioral Boundaries' : 'Unified Task Query (GET /v1/tasks/{task_id}) & Common Boundaries'
+        doc.isSync || isVolc ? '网关特有注意事项与行为边界' : '统一任务查询 GET /v1/tasks/{task_id} 与公共边界',
+        doc.isSync || isVolc
+          ? 'Gateway Notes & Behavioral Boundaries'
+          : 'Unified Task Query (GET /v1/tasks/{task_id}) & Common Boundaries'
       ),
       '',
     ]
 
-    if (!doc.isSync) {
+    if (!doc.isSync && !isVolc) {
       noticeLines.push(
         isEn
           ? '| Media Type | Native Endpoint | Response Envelope | Status Enum | `usage` Field |'
@@ -6748,7 +8567,7 @@ export function downloadModelDocMarkdown(
   options: GenerateModelDocMarkdownOptions = {}
 ): { filename: string; markdown: string } {
   const markdown = generateModelDocMarkdown(doc, options)
-  const filename = `${doc.id}-api-doc.md`
+  const filename = doc.exportFilename ?? `${doc.id}-api-doc.md`
 
   const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
   const objectUrl = URL.createObjectURL(blob)

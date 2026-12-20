@@ -2,14 +2,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import type { Account, AdminGroup } from '@/types'
+import {
+  SEEDANCE_MODEL_RESOLUTIONS,
+  getSeedanceModelResolutions
+} from '@/composables/useModelWhitelist'
 import AsyncAccountModal from '../AsyncAccountModal.vue'
 
-const { createAccountMock, updateAccountMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
-  createAccountMock: vi.fn(),
-  updateAccountMock: vi.fn(),
-  showSuccessMock: vi.fn(),
-  showErrorMock: vi.fn()
-}))
+const { createAccountMock, updateAccountMock, showSuccessMock, showErrorMock, showWarningMock } =
+  vi.hoisted(() => ({
+    createAccountMock: vi.fn(),
+    updateAccountMock: vi.fn(),
+    showSuccessMock: vi.fn(),
+    showErrorMock: vi.fn(),
+    showWarningMock: vi.fn()
+  }))
+
+const DEFAULT_ALL_SEEDANCE_RESOLUTIONS: Record<string, string[]> = {
+  'seedance-2.6-flash': ['720p', '1080p'],
+  'seedance-2.6': ['720p', '1080p', '4k'],
+  'seedance-2.5': ['480p', '720p', '1080p', '4k'],
+  'seedance-2.5-flash': ['480p', '720p'],
+  'seedance-2.0': ['480p', '720p', '1080p', '4k'],
+  'seedance-2.0-fast': ['480p', '720p'],
+  'seedance-2.0-mini': ['480p', '720p']
+}
 
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
@@ -33,7 +49,8 @@ vi.mock('@/api/admin', () => ({
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showSuccess: showSuccessMock,
-    showError: showErrorMock
+    showError: showErrorMock,
+    showWarning: showWarningMock
   })
 }))
 
@@ -215,7 +232,8 @@ describe('AsyncAccountModal', () => {
     })
     expect(payload.extra.async_config).toEqual({
       upstream_adapter: 'default',
-      artifact_delivery_mode: 'passthrough'
+      artifact_delivery_mode: 'passthrough',
+      model_resolutions: DEFAULT_ALL_SEEDANCE_RESOLUTIONS
     })
     expect(wrapper.emitted('created')).toHaveLength(1)
     expect(wrapper.emitted('close')).toHaveLength(1)
@@ -496,7 +514,8 @@ describe('AsyncAccountModal', () => {
     })
     expect(payload.extra.async_config).toEqual({
       upstream_adapter: 'newtoken',
-      artifact_delivery_mode: 'follow_global'
+      artifact_delivery_mode: 'follow_global',
+      model_resolutions: DEFAULT_ALL_SEEDANCE_RESOLUTIONS
     })
   })
 
@@ -573,7 +592,11 @@ describe('AsyncAccountModal', () => {
     const updatePayload = updateAccountMock.mock.calls[0][1]
     expect(updatePayload.extra.async_config).toEqual({
       upstream_adapter: 'default',
-      artifact_delivery_mode: 'passthrough'
+      artifact_delivery_mode: 'passthrough',
+      model_resolutions: {
+        'seedance-2.6': ['720p', '1080p', '4k'],
+        'seedance-2.5': ['480p', '720p', '1080p', '4k']
+      }
     })
     expect(updatePayload.credentials.model_mapping).toEqual({
       'seedance-2.6': 'sdj-2.6',
@@ -860,5 +883,284 @@ describe('AsyncAccountModal', () => {
       upstream_adapter: 'oairegbox',
       artifact_delivery_mode: 'passthrough'
     })
+  })
+
+  it('exposes accurate SEEDANCE_MODEL_RESOLUTIONS catalog and alias-aware helper', () => {
+    expect(SEEDANCE_MODEL_RESOLUTIONS).toEqual(DEFAULT_ALL_SEEDANCE_RESOLUTIONS)
+    expect(getSeedanceModelResolutions('seedance-2.6')).toEqual(['720p', '1080p', '4k'])
+    expect(getSeedanceModelResolutions('doubao-seedance-2-6-261215')).toEqual(['720p', '1080p', '4k'])
+    expect(getSeedanceModelResolutions('sdj-2.5-flash')).toEqual(['480p', '720p'])
+    expect(getSeedanceModelResolutions('muse-video-2.0')).toEqual([])
+    expect(getSeedanceModelResolutions('happywan')).toEqual([])
+  })
+
+  it('configures per-model Seedance resolutions on default and newtoken video accounts and submits exact model_resolutions', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_video' })
+
+    // 默认 adapter 展示 7 款 Seedance 分辨率行
+    expect(wrapper.find('[data-testid="async-seedance-resolutions-panel"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="async-seedance-resolution-row-"]')).toHaveLength(7)
+
+    // 单独为 default 账号调整 seedance-2.6（取消 4k -> 仅 720p/1080p）与 seedance-2.0（仅 720p）
+    await wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-4k"]').trigger('click')
+    await wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.0-480p"]').trigger('click')
+    await wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.0-1080p"]').trigger('click')
+    await wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.0-4k"]').trigger('click')
+
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-4k"]').attributes('aria-pressed')
+    ).toBe('false')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-720p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-1080p"]').attributes('aria-pressed')
+    ).toBe('true')
+
+    await wrapper.get('[data-testid="async-account-name"]').setValue('Seedance Default Custom Res')
+    await wrapper.get('[data-testid="async-account-api-key"]').setValue('sk-default-res')
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0][0].extra.async_config.model_resolutions).toEqual({
+      'seedance-2.6-flash': ['720p', '1080p'],
+      'seedance-2.6': ['720p', '1080p'],
+      'seedance-2.5': ['480p', '720p', '1080p', '4k'],
+      'seedance-2.5-flash': ['480p', '720p'],
+      'seedance-2.0': ['720p'],
+      'seedance-2.0-fast': ['480p', '720p'],
+      'seedance-2.0-mini': ['480p', '720p']
+    })
+
+    // 切换到 newtoken 适配器同样支持独立配置分辨率并精准提交
+    createAccountMock.mockClear()
+    await wrapper.get('[data-testid="async-video-upstream-adapter-newtoken"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-seedance-resolutions-panel"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.5-4k"]').trigger('click')
+    await wrapper.get('[data-testid="async-account-base-url"]').setValue('https://api.newtoken.club')
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0][0].extra.async_config).toEqual({
+      upstream_adapter: 'newtoken',
+      artifact_delivery_mode: 'follow_global',
+      model_resolutions: {
+        'seedance-2.6-flash': ['720p', '1080p'],
+        'seedance-2.6': ['720p', '1080p'],
+        'seedance-2.5': ['480p', '720p', '1080p'],
+        'seedance-2.5-flash': ['480p', '720p'],
+        'seedance-2.0': ['720p'],
+        'seedance-2.0-fast': ['480p', '720p'],
+        'seedance-2.0-mini': ['480p', '720p']
+      }
+    })
+  })
+
+  it('applies 720p-only and select-all quick actions across all selected Seedance models', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_video' })
+
+    await wrapper.get('[data-testid="async-seedance-resolutions-720p-only"]').trigger('click')
+    for (const model of Object.keys(DEFAULT_ALL_SEEDANCE_RESOLUTIONS)) {
+      for (const res of DEFAULT_ALL_SEEDANCE_RESOLUTIONS[model]) {
+        const expected = res === '720p' ? 'true' : 'false'
+        expect(
+          wrapper
+            .get(`[data-testid="async-seedance-resolution-toggle-${model}-${res}"]`)
+            .attributes('aria-pressed')
+        ).toBe(expected)
+      }
+    }
+
+    await wrapper.get('[data-testid="async-account-name"]').setValue('Seedance 720p Pool')
+    await wrapper.get('[data-testid="async-account-api-key"]').setValue('sk-720p-only')
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0][0].extra.async_config.model_resolutions).toEqual({
+      'seedance-2.6-flash': ['720p'],
+      'seedance-2.6': ['720p'],
+      'seedance-2.5': ['720p'],
+      'seedance-2.5-flash': ['720p'],
+      'seedance-2.0': ['720p'],
+      'seedance-2.0-fast': ['720p'],
+      'seedance-2.0-mini': ['720p']
+    })
+
+    // 点击全部启用恢复全部规格分辨率
+    createAccountMock.mockClear()
+    await wrapper.get('[data-testid="async-seedance-resolutions-select-all"]').trigger('click')
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0][0].extra.async_config.model_resolutions).toEqual(
+      DEFAULT_ALL_SEEDANCE_RESOLUTIONS
+    )
+  })
+
+  it('prevents unchecking the last remaining resolution for a Seedance model and resets newly re-checked models to full resolutions', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_video' })
+
+    // 一键仅 720p 后，每个模型都只剩 1 个分辨率
+    await wrapper.get('[data-testid="async-seedance-resolutions-720p-only"]').trigger('click')
+
+    // 尝试取消 seedance-2.6-flash 唯一剩余的 720p：应被阻止并给出提示
+    const lastBtn = wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-720p"]')
+    await lastBtn.trigger('click')
+
+    expect(lastBtn.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="async-seedance-resolutions-min-hint"]').exists()).toBe(true)
+    expect(showWarningMock).toHaveBeenCalledWith(
+      'admin.accounts.asyncAccount.seedanceResolutions.minOneRequired'
+    )
+
+    // 取消勾选 seedance-2.6 模型后，对应分辨率行消失；再次勾选时恢复为全部分辨率，其余模型仍维持仅 720p
+    await wrapper.get('[data-testid="async-model-checkbox-seedance-2.6"]').setValue(false)
+    expect(wrapper.find('[data-testid="async-seedance-resolution-row-seedance-2.6"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="async-model-checkbox-seedance-2.6"]').setValue(true)
+    expect(wrapper.find('[data-testid="async-seedance-resolution-row-seedance-2.6"]').exists()).toBe(true)
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-720p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-1080p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-4k"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-1080p"]').attributes('aria-pressed')
+    ).toBe('false')
+  })
+
+  it('hydrates existing model_resolutions with alias keys, invalid resolution filtering, and full-selection fallback for unconfigured Seedance models', async () => {
+    const existingAccount: Account = {
+      id: 707,
+      name: 'Partial Resolution Seedance Account',
+      notes: null,
+      platform: 'async_video',
+      type: 'apikey',
+      credentials: {
+        base_url: 'https://api.newtoken.club',
+        model_mapping: {
+          'seedance-2.6': 'doubao-seedance-2-6-261215',
+          'seedance-2.6-flash': 'doubao-seedance-2-6-flash-261215',
+          'seedance-2.0': 'doubao-seedance-2-0-260128',
+          'seedance-2.5': 'doubao-seedance-2-5-260628'
+        }
+      },
+      credentials_status: {
+        has_api_key: true
+      },
+      extra: {
+        async_config: {
+          upstream_adapter: 'newtoken',
+          artifact_delivery_mode: 'follow_global',
+          model_resolutions: {
+            // 火山官方别名 + 乱序大写 + 非法分辨率 480p（seedance-2.6 不支持 480p）
+            'doubao-seedance-2-6-261215': ['1080P', '480p', '720p'],
+            // 旧 sdj 别名
+            'sdj-2.0': ['720p'],
+            // 全是非法分辨率时应回落全选
+            'seedance-2.6-flash': ['480p', '8k'],
+            // 未选中的模型不应进入提交结果
+            'seedance-2.0-mini': ['480p']
+          }
+        }
+      },
+      proxy_id: null,
+      concurrency: 10,
+      priority: 50,
+      rate_multiplier: 1,
+      status: 'active',
+      error_message: null,
+      last_used_at: null,
+      expires_at: null,
+      auto_pause_on_expired: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      schedulable: true,
+      group_ids: [11]
+    }
+
+    const wrapper = mountModal({ account: existingAccount })
+
+    expect(wrapper.find('[data-testid="async-seedance-resolutions-panel"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="async-seedance-resolution-row-"]')).toHaveLength(4)
+
+    // seedance-2.6 回显 720p + 1080p，不勾选 4k
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-720p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-1080p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-4k"]').attributes('aria-pressed')
+    ).toBe('false')
+
+    // seedance-2.0 回显仅 720p
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.0-720p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.0-480p"]').attributes('aria-pressed')
+    ).toBe('false')
+
+    // seedance-2.6-flash（全非法回落）与 seedance-2.5（未配置回落）默认全选
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-720p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-1080p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.5-4k"]').attributes('aria-pressed')
+    ).toBe('true')
+
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0][1].extra.async_config).toEqual({
+      upstream_adapter: 'newtoken',
+      artifact_delivery_mode: 'follow_global',
+      model_resolutions: {
+        'seedance-2.6': ['720p', '1080p'],
+        'seedance-2.6-flash': ['720p', '1080p'],
+        'seedance-2.0': ['720p'],
+        'seedance-2.5': ['480p', '720p', '1080p', '4k']
+      }
+    })
+  })
+
+  it('hides Seedance resolution panel and omits model_resolutions when switching to oairegbox (muse-video-2.0 only)', async () => {
+    const wrapper = mountModal({ initialPlatform: 'async_video' })
+
+    expect(wrapper.find('[data-testid="async-seedance-resolutions-panel"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="async-video-upstream-adapter-oairegbox"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-seedance-resolutions-panel"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="async-account-name"]').setValue('Muse Only Video')
+    await wrapper.get('[data-testid="async-account-api-key"]').setValue('sk-muse-only')
+    await wrapper.get('#async-account-form').trigger('submit')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(1)
+    expect(createAccountMock.mock.calls[0][0].extra.async_config).toEqual({
+      upstream_adapter: 'oairegbox',
+      artifact_delivery_mode: 'follow_global'
+    })
+    expect('model_resolutions' in createAccountMock.mock.calls[0][0].extra.async_config).toBe(false)
+
+    // 切回 default 后重新展示并默认全选
+    await wrapper.get('[data-testid="async-video-upstream-adapter-default"]').trigger('click')
+    expect(wrapper.find('[data-testid="async-seedance-resolutions-panel"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid^="async-seedance-resolution-row-"]')).toHaveLength(7)
   })
 })

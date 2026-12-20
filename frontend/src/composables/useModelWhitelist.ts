@@ -323,6 +323,19 @@ export const seedanceAsyncVideoModels = [
   'seedance-2.0-mini'
 ]
 
+// Seedance 全系 7 款模型规格支持的分辨率列表（与后端 async_media_catalog.go 保持完全一致）
+export const SEEDANCE_MODEL_RESOLUTIONS: Record<string, readonly string[]> = Object.freeze({
+  'seedance-2.6-flash': Object.freeze(['720p', '1080p']),
+  'seedance-2.6': Object.freeze(['720p', '1080p', '4k']),
+  'seedance-2.5': Object.freeze(['480p', '720p', '1080p', '4k']),
+  'seedance-2.5-flash': Object.freeze(['480p', '720p']),
+  'seedance-2.0': Object.freeze(['480p', '720p', '1080p', '4k']),
+  'seedance-2.0-fast': Object.freeze(['480p', '720p']),
+  'seedance-2.0-mini': Object.freeze(['480p', '720p'])
+})
+
+const EMPTY_SEEDANCE_RESOLUTIONS: readonly string[] = Object.freeze([])
+
 // Muse Video 2.0 标准公开模型名（Oairegbox Muse 协议支持范围）
 export const OAIREGBOX_MUSE_VIDEO_MODELS = [
   'muse-video-2.0'
@@ -518,6 +531,16 @@ export function canonicalizeAsyncModelName(model: string): string {
     return matched
   }
   return trimmed
+}
+
+/**
+ * 获取指定 Seedance 模型规格支持的分辨率列表（支持标准名及 sdj-* / doubao-seedance-* 别名）。
+ * 非 Seedance 模型返回空只读数组。
+ */
+export function getSeedanceModelResolutions(model: string): readonly string[] {
+  const canonical = canonicalizeAsyncModelName(model)
+  if (!canonical) return EMPTY_SEEDANCE_RESOLUTIONS
+  return SEEDANCE_MODEL_RESOLUTIONS[canonical] ?? EMPTY_SEEDANCE_RESOLUTIONS
 }
 
 /**

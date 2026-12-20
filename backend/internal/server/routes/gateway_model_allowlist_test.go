@@ -203,6 +203,10 @@ func TestGatewayRoutesGroupModelAllowlistModelFreeRoutesUnaffected(t *testing.T)
 		"/v1/videos/req-1/content",
 		"/v1/images/tasks/task-1",
 		"/v1/custom-voices",
+		"/api/v3/contents/generations/tasks",
+		"/v3/contents/generations/tasks",
+		"/v1/contents/generations/tasks",
+		"/contents/generations/tasks",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		w := httptest.NewRecorder()
@@ -210,4 +214,23 @@ func TestGatewayRoutesGroupModelAllowlistModelFreeRoutesUnaffected(t *testing.T)
 		require.NotContains(t, w.Body.String(), "not available for this group",
 			"%s should not be blocked by the allowlist middleware, got: %s", path, w.Body.String())
 	}
+}
+
+func TestGatewayRoutesGroupModelAllowlistAllowsOfficialSeedanceIDOnAsyncVideoGroup(t *testing.T) {
+	router := newGatewayRoutesTestRouterWithGroup(allowlistGroup(service.PlatformAsyncVideo, true, "seedance-2.6"))
+
+	// 白名单配标准名 seedance-2.6 时，传火山官方模型 ID doubao-seedance-2-6-261215 必须通过白名单准入。
+	req := httptest.NewRequest(http.MethodPost, "/api/v3/contents/generations/tasks", strings.NewReader(`{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"waves"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.NotContains(t, w.Body.String(), "not available for this group", "official Seedance ID should pass allowlist: %s", w.Body.String())
+
+	// 未列入白名单的火山官方模型 ID 仍应被白名单拦截。
+	reqBlocked := httptest.NewRequest(http.MethodPost, "/api/v3/contents/generations/tasks", strings.NewReader(`{"model":"doubao-seedance-2-0-260128","content":[{"type":"text","text":"waves"}]}`))
+	reqBlocked.Header.Set("Content-Type", "application/json")
+	wBlocked := httptest.NewRecorder()
+	router.ServeHTTP(wBlocked, reqBlocked)
+	require.Equal(t, http.StatusNotFound, wBlocked.Code)
+	require.Contains(t, wBlocked.Body.String(), "not available for this group")
 }

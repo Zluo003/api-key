@@ -12,6 +12,7 @@ import {
   OSS_PRESIGN_REQUEST_PARAMS,
   OSS_PRESIGN_RESPONSE_EXAMPLE,
   UNIFIED_TASK_ENVELOPE_ROWS,
+  VOLCENGINE_SEEDANCE_MODEL_FAMILY,
   buildIntegratedUploadCurl,
   buildIntegratedUploadPython,
   buildIntegratedUploadTypeScript,
@@ -89,10 +90,11 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     })
   })
 
-  it('covers all 14 model docs (10 async video + 1 async audio + 2 async image + 1 sync gpt-image)', () => {
-    expect(ASYNC_MODEL_DOCS).toHaveLength(14)
+  it('covers all 15 model docs (10 async video + 1 volcengine official + 1 async audio + 2 async image + 1 sync gpt-image)', () => {
+    expect(ASYNC_MODEL_DOCS).toHaveLength(15)
     expect(ASYNC_MODEL_IDS).toEqual([
       ...EXPECTED_VIDEO_MODELS,
+      'seedance-volcengine-official',
       'seed-audio-1.5',
       'seedream-5.5',
       'muse-image-2.0',
@@ -100,10 +102,12 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     ])
 
     const videoDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'video')
+    const volcDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'volcengine_official')
     const audioDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'audio')
     const imageDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'image')
     const syncImageDocs = ASYNC_MODEL_DOCS.filter((d) => d.mediaType === 'sync_image')
     expect(videoDocs).toHaveLength(10)
+    expect(volcDocs).toHaveLength(1)
     expect(audioDocs).toHaveLength(1)
     expect(imageDocs).toHaveLength(2)
     expect(syncImageDocs).toHaveLength(1)
@@ -112,6 +116,9 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(canonicalizeAsyncModelId('sdj-2.6-flash')).toBe('seedance-2.6-flash')
     expect(canonicalizeAsyncModelId('sdj-2.5')).toBe('seedance-2.5')
     expect(getAsyncModelDoc('SDJ-2.0-MINI')?.id).toBe('seedance-2.0-mini')
+    expect(getAsyncModelDoc('seedance-volcengine-official')?.mediaType).toBe('volcengine_official')
+    expect(getAsyncModelDoc('volcengine')?.id).toBe('seedance-volcengine-official')
+    expect(getAsyncModelDoc('ark')?.id).toBe('seedance-volcengine-official')
     expect(canonicalizeAsyncModelId('musevideo-2.0')).toBe('muse-video-2.0')
     expect(getAsyncModelDoc('MUSE_VIDEO_2.0')?.id).toBe('muse-video-2.0')
     expect(canonicalizeAsyncModelId('muse-image-2')).toBe('muse-image-2.0')
@@ -187,8 +194,22 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       expect(endpointPaths).toContain('GET /v1/videos/{task_id}/content')
 
       const createEp = doc.endpoints.find((ep) => ep.path === '/v1/videos')
-      expect(createEp?.compatPaths).toContain('/v1/video/generations')
-      expect(createEp?.compatPaths).toContain('/api/v3/contents/generations/tasks')
+      expect(createEp?.compatPaths).toEqual(['/v1/video/generations'])
+      expect(createEp?.compatPaths).not.toContain('/api/v3/contents/generations/tasks')
+
+      const getEp = doc.endpoints.find((ep) => ep.path === '/v1/videos/{task_id}')
+      expect(getEp?.compatPaths).not.toContain('/api/v3/contents/generations/tasks/{task_id}')
+
+      if (modelId.startsWith('seedance-')) {
+        expect(doc.protocolNote.zh).toContain('Seedance-官转')
+        expect(doc.protocolNote.zh).toContain('火山官方协议')
+        expect(doc.protocolNote.zh).toContain('/api/v3/contents/generations/tasks')
+        expect(doc.protocolNote.en).toContain('Volcengine Official Protocol')
+        expect(doc.protocolNote.en).toContain('/api/v3/contents/generations/tasks')
+      } else {
+        expect(doc.protocolNote.zh).not.toContain('/api/v3/contents/generations/tasks')
+        expect(doc.protocolNote.en).not.toContain('/api/v3/contents/generations/tasks')
+      }
 
       const queryJson = JSON.parse(doc.queryResponseExample)
       expect(queryJson.usage.output_video_duration).toBeTypeOf('number')
@@ -733,6 +754,13 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       'Oairegbox',
       '即梦',
     ]
+    const forbiddenCaseInsensitive = [
+      'newtoken',
+      'maitoken',
+      'mai-token',
+      'oairegbox',
+      'upstream_adapter',
+    ]
     for (const doc of ASYNC_MODEL_DOCS) {
       for (const locale of ['zh', 'en'] as const) {
         const md = generateModelDocMarkdown(doc, {
@@ -753,7 +781,17 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
         for (const token of forbidden) {
           expect(md, `${doc.id} (${locale}) leaked "${token}"`).not.toContain(token)
         }
+        const lowerMd = md.toLowerCase()
+        for (const token of forbiddenCaseInsensitive) {
+          expect(lowerMd, `${doc.id} (${locale}) leaked "${token}"`).not.toContain(token)
+        }
       }
+    }
+
+    // Also enforce red-line check on i18n bundles
+    const serializedI18n = `${JSON.stringify(zhApiDocs)}\n${JSON.stringify(enApiDocs)}`.toLowerCase()
+    for (const token of forbiddenCaseInsensitive) {
+      expect(serializedI18n, `i18n leaked "${token}"`).not.toContain(token)
     }
   })
 
@@ -1056,5 +1094,258 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(livePricingSectionEn).not.toContain('¥/sec')
     expect(mdEn.toLowerCase()).not.toContain('newtoken')
     expect(mdEn.toLowerCase()).not.toContain('maitoken')
+  })
+
+  it('provides complete Seedance Volcengine Official Protocol doc, 7 models, exact endpoints/status/params, smart group filtering, and zero leakage', () => {
+    const doc = getAsyncModelDoc('seedance-volcengine-official')!
+    expect(doc).toBeDefined()
+    expect(doc.mediaType).toBe('volcengine_official')
+    expect(doc.platform).toBe('async_video')
+    expect(doc.supportsIdempotency).toBe(true)
+    expect(doc.exportFilename).toBe('seedance-volcengine-official-api-docs.md')
+    expect(doc.modelFamily).toEqual([...VOLCENGINE_SEEDANCE_MODEL_FAMILY])
+    expect(doc.modelFamily).toHaveLength(7)
+
+    // 7 Seedance official <-> canonical model mappings
+    expect(doc.modelMappingTable?.map((r) => [r.officialModelId, r.canonicalModelId])).toEqual([
+      ['doubao-seedance-2-6-flash-261215', 'seedance-2.6-flash'],
+      ['doubao-seedance-2-6-261215', 'seedance-2.6'],
+      ['doubao-seedance-2-5-260628', 'seedance-2.5'],
+      ['doubao-seedance-2-5-flash-261115', 'seedance-2.5-flash'],
+      ['doubao-seedance-2-0-260128', 'seedance-2.0'],
+      ['doubao-seedance-2-0-fast-260128', 'seedance-2.0-fast'],
+      ['doubao-seedance-2-0-mini-260615', 'seedance-2.0-mini'],
+    ])
+
+    // Exact 6 endpoints
+    expect(doc.endpoints.map((ep) => `${ep.method} ${ep.path}`)).toEqual([
+      'POST /v1/media/upload-presign',
+      'POST /api/v3/contents/generations/tasks',
+      'GET /api/v3/contents/generations/tasks/{task_id}',
+      'GET /api/v3/contents/generations/tasks',
+      'DELETE /api/v3/contents/generations/tasks/{task_id}',
+      'GET /v1/videos/{task_id}/content',
+    ])
+    const createEp = doc.endpoints.find((ep) => ep.method === 'POST' && ep.path === '/api/v3/contents/generations/tasks')
+    expect(createEp?.compatPaths).toEqual(['/v3/contents/generations/tasks', '/v1/contents/generations/tasks'])
+
+    // Exact status machine: queued / running / succeeded / failed (never processing)
+    expect(doc.statusMachine.map((s) => s.status)).toEqual(['queued', 'running', 'succeeded', 'failed'])
+
+    // Full request parameter coverage
+    expect(doc.requestParams.map((p) => p.name)).toEqual(
+      expect.arrayContaining([
+        'model',
+        'content',
+        'resolution',
+        'duration',
+        'ratio',
+        'draft',
+        'omni_reference_task_type',
+        'generate_audio',
+        'watermark',
+        'seed',
+        'return_last_frame',
+        'output_format',
+        'priority',
+        'execution_expires_after',
+        'tools',
+        'safety_identifier',
+      ])
+    )
+
+    // 4 complete cURL / Python / TypeScript scenarios
+    expect(doc.scenarios).toHaveLength(4)
+    const baseUrl = 'https://gw.volc.example.com'
+    for (const sc of doc.scenarios) {
+      expect(sc.buildCurl(baseUrl)).toContain(baseUrl)
+      expect(sc.buildPython(baseUrl)).toContain(baseUrl)
+      expect(sc.buildTypeScript?.(baseUrl)).toContain(baseUrl)
+    }
+
+    // Integrated OSS flow submits to /api/v3/contents/generations/tasks and checks succeeded
+    expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain(`${baseUrl}/api/v3/contents/generations/tasks`)
+    expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain('succeeded')
+    expect(buildIntegratedUploadPython(doc, baseUrl)).toContain('/api/v3/contents/generations/tasks')
+    expect(buildIntegratedUploadTypeScript(doc, baseUrl)).toContain('/api/v3/contents/generations/tasks')
+
+    // Real JSON response structures
+    const submitJson = JSON.parse(doc.submitResponseExample)
+    expect(submitJson).toMatchObject({ model: 'seedance-2.6', status: 'queued', progress: 0 })
+    const queryJson = JSON.parse(doc.queryResponseExample)
+    expect(queryJson.object).toBe('video')
+    expect(queryJson.status).toBe('succeeded')
+    expect(queryJson.content.video_url).toBeTruthy()
+    expect(queryJson.content.last_frame_url).toBeTruthy()
+    expect(queryJson.usage.total_tokens).toBeTypeOf('number')
+    expect(queryJson.usage.billing_rule).toBe('per_token')
+    const listJson = JSON.parse(doc.extraResponseExamples![0].json)
+    expect(Array.isArray(listJson.items)).toBe(true)
+    expect(listJson.total).toBe(1)
+    expect(listJson.page_num).toBe(1)
+    expect(listJson.page_size).toBe(10)
+
+    // Smart Model Plaza extraction: prioritizes 官转 / official / per_token groups over regular per-second groups
+    const preferredExtracted = extractLiveModelGroupPrices({
+      groups: [
+        {
+          id: 101,
+          name: '普通按秒视频组',
+          platform: 'async_video',
+          rate_multiplier: 1.0,
+          models: [
+            {
+              name: 'seedance-2.6',
+              platform: 'async_video',
+              pricing_configured: true,
+              resolutions: ['720p', '1080p'],
+              async_pricing: {
+                video: {
+                  billing_mode: 'per_second',
+                  resolution_prices: {
+                    '720p': { without_video_input_price_per_sec: 0.2, with_video_input_price_per_sec: 0.3 },
+                  },
+                },
+              },
+            },
+          ],
+        },
+        {
+          id: 102,
+          name: 'Seedance-官转',
+          platform: 'async_video',
+          rate_multiplier: 1.0,
+          user_rate_multiplier: 0.8,
+          models: [
+            {
+              name: 'doubao-seedance-2-6-261215',
+              platform: 'async_video',
+              account_count: 9,
+              pricing_configured: true,
+              resolutions: ['720p', '1080p', '4k'],
+              async_pricing: {
+                video: {
+                  billing_mode: 'per_token',
+                  resolution_prices: {
+                    '720p': {
+                      without_video_input_price_per_million_tokens: 70,
+                      with_video_input_price_per_million_tokens: 42,
+                    },
+                    '1080p': {
+                      without_video_input_price_per_million_tokens: 77,
+                      with_video_input_price_per_million_tokens: 46,
+                    },
+                  },
+                },
+              },
+            },
+            {
+              name: 'seedance-2.5',
+              platform: 'async_video',
+              pricing_configured: true,
+              resolutions: ['480p', '720p'],
+              async_pricing: {
+                video: {
+                  billing_mode: 'per_token',
+                  without_video_input_price_per_million_tokens: 50,
+                  with_video_input_price_per_million_tokens: 30,
+                },
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const officialLiveGroups = preferredExtracted['seedance-volcengine-official']
+    expect(officialLiveGroups).toHaveLength(1)
+    expect(officialLiveGroups[0].groupName).toBe('Seedance-官转')
+    expect(officialLiveGroups[0].isVolcengineFallbackGroup).toBe(false)
+    expect(officialLiveGroups[0].volcengineModels?.map((m) => m.canonicalModelId)).toEqual([
+      'seedance-2.6',
+      'seedance-2.5',
+    ])
+
+    // Fallback when no 官转/official/per_token group exists
+    const fallbackExtracted = extractLiveModelGroupPrices({
+      groups: [
+        {
+          id: 201,
+          name: '普通视频组',
+          platform: 'async_video',
+          rate_multiplier: 1.0,
+          models: [
+            {
+              name: 'seedance-2.0',
+              platform: 'async_video',
+              pricing_configured: true,
+              resolutions: ['480p', '720p'],
+              async_pricing: {
+                video: {
+                  billing_mode: 'per_second',
+                  resolution_prices: {
+                    '720p': { without_video_input_price_per_sec: 0.15, with_video_input_price_per_sec: 0.2 },
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    })
+    expect(fallbackExtracted['seedance-volcengine-official']).toHaveLength(1)
+    expect(fallbackExtracted['seedance-volcengine-official'][0].isVolcengineFallbackGroup).toBe(true)
+
+    // Markdown export (zh & en)
+    const mdZh = generateModelDocMarkdown(doc, {
+      baseUrl,
+      liveGroupPrices: officialLiveGroups,
+      locale: 'zh',
+    })
+    expect(mdZh).toContain('Seedance-官转')
+    expect(mdZh).toContain('双协议')
+    expect(mdZh).toContain('/v1/videos')
+    expect(mdZh).toContain('/api/v3/contents/generations/tasks')
+    expect(mdZh).toContain('GET https://gw.volc.example.com/api/v3/contents/generations/tasks`')
+    expect(mdZh).toContain('protocol_not_supported')
+    expect(mdZh).toContain('task_cancel_not_supported')
+    expect(mdZh).toContain('running')
+    expect(mdZh).toContain('succeeded')
+    expect(mdZh).not.toContain('| `processing` |')
+    expect(mdZh).toContain('asset://')
+    expect(mdZh).toContain('¥56.00 / 百万 Tokens') // 70 * 0.8
+    expect(mdZh).toContain('¥33.60 / 百万 Tokens') // 42 * 0.8
+    for (const officialId of VOLCENGINE_SEEDANCE_MODEL_FAMILY) {
+      expect(mdZh).toContain(officialId)
+    }
+
+    const mdEn = generateModelDocMarkdown(doc, {
+      baseUrl,
+      liveGroupPrices: officialLiveGroups,
+      locale: 'en',
+    })
+    expect(mdEn).toContain('Seedance-官转')
+    expect(mdEn).toContain('Dual-Protocol')
+    expect(mdEn).toContain('protocol_not_supported')
+    expect(mdEn).toContain('¥56.00 / 1M Tokens')
+    for (const token of ['newtoken', 'maitoken', 'oairegbox', 'upstream_adapter']) {
+      expect(mdZh.toLowerCase()).not.toContain(token)
+      expect(mdEn.toLowerCase()).not.toContain(token)
+    }
+
+    // Download filename uses seedance-volcengine-official-api-docs.md
+    const createObjectURL = vi.fn().mockReturnValue('blob:volc-doc-url')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true, writable: true })
+    const clickSpy = vi.fn()
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName)
+      if (tagName.toLowerCase() === 'a') el.click = clickSpy
+      return el
+    }) as typeof document.createElement)
+    const dl = downloadModelDocMarkdown(doc, { baseUrl, liveGroupPrices: officialLiveGroups, locale: 'zh' })
+    expect(dl.filename).toBe('seedance-volcengine-official-api-docs.md')
+    expect(clickSpy).toHaveBeenCalledTimes(1)
   })
 })

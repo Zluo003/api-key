@@ -7,6 +7,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/asyncmediatask"
+	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -304,7 +305,11 @@ func (r *asyncMediaTaskRepository) listWithFilter(ctx context.Context, filter se
 		q = q.Where(asyncmediatask.StatusEQ(st))
 	}
 	if model := strings.TrimSpace(filter.Model); model != "" {
-		q = q.Where(asyncmediatask.ModelContainsFold(model))
+		if filter.ModelExact {
+			q = q.Where(asyncMediaModelExactPredicate(model))
+		} else {
+			q = q.Where(asyncmediatask.ModelContainsFold(model))
+		}
 	}
 	if taskID := strings.TrimSpace(filter.TaskID); taskID != "" {
 		q = q.Where(asyncmediatask.TaskIDContainsFold(taskID))
@@ -382,6 +387,36 @@ func (r *asyncMediaTaskRepository) ListPendingForPoll(ctx context.Context, limit
 		items = append(items, asyncMediaTaskEntityToService(row))
 	}
 	return items, nil
+}
+
+func asyncMediaModelExactPredicate(model string) predicate.AsyncMediaTask {
+	if spec, ok := service.LookupAsyncModelSpec(model); ok {
+		preds := make([]predicate.AsyncMediaTask, 0, 1+len(spec.Aliases))
+		seen := make(map[string]struct{}, 1+len(spec.Aliases))
+		add := func(v string) {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				return
+			}
+			key := strings.ToLower(v)
+			if _, dup := seen[key]; dup {
+				return
+			}
+			seen[key] = struct{}{}
+			preds = append(preds, asyncmediatask.ModelEqualFold(v))
+		}
+		add(spec.Name)
+		for _, alias := range spec.Aliases {
+			add(alias)
+		}
+		if len(preds) == 1 {
+			return preds[0]
+		}
+		if len(preds) > 1 {
+			return asyncmediatask.Or(preds...)
+		}
+	}
+	return asyncmediatask.ModelEqualFold(model)
 }
 
 func cloneAsyncMediaArtifacts(in []domain.AsyncMediaArtifact) []domain.AsyncMediaArtifact {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,14 +81,15 @@ var (
 
 // AsyncMediaSubmitInput 描述提交异步视频/音频/图片任务所需的上下文参数。
 type AsyncMediaSubmitInput struct {
-	UserID          int64
-	APIKeyID        int64
-	GroupID         *int64
-	Group           *Group
-	RateMultiplier  float64
-	IdempotencyKey  string
-	RequestEndpoint string
-	RawBody         []byte
+	UserID                  int64
+	APIKeyID                int64
+	GroupID                 *int64
+	Group                   *Group
+	RateMultiplier          float64
+	IdempotencyKey          string
+	RequestEndpoint         string
+	RequiredUpstreamAdapter string
+	RawBody                 []byte
 }
 
 // AsyncMediaUpstreamError 封装上游返回的非 2xx 错误信息，便于网关层透传合理状态码与错误消息。
@@ -438,7 +440,15 @@ func (s *AsyncMediaGatewayService) SubmitVideo(ctx context.Context, input AsyncM
 		return nil, err
 	}
 
-	account, asyncCfg, err := s.selectAsyncAccount(ctx, input.GroupID, PlatformAsyncVideo, parsed.Model)
+	requiredAdapter := strings.ToLower(strings.TrimSpace(input.RequiredUpstreamAdapter))
+	if requiredAdapter == AsyncVideoUpstreamAdapterNewtoken && !IsNewtokenSeedanceModel(parsed.Model) {
+		return nil, newAsyncMediaValidationError(
+			"protocol_not_supported",
+			"Volcengine official protocol (/api/v3/contents/generations/tasks) is only supported for Seedance official-relay groups; please use POST /v1/videos instead",
+		)
+	}
+
+	account, asyncCfg, err := s.selectAsyncAccount(ctx, input.GroupID, PlatformAsyncVideo, parsed.Model, requiredAdapter, parsed.Resolution)
 	if err != nil {
 		return nil, err
 	}
@@ -688,7 +698,7 @@ func (s *AsyncMediaGatewayService) SubmitAudio(ctx context.Context, input AsyncM
 		return nil, err
 	}
 
-	account, asyncCfg, err := s.selectAsyncAccount(ctx, input.GroupID, PlatformAsyncAudio, parsed.Model)
+	account, asyncCfg, err := s.selectAsyncAccount(ctx, input.GroupID, PlatformAsyncAudio, parsed.Model, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -812,7 +822,7 @@ func (s *AsyncMediaGatewayService) SubmitImage(ctx context.Context, input AsyncM
 		return nil, err
 	}
 
-	account, asyncCfg, err := s.selectAsyncAccount(ctx, input.GroupID, PlatformAsyncImage, parsed.Model)
+	account, asyncCfg, err := s.selectAsyncAccount(ctx, input.GroupID, PlatformAsyncImage, parsed.Model, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -1992,6 +2002,8 @@ func (s *AsyncMediaGatewayService) selectAsyncAccount(
 	groupID *int64,
 	platform string,
 	requestedModel string,
+	requiredAdapter string,
+	requiredResolution string,
 ) (*Account, *AsyncAccountConfig, error) {
 	var accounts []Account
 	var err error
@@ -2004,7 +2016,8 @@ func (s *AsyncMediaGatewayService) selectAsyncAccount(
 		return nil, nil, err
 	}
 
-	candidates := make([]*Account, 0, len(accounts))
+	requiredAdapter = strings.ToLower(strings.TrimSpace(requiredAdapter))
+	modelCandidates := make([]*Account, 0, len(accounts))
 	for i := range accounts {
 		acc := accounts[i]
 		if !acc.IsSchedulable() {
@@ -2019,12 +2032,53 @@ func (s *AsyncMediaGatewayService) selectAsyncAccount(
 		if !acc.IsModelSupported(requestedModel) {
 			continue
 		}
+		if requiredAdapter != "" {
+			cfg, cfgErr := GetAsyncAccountConfig(&acc)
+			if cfgErr != nil || cfg == nil || cfg.EffectiveUpstreamAdapter() != requiredAdapter {
+				continue
+			}
+		}
 		accCopy := acc
-		candidates = append(candidates, &accCopy)
+		modelCandidates = append(modelCandidates, &accCopy)
 	}
 
-	if len(candidates) == 0 {
+	if len(modelCandidates) == 0 {
+		if requiredAdapter == AsyncVideoUpstreamAdapterNewtoken {
+			return nil, nil, newAsyncMediaValidationError(
+				"protocol_not_supported",
+				"Volcengine official protocol (/api/v3/contents/generations/tasks) is only available for Seedance official-relay groups; please switch to a Seedance official-relay group or use POST /v1/videos",
+			)
+		}
 		return nil, nil, ErrAsyncMediaNoAvailableAccount
+	}
+
+	candidates := modelCandidates
+	requiredResolution = strings.ToLower(strings.TrimSpace(requiredResolution))
+	if platform == PlatformAsyncVideo && requiredResolution != "" {
+		resolutionCandidates := make([]*Account, 0, len(modelCandidates))
+		for _, acc := range modelCandidates {
+			if acc.IsAsyncModelResolutionSupported(requestedModel, requiredResolution) {
+				resolutionCandidates = append(resolutionCandidates, acc)
+			}
+		}
+		if len(resolutionCandidates) == 0 {
+			canonicalModel := CanonicalizeAsyncModelName(requestedModel)
+			if canonicalModel == "" {
+				canonicalModel = strings.TrimSpace(requestedModel)
+			}
+			enabledResolutions := unionAsyncAccountModelResolutions(canonicalModel, modelCandidates)
+			if len(enabledResolutions) > 0 {
+				return nil, nil, newAsyncMediaValidationError(
+					"invalid_resolution",
+					"该分组不支持此分辨率（模型 %s 不支持 %s，当前分组支持：%s）",
+					canonicalModel,
+					requiredResolution,
+					strings.Join(enabledResolutions, ", "),
+				)
+			}
+			return nil, nil, newAsyncMediaValidationError("invalid_resolution", "该分组不支持此分辨率")
+		}
+		candidates = resolutionCandidates
 	}
 
 	// 按优先级升序挑选最高优先级桶，桶内结合 LastUsedAt 升序与原子轮询实现负载均衡。
@@ -2715,7 +2769,11 @@ func buildNormalizedVideoContent(root gjson.Result, parsed *ParsedAsyncVideoRequ
 				if u == "" {
 					continue
 				}
-				switch role {
+				effectiveRole := role
+				if effectiveRole == "" && parsed != nil && slices.Contains(parsed.FirstFrameURLs, u) {
+					effectiveRole = "first_frame"
+				}
+				switch effectiveRole {
 				case "first_frame", "firstframe", "first_image", "firstimage":
 					if _, dup := seenFirstFrame[u]; dup {
 						continue

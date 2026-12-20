@@ -752,6 +752,7 @@ func ParseAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, error) {
 		prompts = append(prompts, p)
 	}
 
+	var unroledContentImageURLs []string
 	// Parse content[] array (Ark / MAI multimodal format).
 	if content := root.Get("content"); content.Exists() && content.IsArray() {
 		for _, item := range content.Array() {
@@ -772,6 +773,8 @@ func ParseAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, error) {
 					req.FirstFrameURLs = append(req.FirstFrameURLs, u)
 				case "last_frame", "lastframe", "last_image", "lastimage":
 					req.LastFrameURLs = append(req.LastFrameURLs, u)
+				case "":
+					unroledContentImageURLs = append(unroledContentImageURLs, u)
 				default:
 					req.ReferenceImageURLs = append(req.ReferenceImageURLs, u)
 				}
@@ -822,6 +825,19 @@ func ParseAsyncVideoRequest(body []byte) (*ParsedAsyncVideoRequest, error) {
 	req.ReferenceImageURLs = dedupeNonEmptyStrings(req.ReferenceImageURLs)
 	req.ReferenceVideoURLs = dedupeNonEmptyStrings(req.ReferenceVideoURLs)
 	req.ReferenceAudioURLs = dedupeNonEmptyStrings(req.ReferenceAudioURLs)
+
+	unroledContentImageURLs = dedupeNonEmptyStrings(unroledContentImageURLs)
+	if len(unroledContentImageURLs) == 1 &&
+		len(req.FirstFrameURLs) == 0 &&
+		len(req.ReferenceImageURLs) == 0 &&
+		len(req.ReferenceVideoURLs) == 0 &&
+		len(req.ReferenceAudioURLs) == 0 {
+		// 火山官方图生视频习惯：content[] 中仅传 1 张未显式指定 role 的图片（可配对 last_frame）时，
+		// 默认视为首帧 first_frame；存在多张图或伴随参考素材时归入 reference_image。
+		req.FirstFrameURLs = append(req.FirstFrameURLs, unroledContentImageURLs[0])
+	} else if len(unroledContentImageURLs) > 0 {
+		req.ReferenceImageURLs = dedupeNonEmptyStrings(append(req.ReferenceImageURLs, unroledContentImageURLs...))
+	}
 
 	req.HasVideoInput = len(req.ReferenceVideoURLs) > 0
 	req.HasFirstOrLastFrame = len(req.FirstFrameURLs) > 0 || len(req.LastFrameURLs) > 0

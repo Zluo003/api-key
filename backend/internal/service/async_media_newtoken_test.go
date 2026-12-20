@@ -679,4 +679,184 @@ func TestNewtokenSeedancePerTokenEndToEndLifecycle(t *testing.T) {
 		require.Equal(t, "task_draft_owned_by_77", otherDraftID)
 		require.False(t, strings.Contains(otherDraftID, "ultra480_draft_real_77"))
 	})
+
+	t.Run("official_content_draft_task_and_single_unroled_image_and_required_adapter_routing", func(t *testing.T) {
+		taskRepo := newMemAsyncMediaTaskRepo()
+		billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{userID: 500.0})
+		_, err := taskRepo.Create(ctx, &AsyncMediaTask{
+			TaskID:         "amv_local_draft_01",
+			UpstreamTaskID: "cgt-upstream-draft-480p",
+			MediaType:      AsyncMediaTypeVideo,
+			Platform:       PlatformAsyncVideo,
+			Model:          "seedance-2.5",
+			UpstreamModel:  "doubao-seedance-2-5-260628",
+			UserID:         userID,
+			Status:         AsyncTaskStatusCompleted,
+		})
+		require.NoError(t, err)
+
+		// 混合分组：优先级更高的 default 账号 (Priority=1) 与 newtoken 账号 (Priority=10)
+		defaultAcc := &Account{
+			ID:          610,
+			Name:        "default-high-priority",
+			Platform:    PlatformAsyncVideo,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    1,
+			Credentials: map[string]any{"api_key": "sk-default", "base_url": "https://api.default.example.com"},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"upstream_adapter": AsyncVideoUpstreamAdapterDefault,
+				},
+			},
+		}
+		newtokenAcc := &Account{
+			ID:          611,
+			Name:        "newtoken-low-priority",
+			Platform:    PlatformAsyncVideo,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    10,
+			Credentials: map[string]any{"api_key": "sk-nt-only", "base_url": "https://api.official.example.com"},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"upstream_adapter": AsyncVideoUpstreamAdapterNewtoken,
+				},
+			},
+		}
+		mixedAccRepo := newFakeAsyncAccountRepo(defaultAcc, newtokenAcc)
+		defaultOnlyAccRepo := newFakeAsyncAccountRepo(defaultAcc)
+		groupRepo := &fakeAsyncGroupRepo{
+			groups: map[int64]*Group{
+				groupID: {
+					ID:             groupID,
+					Platform:       PlatformAsyncVideo,
+					RateMultiplier: 1.0,
+					AsyncPricingConfig: &AsyncGroupPricingConfig{
+						VideoModelPrices: map[string]*AsyncVideoPricing{
+							"seedance-2.5": {
+								BillingMode:                            VideoBillingModePerToken,
+								WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(50),
+							},
+							"seedance-2.6": {
+								BillingMode:                            VideoBillingModePerToken,
+								WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(50),
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var sentURLs []string
+		var sentPayloads []map[string]any
+		upstream := &fakeHTTPUpstream{
+			doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+				sentURLs = append(sentURLs, req.URL.String())
+				b, _ := io.ReadAll(req.Body)
+				var m map[string]any
+				_ = json.Unmarshal(b, &m)
+				sentPayloads = append(sentPayloads, m)
+				return ntRawJSONResponse(http.StatusOK, `{"id":"cgt-up-001","status":"queued"}`), nil
+			},
+		}
+
+		mixedSvc := NewAsyncMediaGatewayService(taskRepo, billingRepo, nil, nil, mixedAccRepo, groupRepo, nil, nil, nil, upstream, nil)
+
+		// 1. 混合分组下 RequiredUpstreamAdapter=newtoken 跳过更高优先级 default 账号，精准路由至 newtoken 账号；
+		//    同时验证火山官方纯 content[].draft_task (无 text) 转换 amv_local_draft_01 -> cgt-upstream-draft-480p。
+		createdDraft, err := mixedSvc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID:                  userID,
+			APIKeyID:                1,
+			GroupID:                 &groupID,
+			RateMultiplier:          1.0,
+			RequestEndpoint:         "/api/v3/contents/generations/tasks",
+			RequiredUpstreamAdapter: AsyncVideoUpstreamAdapterNewtoken,
+			RawBody: []byte(`{
+				"model": "doubao-seedance-2-5-260628",
+				"content": [{"type": "draft_task", "draft_task": {"id": "amv_local_draft_01"}}],
+				"resolution": "1080p"
+			}`),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, createdDraft.AccountID)
+		require.Equal(t, int64(611), *createdDraft.AccountID)
+		require.Len(t, sentURLs, 1)
+		require.Equal(t, "https://api.official.example.com/api/v3/contents/generations/tasks", sentURLs[0])
+		draftContent := ntMustSlice(t, sentPayloads[0]["content"])
+		require.Len(t, draftContent, 1)
+		require.Equal(t, "draft_task", ntMustMap(t, draftContent[0])["type"])
+		require.Equal(t, "cgt-upstream-draft-480p", ntMustMap(t, ntMustMap(t, draftContent[0])["draft_task"])["id"])
+
+		// 2. 单图未设 role 的火山官方请求：规范化为单条 role=first_frame，绝不重复追加图片项。
+		_, err = mixedSvc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID:                  userID,
+			APIKeyID:                1,
+			GroupID:                 &groupID,
+			RateMultiplier:          1.0,
+			RequestEndpoint:         "/api/v3/contents/generations/tasks",
+			RequiredUpstreamAdapter: AsyncVideoUpstreamAdapterNewtoken,
+			RawBody: []byte(`{
+				"model": "doubao-seedance-2-6-261215",
+				"content": [
+					{"type": "text", "text": "pan right"},
+					{"type": "image_url", "image_url": {"url": "https://cdn.example.com/frame1.jpg"}}
+				],
+				"resolution": "720p",
+				"duration": 5
+			}`),
+		})
+		require.NoError(t, err)
+		require.Len(t, sentPayloads, 2)
+		imgContent := ntMustSlice(t, sentPayloads[1]["content"])
+		require.Len(t, imgContent, 2, "single unroled image must not be duplicated")
+		imgItem := ntMustMap(t, imgContent[1])
+		require.Equal(t, "image_url", imgItem["type"])
+		require.Equal(t, "first_frame", imgItem["role"])
+		require.Equal(t, "https://cdn.example.com/frame1.jpg", ntMustMap(t, imgItem["image_url"])["url"])
+
+		// 3. 非 Seedance 模型（happywan / muse-video-2.0）使用 RequiredUpstreamAdapter=newtoken 直接返回 400 protocol_not_supported。
+		for _, badModel := range []string{"happywan", "muse-video-2.0"} {
+			_, err = mixedSvc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+				UserID:                  userID,
+				APIKeyID:                1,
+				GroupID:                 &groupID,
+				RateMultiplier:          1.0,
+				RequestEndpoint:         "/api/v3/contents/generations/tasks",
+				RequiredUpstreamAdapter: AsyncVideoUpstreamAdapterNewtoken,
+				RawBody:                 []byte(`{"model":"` + badModel + `","prompt":"test","resolution":"720p","duration":5}`),
+			})
+			var valErr *AsyncMediaValidationError
+			require.ErrorAs(t, err, &valErr, badModel)
+			require.Equal(t, "protocol_not_supported", valErr.Code, badModel)
+			lowerMsg := strings.ToLower(valErr.Message)
+			require.NotContains(t, lowerMsg, "newtoken")
+			require.NotContains(t, lowerMsg, "maitoken")
+			require.NotContains(t, lowerMsg, "oairegbox")
+			require.NotContains(t, lowerMsg, "upstream_adapter")
+		}
+
+		// 4. 仅含 default 账号的分组，即使请求 Seedance 模型，设置 RequiredUpstreamAdapter=newtoken 也返回 400 protocol_not_supported 且不泄露内部信息。
+		defaultOnlySvc := NewAsyncMediaGatewayService(taskRepo, billingRepo, nil, nil, defaultOnlyAccRepo, groupRepo, nil, nil, nil, upstream, nil)
+		_, err = defaultOnlySvc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID:                  userID,
+			APIKeyID:                1,
+			GroupID:                 &groupID,
+			RateMultiplier:          1.0,
+			RequestEndpoint:         "/api/v3/contents/generations/tasks",
+			RequiredUpstreamAdapter: AsyncVideoUpstreamAdapterNewtoken,
+			RawBody:                 []byte(`{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"test"}],"resolution":"720p"}`),
+		})
+		var valErr *AsyncMediaValidationError
+		require.ErrorAs(t, err, &valErr)
+		require.Equal(t, "protocol_not_supported", valErr.Code)
+		lowerMsg := strings.ToLower(valErr.Message)
+		require.NotContains(t, lowerMsg, "newtoken")
+		require.NotContains(t, lowerMsg, "maitoken")
+		require.NotContains(t, lowerMsg, "oairegbox")
+		require.NotContains(t, lowerMsg, "upstream_adapter")
+		require.Len(t, sentURLs, 2, "rejected protocol_not_supported must never call upstream")
+	})
 }

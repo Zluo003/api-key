@@ -35,7 +35,6 @@ func GroupModelAllowlist() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		allowlist := apiKey.Group.ModelAllowlist
 		if c.Request == nil {
 			c.Next()
 			return
@@ -72,7 +71,7 @@ func GroupModelAllowlist() gin.HandlerFunc {
 
 		blocked := ""
 		for _, candidate := range models {
-			if !allowlist.Allows(candidate) {
+			if !groupModelAllowlistAllows(apiKey.Group, candidate) {
 				blocked = candidate
 				break
 			}
@@ -87,6 +86,26 @@ func GroupModelAllowlist() gin.HandlerFunc {
 		groupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, fmt.Sprintf("Model %q is not available for this group", blocked))
 		c.Abort()
 	}
+}
+
+// groupModelAllowlistAllows 判断候选模型名是否被分组模型白名单放行。
+// 对异步多模态平台（async_video / async_audio / async_image），除直接匹配原始模型名外，
+// 若归一化后的标准模型名（例如 doubao-seedance-2-6-261215 -> seedance-2.6）命中白名单，同样放行。
+func groupModelAllowlistAllows(group *service.Group, candidate string) bool {
+	if group == nil {
+		return true
+	}
+	allowlist := group.ModelAllowlist
+	if allowlist.Allows(candidate) {
+		return true
+	}
+	switch group.Platform {
+	case service.PlatformAsyncVideo, service.PlatformAsyncAudio, service.PlatformAsyncImage:
+		if canonical := service.CanonicalizeAsyncModelName(candidate); canonical != "" && allowlist.Allows(canonical) {
+			return true
+		}
+	}
+	return false
 }
 
 // isResponsesWebSocketRoute 判断当前请求是否命中 OpenAI Responses WebSocket
