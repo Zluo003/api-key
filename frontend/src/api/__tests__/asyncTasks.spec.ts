@@ -77,12 +77,21 @@ describe('asyncTasks API', () => {
     await adminAsyncTasksAPI.syncTask('task/2')
     expect(apiClientMocks.post).toHaveBeenCalledWith('/admin/async-tasks/task%2F2/sync')
 
-    await getAsyncMediaSettings()
+    apiClientMocks.get.mockResolvedValueOnce({
+      data: {
+        global_artifact_delivery_mode: 'oss_mirror',
+        oss_enabled: true,
+        oss_direct_upload_enabled: false,
+      },
+    })
+    const settings = await getAsyncMediaSettings()
     expect(apiClientMocks.get).toHaveBeenCalledWith('/admin/settings/async-media')
+    expect(settings.oss_direct_upload_enabled).toBe(false)
 
     await updateAsyncMediaSettings({
       global_artifact_delivery_mode: 'oss_mirror',
       oss_enabled: true,
+      oss_direct_upload_enabled: false,
       oss_region: 'cn-beijing',
       oss_presign_expiry_seconds: 600,
       oss_max_upload_bytes: ASYNC_MEDIA_MAX_UPLOAD_BYTES,
@@ -91,10 +100,30 @@ describe('asyncTasks API', () => {
     expect(apiClientMocks.put).toHaveBeenCalledWith('/admin/settings/async-media', {
       global_artifact_delivery_mode: 'oss_mirror',
       oss_enabled: true,
+      oss_direct_upload_enabled: false,
       oss_region: 'cn-beijing',
       oss_presign_expiry_seconds: 600,
       oss_max_upload_bytes: ASYNC_MEDIA_MAX_UPLOAD_BYTES,
       oss_require_sts: false,
+    })
+
+    await updateAsyncMediaSettings({
+      global_artifact_delivery_mode: 'oss_mirror',
+      oss_enabled: true,
+      oss_direct_upload_enabled: true,
+      oss_region: 'cn-beijing',
+      oss_presign_expiry_seconds: 600,
+      oss_max_upload_bytes: ASYNC_MEDIA_MAX_UPLOAD_BYTES,
+      oss_require_sts: true,
+    })
+    expect(apiClientMocks.put).toHaveBeenLastCalledWith('/admin/settings/async-media', {
+      global_artifact_delivery_mode: 'oss_mirror',
+      oss_enabled: true,
+      oss_direct_upload_enabled: true,
+      oss_region: 'cn-beijing',
+      oss_presign_expiry_seconds: 600,
+      oss_max_upload_bytes: ASYNC_MEDIA_MAX_UPLOAD_BYTES,
+      oss_require_sts: true,
     })
 
     await testAsyncMediaOSS({ oss_region: 'cn-beijing' })

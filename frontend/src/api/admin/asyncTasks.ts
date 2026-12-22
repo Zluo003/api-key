@@ -20,6 +20,7 @@ export interface AdminAsyncMediaTaskListParams extends AsyncMediaTaskListParams 
 export interface AsyncMediaSettingsDTO {
   global_artifact_delivery_mode: GlobalArtifactDeliveryMode
   oss_enabled: boolean
+  oss_direct_upload_enabled: boolean
   oss_region: string
   oss_endpoint: string
   oss_endpoint_masked: string
@@ -53,6 +54,7 @@ export interface AsyncMediaSettingsDTO {
 export interface UpdateAsyncMediaSettingsPayload {
   global_artifact_delivery_mode: GlobalArtifactDeliveryMode
   oss_enabled: boolean
+  oss_direct_upload_enabled?: boolean
   oss_region: string
   oss_endpoint?: string
   oss_bucket?: string

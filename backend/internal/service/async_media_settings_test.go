@@ -94,6 +94,7 @@ func TestAsyncMediaSettings_DefaultsAndEncryptionGuard(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, AsyncArtifactDeliveryModePassthrough, dto.GlobalArtifactDeliveryMode)
 	require.False(t, dto.OSSEnabled)
+	require.False(t, dto.OSSDirectUploadEnabled)
 	require.Equal(t, DefaultAsyncMediaUploadPrefix, dto.OSSUploadPrefix)
 	require.Equal(t, DefaultAsyncMediaArtifactPrefix, dto.OSSArtifactPrefix)
 	require.Equal(t, DefaultAsyncMediaPresignExpirySeconds, dto.OSSPresignExpirySeconds)
@@ -337,6 +338,7 @@ func TestAsyncMediaSettings_AccelerateConfigEncryptClearMaskAndCompat(t *testing
 	require.NoError(t, err)
 	require.Equal(t, "https://oss-cn-hangzhou.aliyuncs.com", legacyDTO.OSSEndpoint)
 	require.Equal(t, "legacy-bucket-01", legacyDTO.OSSBucket)
+	require.False(t, legacyDTO.OSSDirectUploadEnabled)
 	require.False(t, legacyDTO.OSSAccelerateEndpointConfigured)
 	require.Empty(t, legacyDTO.OSSAccelerateEndpoint)
 	require.Empty(t, legacyDTO.OSSAccelerateEndpointMasked)
@@ -517,4 +519,91 @@ func TestAsyncMediaSettings_RejectsInvalidAccelerateURLs(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "https://accel-cdn.example.com/media-prefix", dto.OSSAcceleratePublicBaseURL)
+}
+
+func TestAsyncMediaSettings_DirectUploadToggleDefaultsAndPersistence(t *testing.T) {
+	ctx := t.Context()
+	svc, repo := newAsyncMediaSettingsFixture(true)
+
+	// 1. 默认配置 oss_direct_upload_enabled 为 false。
+	defDTO, err := svc.GetSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, defDTO.OSSDirectUploadEnabled)
+	defEff, err := svc.GetEffectiveConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, defEff.OSSDirectUploadEnabled)
+
+	// 2. 老数据 JSON 无 oss_direct_upload_enabled 字段时反序列化自动为 false。
+	legacyJSON := `{
+		"global_artifact_delivery_mode": "oss_mirror",
+		"oss_enabled": true,
+		"oss_region": "cn-hangzhou",
+		"oss_endpoint": "cipher::https://oss-cn-hangzhou.aliyuncs.com",
+		"oss_bucket": "cipher::legacy-direct-bucket",
+		"oss_access_key_id": "cipher::LTAI5tLegacyAK001",
+		"oss_access_key_secret": "cipher::LegacySK001"
+	}`
+	require.NoError(t, repo.Set(ctx, SettingKeyAsyncMediaConfig, legacyJSON))
+	svc.Invalidate()
+
+	legacyDTO, err := svc.GetSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, legacyDTO.OSSEnabled)
+	require.False(t, legacyDTO.OSSDirectUploadEnabled)
+
+	// 3. 生产最常见组合：oss_enabled=true 且 oss_direct_upload_enabled=false 正常保存持久化。
+	dtoMirrorOnly, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     false,
+		OSSRegion:                  "cn-hangzhou",
+	})
+	require.NoError(t, err)
+	require.True(t, dtoMirrorOnly.OSSEnabled)
+	require.False(t, dtoMirrorOnly.OSSDirectUploadEnabled)
+
+	effMirrorOnly, err := svc.GetEffectiveConfig(ctx)
+	require.NoError(t, err)
+	require.True(t, effMirrorOnly.OSSEnabled)
+	require.False(t, effMirrorOnly.OSSDirectUploadEnabled)
+
+	// 4. 开启 oss_direct_upload_enabled=true 后往返持久化生效，再关闭恢复 false。
+	dtoEnabled, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     true,
+		OSSRegion:                  "cn-hangzhou",
+	})
+	require.NoError(t, err)
+	require.True(t, dtoEnabled.OSSDirectUploadEnabled)
+
+	svc.Invalidate()
+	reloaded, err := svc.GetSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, reloaded.OSSDirectUploadEnabled)
+
+	var stored AsyncMediaConfig
+	require.NoError(t, json.Unmarshal([]byte(repo.rawValue(SettingKeyAsyncMediaConfig)), &stored))
+	require.True(t, stored.OSSDirectUploadEnabled)
+
+	// 5. oss_enabled=false 时无论 oss_direct_upload_enabled=false 还是 true 均允许正常保存。
+	dtoDisabledAll, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModePassthrough,
+		OSSEnabled:                 false,
+		OSSDirectUploadEnabled:     false,
+		OSSRegion:                  "cn-hangzhou",
+	})
+	require.NoError(t, err)
+	require.False(t, dtoDisabledAll.OSSEnabled)
+	require.False(t, dtoDisabledAll.OSSDirectUploadEnabled)
+
+	dtoOSSOffDirectOn, err := svc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModePassthrough,
+		OSSEnabled:                 false,
+		OSSDirectUploadEnabled:     true,
+		OSSRegion:                  "cn-hangzhou",
+	})
+	require.NoError(t, err)
+	require.False(t, dtoOSSOffDirectOn.OSSEnabled)
+	require.True(t, dtoOSSOffDirectOn.OSSDirectUploadEnabled)
 }

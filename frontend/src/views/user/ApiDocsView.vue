@@ -944,276 +944,58 @@
             </div>
           </section>
 
-          <!-- Integrated OSS Reference Media Direct Upload + Task Submission Workflow (Async Only) -->
+          <!-- Public Reference Media URL Guidelines (Async Only) -->
           <section
             v-if="!currentDoc.isSync"
-            data-testid="api-docs-oss-workflow"
+            data-testid="api-docs-ref-url-guide"
             class="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-900 md:p-6"
           >
             <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">
-                <Icon name="cloud" size="sm" class="text-primary-600 dark:text-primary-400" />
+                <Icon name="link" size="sm" class="text-primary-600 dark:text-primary-400" />
                 <h2 class="text-base font-semibold text-gray-900 dark:text-white">
-                  {{ t('apiDocs.sections.ossTitle') }}
+                  {{ t('apiDocs.sections.refUrlTitle') }}
                 </h2>
               </div>
               <span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
-                {{ t('apiDocs.sections.ossBadge') }}
+                {{ t('apiDocs.sections.refUrlBadge') }}
               </span>
             </div>
             <p class="mb-4 text-xs leading-relaxed text-gray-600 dark:text-gray-300">
-              {{ t('apiDocs.sections.ossDesc') }}
+              {{ t('apiDocs.sections.refUrlDesc') }}
             </p>
 
-            <!-- 4-Step Pipeline Pill Bar -->
-            <div class="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <!-- 3-Step Pipeline Pill Bar -->
+            <div class="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
               <div class="rounded-xl border border-primary-200/70 bg-primary-50/50 px-3 py-2 text-center text-xs font-semibold text-primary-800 dark:border-primary-800/50 dark:bg-primary-900/20 dark:text-primary-200">
-                {{ t('apiDocs.sections.ossFlowStep1') }}
+                {{ t('apiDocs.sections.refUrlStep1') }}
               </div>
               <div class="rounded-xl border border-primary-200/70 bg-primary-50/50 px-3 py-2 text-center text-xs font-semibold text-primary-800 dark:border-primary-800/50 dark:bg-primary-900/20 dark:text-primary-200">
-                {{ t('apiDocs.sections.ossFlowStep2') }}
+                {{ t('apiDocs.sections.refUrlStep2') }}
               </div>
               <div class="rounded-xl border border-primary-200/70 bg-primary-50/50 px-3 py-2 text-center text-xs font-semibold text-primary-800 dark:border-primary-800/50 dark:bg-primary-900/20 dark:text-primary-200">
-                {{ t('apiDocs.sections.ossFlowStep3') }}
-              </div>
-              <div class="rounded-xl border border-primary-200/70 bg-primary-50/50 px-3 py-2 text-center text-xs font-semibold text-primary-800 dark:border-primary-800/50 dark:bg-primary-900/20 dark:text-primary-200">
-                {{ t('apiDocs.sections.ossFlowStep4') }}
+                {{ t('apiDocs.sections.refUrlStep3') }}
               </div>
             </div>
 
-            <!-- End-to-End Integrated Code Tabs (cURL / Python / TypeScript) -->
-            <div class="mb-5 overflow-hidden rounded-xl border border-gray-200 dark:border-dark-700">
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 dark:border-dark-700 dark:bg-dark-800">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="text-xs font-semibold text-gray-700 dark:text-gray-200">
-                    {{ t('apiDocs.sections.ossIntegratedCodeTitle') }}
-                  </span>
-                  <div class="inline-flex rounded-lg bg-gray-200/70 p-0.5 dark:bg-dark-900">
-                    <button
-                      type="button"
-                      data-testid="api-docs-oss-lang-curl"
-                      :class="[
-                        'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                        ossCodeLang === 'curl'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
-                          : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-                      ]"
-                      @click="ossCodeLang = 'curl'"
-                    >
-                      cURL
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="api-docs-oss-lang-python"
-                      :class="[
-                        'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                        ossCodeLang === 'python'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
-                          : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-                      ]"
-                      @click="ossCodeLang = 'python'"
-                    >
-                      Python
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="api-docs-oss-lang-ts"
-                      :class="[
-                        'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                        ossCodeLang === 'ts'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
-                          : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-                      ]"
-                      @click="ossCodeLang = 'ts'"
-                    >
-                      TypeScript / Browser
-                    </button>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-200/70 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-dark-700 dark:hover:text-white"
-                  @click="copyCode(activeOssSnippet)"
-                >
-                  <Icon name="copy" size="xs" />
-                  <span>{{ t('apiDocs.sections.copyCode') }}</span>
-                </button>
-              </div>
-              <pre
-                data-testid="api-docs-oss-code-block"
-                class="overflow-x-auto bg-gray-950 p-4 font-mono text-xs leading-relaxed text-gray-100"
-              ><code>{{ activeOssSnippet }}</code></pre>
-            </div>
-
-            <!-- Presign Request Parameter Spec Table -->
-            <div class="mb-5">
-              <h3 class="mb-2.5 text-sm font-semibold text-gray-900 dark:text-white">
-                {{ t('apiDocs.sections.ossPresignParamsTitle') }}
+            <!-- Public Reference URL Notes -->
+            <div
+              data-testid="api-docs-ref-url-notes"
+              class="rounded-xl border border-amber-200/80 bg-amber-50/60 p-4 dark:border-amber-800/50 dark:bg-amber-900/15"
+            >
+              <h3 class="mb-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                {{ t('apiDocs.sections.refUrlNotesTitle') }}
               </h3>
-              <div class="overflow-x-auto" data-testid="api-docs-oss-params-table">
-                <table class="w-full min-w-[640px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
-                      <th class="py-2 pr-3 font-semibold">{{ t('apiDocs.sections.paramsColumns.name') }}</th>
-                      <th class="px-3 py-2 font-semibold">{{ t('apiDocs.sections.paramsColumns.type') }}</th>
-                      <th class="px-3 py-2 font-semibold">{{ t('apiDocs.sections.paramsColumns.required') }}</th>
-                      <th class="px-3 py-2 font-semibold">{{ t('apiDocs.sections.paramsColumns.defaultValue') }}</th>
-                      <th class="py-2 pl-3 font-semibold">{{ t('apiDocs.sections.paramsColumns.description') }}</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
-                    <tr v-for="param in OSS_PRESIGN_REQUEST_PARAMS" :key="param.name">
-                      <td class="whitespace-nowrap py-2 pr-3 align-top font-mono font-semibold text-gray-900 dark:text-white">
-                        {{ param.name }}
-                      </td>
-                      <td class="whitespace-nowrap px-3 py-2 align-top">
-                        <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-dark-800 dark:text-gray-300">
-                          {{ param.type }}
-                        </span>
-                      </td>
-                      <td class="whitespace-nowrap px-3 py-2 align-top text-gray-700 dark:text-gray-300">
-                        {{ localized(param.required) }}
-                      </td>
-                      <td class="whitespace-nowrap px-3 py-2 align-top font-mono text-gray-500 dark:text-dark-400">
-                        {{ param.defaultValue || '—' }}
-                      </td>
-                      <td class="py-2 pl-3 align-top leading-relaxed text-gray-700 dark:text-gray-300">
-                        {{ localized(param.description) }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+              <ul class="list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-amber-900/90 dark:text-amber-200/90">
+                <li v-for="(note, idx) in PUBLIC_REFERENCE_URL_NOTES" :key="idx">
+                  {{ localized(note) }}
+                </li>
+              </ul>
             </div>
 
-            <!-- MIME Allowlist Table -->
-            <div class="mb-5">
-              <h3 class="mb-2.5 text-sm font-semibold text-gray-900 dark:text-white">
-                {{ t('apiDocs.sections.ossMimeTableTitle') }}
-              </h3>
-              <div class="overflow-x-auto" data-testid="api-docs-oss-mime-table">
-                <table class="w-full min-w-[560px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
-                      <th class="py-2 pr-3 font-semibold">{{ t('apiDocs.sections.ossMimeColumns.mediaType') }}</th>
-                      <th class="px-3 py-2 font-semibold">{{ t('apiDocs.sections.ossMimeColumns.mimes') }}</th>
-                      <th class="py-2 pl-3 font-semibold">{{ t('apiDocs.sections.ossMimeColumns.extensions') }}</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
-                    <tr v-for="row in OSS_MIME_WHITELIST" :key="row.mediaType">
-                      <td class="whitespace-nowrap py-2 pr-3 font-mono font-semibold text-gray-900 dark:text-white">
-                        {{ row.mediaType }}
-                      </td>
-                      <td class="px-3 py-2 font-mono text-[11px] text-gray-700 dark:text-gray-300">
-                        {{ row.mimes }}
-                      </td>
-                      <td class="py-2 pl-3 text-gray-600 dark:text-gray-300">
-                        {{ localized(row.extensions) }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- PUT vs POST (form_fields) Presign Response Examples -->
-            <div class="mb-5 overflow-hidden rounded-xl border border-gray-200 dark:border-dark-700">
-              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 dark:border-dark-700 dark:bg-dark-800">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="text-xs font-semibold text-gray-700 dark:text-gray-200">
-                    {{ t('apiDocs.sections.ossResponseTitle') }}
-                  </span>
-                  <div class="inline-flex rounded-lg bg-gray-200/70 p-0.5 dark:bg-dark-900">
-                    <button
-                      type="button"
-                      data-testid="api-docs-oss-resp-put"
-                      :class="[
-                        'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                        ossResponseMode === 'put'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
-                          : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-                      ]"
-                      @click="ossResponseMode = 'put'"
-                    >
-                      {{ t('apiDocs.sections.ossPutResponseTab') }}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="api-docs-oss-resp-post"
-                      :class="[
-                        'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                        ossResponseMode === 'post'
-                          ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white'
-                          : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-                      ]"
-                      @click="ossResponseMode = 'post'"
-                    >
-                      {{ t('apiDocs.sections.ossPostResponseTab') }}
-                    </button>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-200/70 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-dark-700 dark:hover:text-white"
-                  @click="copyCode(activeOssResponseExample)"
-                >
-                  <Icon name="copy" size="xs" />
-                  <span>{{ t('apiDocs.sections.copyCode') }}</span>
-                </button>
-              </div>
-              <div
-                v-if="ossResponseMode === 'post'"
-                class="border-b border-amber-200/70 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/50 dark:bg-amber-900/20 dark:text-amber-200"
-              >
-                {{ t('apiDocs.sections.ossPostFieldHint') }}
-              </div>
-              <pre
-                data-testid="api-docs-oss-resp-block"
-                class="overflow-x-auto bg-gray-950 p-4 font-mono text-xs leading-relaxed text-gray-100"
-              ><code>{{ activeOssResponseExample }}</code></pre>
-            </div>
-
-            <!-- Browser Direct-Upload Notes & OSS Bucket CORS Guidance -->
-            <div class="grid grid-cols-1 gap-4 xl:grid-cols-2">
-              <div class="rounded-xl border border-amber-200/80 bg-amber-50/60 p-4 dark:border-amber-800/50 dark:bg-amber-900/15">
-                <h3 class="mb-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
-                  {{ t('apiDocs.sections.ossBrowserNotesTitle') }}
-                </h3>
-                <ul class="list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-amber-900/90 dark:text-amber-200/90">
-                  <li v-for="(note, idx) in OSS_BROWSER_NOTES" :key="idx">
-                    {{ localized(note) }}
-                  </li>
-                </ul>
-              </div>
-
-              <div
-                class="rounded-xl border border-gray-200/80 bg-gray-50/60 p-4 dark:border-dark-700 dark:bg-dark-800/50"
-                data-testid="api-docs-oss-cors-table"
-              >
-                <h3 class="mb-2 text-xs font-semibold text-gray-900 dark:text-white">
-                  {{ t('apiDocs.sections.ossCorsTitle') }}
-                </h3>
-                <table class="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
-                      <th class="py-1.5 pr-3 font-semibold">{{ t('apiDocs.sections.ossCorsColumns.item') }}</th>
-                      <th class="py-1.5 pl-3 font-semibold">{{ t('apiDocs.sections.ossCorsColumns.value') }}</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-gray-200/60 dark:divide-dark-700/60">
-                    <tr v-for="rule in OSS_CORS_RULES" :key="rule.item">
-                      <td class="whitespace-nowrap py-1.5 pr-3 font-mono font-semibold text-gray-900 dark:text-white">
-                        {{ rule.item }}
-                      </td>
-                      <td class="py-1.5 pl-3 text-gray-700 dark:text-gray-300">
-                        {{ localized(rule.value) }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <p class="mt-3 text-xs leading-relaxed text-gray-500 dark:text-dark-400">
+              {{ t('apiDocs.sections.refUrlExamplesTip') }}
+            </p>
           </section>
 
           <!-- Model Specs Matrix & Billing Rules -->
@@ -1822,17 +1604,9 @@ import { SEED_AUDIO_VOICES, SEED_AUDIO_VOICE_COUNT } from '@/data/seedAudioVoice
 import {
   ASYNC_MODEL_DOCS,
   DEFAULT_DOC_BASE_URL,
-  OSS_BROWSER_NOTES,
-  OSS_CORS_RULES,
-  OSS_MIME_WHITELIST,
-  OSS_PRESIGN_POST_RESPONSE_EXAMPLE,
-  OSS_PRESIGN_REQUEST_PARAMS,
-  OSS_PRESIGN_RESPONSE_EXAMPLE,
+  PUBLIC_REFERENCE_URL_NOTES,
   UNIFIED_TASK_ENVELOPE_ROWS,
   VIDEO_RESOLUTION_ORDER,
-  buildIntegratedUploadCurl,
-  buildIntegratedUploadPython,
-  buildIntegratedUploadTypeScript,
   buildVolcengineModelPriceLines,
   downloadModelDocMarkdown,
   extractLiveModelGroupPrices,
@@ -2139,11 +1913,9 @@ function buildVideoPriceRows(gp: LiveModelGroupPrice) {
   })
 }
 
-// ── Code Examples & Integrated OSS Upload State ──
+// ── Code Examples State ──
 const selectedScenarioId = ref<string>(currentDoc.value.scenarios[0]?.id ?? '')
 const codeLang = ref<'curl' | 'python' | 'ts'>('curl')
-const ossCodeLang = ref<'curl' | 'python' | 'ts'>('curl')
-const ossResponseMode = ref<'put' | 'post'>('put')
 
 watch(
   () => currentDoc.value.id,
@@ -2174,20 +1946,6 @@ const activeScenarioCode = computed(() => {
   }
   return activeScenario.value.buildCurl(effectiveBaseUrl.value)
 })
-
-const activeOssSnippet = computed(() => {
-  if (ossCodeLang.value === 'python') {
-    return buildIntegratedUploadPython(currentDoc.value, effectiveBaseUrl.value)
-  }
-  if (ossCodeLang.value === 'ts') {
-    return buildIntegratedUploadTypeScript(currentDoc.value, effectiveBaseUrl.value)
-  }
-  return buildIntegratedUploadCurl(currentDoc.value, effectiveBaseUrl.value)
-})
-
-const activeOssResponseExample = computed(() =>
-  ossResponseMode.value === 'post' ? OSS_PRESIGN_POST_RESPONSE_EXAMPLE : OSS_PRESIGN_RESPONSE_EXAMPLE
-)
 
 // ── Seed Audio 1.5 Voice Search ──
 const voiceSearch = ref('')

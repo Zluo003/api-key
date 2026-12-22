@@ -52,6 +52,7 @@ function createSampleDTO(overrides: Partial<AsyncMediaSettingsDTO> = {}): AsyncM
   return {
     global_artifact_delivery_mode: 'passthrough',
     oss_enabled: true,
+    oss_direct_upload_enabled: false,
     oss_region: 'cn-hangzhou',
     oss_endpoint: 'https://oss-cn-hangzhou.aliyuncs.com',
     oss_endpoint_masked: 'oss-cn-h***aliyuncs.com',
@@ -304,6 +305,7 @@ describe('AsyncMediaSettingsCard', () => {
     expect(mocks.updateAsyncMediaSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         global_artifact_delivery_mode: 'oss_mirror',
+        oss_direct_upload_enabled: false,
         oss_endpoint: 'https://oss-cn-hangzhou.aliyuncs.com',
         oss_bucket: 'my-media-bkt',
         oss_access_key_id: '',
@@ -484,5 +486,130 @@ describe('AsyncMediaSettingsCard', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="async-media-test-accelerate-badge"]').exists()).toBe(false)
+  })
+
+  it('defaults oss_direct_upload_enabled to false with anti-abuse guidance while preserving direct upload parameter fields', async () => {
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const section = wrapper.get('[data-testid="async-media-oss-direct-upload-section"]')
+    const toggle = wrapper.get('[data-testid="async-media-oss-direct-upload-toggle"]')
+    const badge = wrapper.get('[data-testid="async-media-oss-direct-upload-status-badge"]')
+
+    expect((toggle.element as HTMLInputElement).checked).toBe(false)
+    expect(badge.text()).toContain('默认关闭（推荐防滥用）')
+    expect(section.text()).toContain('/v1/media/upload-presign')
+    expect(section.text()).toContain('/v1/uploads/presign')
+    expect(section.text()).toContain('403')
+    expect(section.text()).toContain('oss_mirror')
+
+    // Direct upload parameters remain visible and populated even while direct upload is disabled
+    expect(
+      (wrapper.get('[data-testid="async-media-upload-prefix"]').element as HTMLInputElement).value
+    ).toBe('async-inputs')
+    expect(
+      (wrapper.get('[data-testid="async-media-presign-expiry"]').element as HTMLInputElement).value
+    ).toBe('600')
+    expect(
+      (wrapper.get('[data-testid="async-media-max-upload-mb"]').element as HTMLInputElement).value
+    ).toBe('50')
+    expect(wrapper.find('[data-testid="async-media-upload-prefix-inactive-hint"]').exists()).toBe(
+      true
+    )
+    expect(wrapper.find('[data-testid="async-media-presign-expiry-inactive-hint"]').exists()).toBe(
+      true
+    )
+    expect(wrapper.find('[data-testid="async-media-max-upload-mb-inactive-hint"]').exists()).toBe(
+      true
+    )
+  })
+
+  it('echoes oss_direct_upload_enabled when server returns true and defaults to false when omitted', async () => {
+    mocks.getAsyncMediaSettings.mockResolvedValueOnce(
+      createSampleDTO({ oss_direct_upload_enabled: true })
+    )
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    expect(
+      (
+        wrapper.get('[data-testid="async-media-oss-direct-upload-toggle"]')
+          .element as HTMLInputElement
+      ).checked
+    ).toBe(true)
+    expect(
+      wrapper.get('[data-testid="async-media-oss-direct-upload-status-badge"]').text()
+    ).toContain('已开启')
+    expect(wrapper.find('[data-testid="async-media-upload-prefix-inactive-hint"]').exists()).toBe(
+      false
+    )
+    expect(wrapper.find('[data-testid="async-media-presign-expiry-inactive-hint"]').exists()).toBe(
+      false
+    )
+    expect(wrapper.find('[data-testid="async-media-max-upload-mb-inactive-hint"]').exists()).toBe(
+      false
+    )
+
+    // Legacy backend response without oss_direct_upload_enabled falls back safely to false
+    const legacyDTO = createSampleDTO()
+    delete (legacyDTO as Partial<AsyncMediaSettingsDTO>).oss_direct_upload_enabled
+    mocks.getAsyncMediaSettings.mockResolvedValueOnce(legacyDTO)
+
+    const legacyWrapper = mountCard()
+    await flushPromises()
+    expect(
+      (
+        legacyWrapper.get('[data-testid="async-media-oss-direct-upload-toggle"]')
+          .element as HTMLInputElement
+      ).checked
+    ).toBe(false)
+  })
+
+  it('toggles oss_direct_upload_enabled on and off and submits accurate boolean payload', async () => {
+    mocks.updateAsyncMediaSettings
+      .mockResolvedValueOnce(createSampleDTO({ oss_direct_upload_enabled: true }))
+      .mockResolvedValueOnce(createSampleDTO({ oss_direct_upload_enabled: false }))
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    // Turn ON and save
+    await wrapper.get('[data-testid="async-media-oss-direct-upload-toggle"]').setValue(true)
+    expect(
+      wrapper.get('[data-testid="async-media-oss-direct-upload-status-badge"]').text()
+    ).toContain('已开启')
+
+    await wrapper.get('[data-testid="async-media-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateAsyncMediaSettings).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        oss_direct_upload_enabled: true,
+        oss_upload_prefix: 'async-inputs',
+        oss_presign_expiry_seconds: 600,
+        oss_max_upload_bytes: 50 * 1024 * 1024,
+      })
+    )
+
+    // Turn OFF and save
+    await wrapper.get('[data-testid="async-media-oss-direct-upload-toggle"]').setValue(false)
+    expect(
+      wrapper.get('[data-testid="async-media-oss-direct-upload-status-badge"]').text()
+    ).toContain('默认关闭（推荐防滥用）')
+
+    await wrapper.get('[data-testid="async-media-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateAsyncMediaSettings).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        oss_direct_upload_enabled: false,
+        oss_upload_prefix: 'async-inputs',
+        oss_presign_expiry_seconds: 600,
+        oss_max_upload_bytes: 50 * 1024 * 1024,
+      })
+    )
   })
 })

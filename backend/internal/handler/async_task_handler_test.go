@@ -211,6 +211,7 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	require.NotContains(t, putBody, "AdminSuperSecret001", "管理端响应严禁回显 AK Secret 明文")
 	require.NotContains(t, putBody, "LTAI5tAdminKey001", "管理端响应严禁回显 AK ID 明文")
 	require.Contains(t, putBody, `"oss_bucket":"admin-oss-bucket"`)
+	require.Contains(t, putBody, `"oss_direct_upload_enabled":false`)
 	require.Contains(t, putBody, `"oss_bucket_configured":true`)
 	require.Contains(t, putBody, `"oss_access_key_secret_configured":true`)
 	require.Contains(t, putBody, `"oss_endpoint":"https://oss-cn-hangzhou.aliyuncs.com"`)
@@ -229,6 +230,7 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	getBody := rec.Body.String()
 	require.Contains(t, getBody, `"global_artifact_delivery_mode":"oss_mirror"`)
+	require.Contains(t, getBody, `"oss_direct_upload_enabled":false`)
 	require.Contains(t, getBody, `"oss_endpoint":"https://oss-cn-hangzhou.aliyuncs.com"`)
 	require.Contains(t, getBody, `"oss_bucket":"admin-oss-bucket"`)
 	require.Contains(t, getBody, `"oss_accelerate_endpoint":"https://oss-accelerate-overseas.aliyuncs.com"`)
@@ -251,6 +253,49 @@ func TestAsyncTaskUserAndAdminHandlers_DesensitizationAndStepUp(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &testResp))
 	require.True(t, testResp.Data.OK, rec.Body.String())
 	require.True(t, testResp.Data.AccelerateVerified, rec.Body.String())
+
+	// 5b. 管理端开启/关闭 oss_direct_upload_enabled 的 PUT/GET 往返持久化验证
+	enableDirectPayload := `{
+		"global_artifact_delivery_mode": "oss_mirror",
+		"oss_enabled": true,
+		"oss_direct_upload_enabled": true,
+		"oss_region": "cn-hangzhou",
+		"oss_custom_domain": "https://cdn.example.com",
+		"oss_max_upload_bytes": 52428800
+	}`
+	reqEnableDirect := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/async-media", strings.NewReader(enableDirectPayload))
+	reqEnableDirect.Header.Set("Content-Type", "application/json")
+	reqEnableDirect.Header.Set("X-Step-Up", "verified")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, reqEnableDirect)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"oss_direct_upload_enabled":true`)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings/async-media", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"oss_direct_upload_enabled":true`)
+
+	disableDirectPayload := `{
+		"global_artifact_delivery_mode": "oss_mirror",
+		"oss_enabled": true,
+		"oss_direct_upload_enabled": false,
+		"oss_region": "cn-hangzhou",
+		"oss_custom_domain": "https://cdn.example.com",
+		"oss_max_upload_bytes": 52428800
+	}`
+	reqDisableDirect := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/async-media", strings.NewReader(disableDirectPayload))
+	reqDisableDirect.Header.Set("Content-Type", "application/json")
+	reqDisableDirect.Header.Set("X-Step-Up", "verified")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, reqDisableDirect)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"oss_direct_upload_enabled":false`)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings/async-media", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"oss_direct_upload_enabled":false`)
 
 	// 6. 网页用户面板不再暴露参考素材直传预签名路由（仅保留网关侧 /v1/media/upload-presign 与 /v1/uploads/presign）
 	reqPresign := httptest.NewRequest(http.MethodPost, "/api/v1/async-tasks/upload-presign", strings.NewReader(`{

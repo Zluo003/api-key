@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,6 +39,7 @@ func TestAliyunOSSDirect_PresignValidationAnd50MBHardCap(t *testing.T) {
 	svc, settingsSvc := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
 		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
 		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     true,
 		OSSRegion:                  "cn-hangzhou",
 		OSSEndpoint:                "https://oss-cn-hangzhou.aliyuncs.com",
 		OSSBucket:                  "secret-media-bucket",
@@ -70,10 +72,11 @@ func TestAliyunOSSDirect_PresignValidationAnd50MBHardCap(t *testing.T) {
 
 	// 3. 若配置了更小上限（10MB），超过 10MB 同样拦截。
 	_, err = settingsSvc.Update(ctx, UpdateAsyncMediaSettingsInput{
-		OSSEnabled:        true,
-		OSSRegion:         "cn-hangzhou",
-		OSSCustomDomain:   "https://cdn.example.com",
-		OSSMaxUploadBytes: 10 * 1024 * 1024,
+		OSSEnabled:             true,
+		OSSDirectUploadEnabled: true,
+		OSSRegion:              "cn-hangzhou",
+		OSSCustomDomain:        "https://cdn.example.com",
+		OSSMaxUploadBytes:      10 * 1024 * 1024,
 	})
 	require.NoError(t, err)
 	_, err = svc.PresignMediaUpload(ctx, 42, MediaUploadPresignRequest{
@@ -83,6 +86,7 @@ func TestAliyunOSSDirect_PresignValidationAnd50MBHardCap(t *testing.T) {
 		FileSize:    10*1024*1024 + 1,
 	})
 	require.Error(t, err)
+	require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
 
 	// 4. 非法 media_type / MIME / 扩展名 / 扩展名与 MIME 冲突 / 路径穿越 / 0 字节 全部拦截。
 	invalidCases := []struct {
@@ -141,6 +145,7 @@ func TestAliyunOSSDirect_PresignPutCustomDomainAndSignature(t *testing.T) {
 
 	svc, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
 		OSSEnabled:              true,
+		OSSDirectUploadEnabled:  true,
 		OSSRegion:               "cn-shanghai",
 		OSSEndpoint:             rawEndpoint,
 		OSSBucket:               rawBucket,
@@ -208,6 +213,7 @@ func TestAliyunOSSDirect_PresignPutCustomDomainAndSignature(t *testing.T) {
 	// 同时验证未配置自定义域名时回落原生虚拟主机域名并正确签入 host:{bucket}.{endpoint}。
 	nativeSvc, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
 		OSSEnabled:              true,
+		OSSDirectUploadEnabled:  true,
 		OSSRegion:               "cn-shanghai",
 		OSSEndpoint:             rawEndpoint,
 		OSSBucket:               rawBucket,
@@ -261,6 +267,7 @@ func TestAliyunOSSDirect_PresignPostPolicyAndNoBucketLeak(t *testing.T) {
 
 	svc, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
 		OSSEnabled:              true,
+		OSSDirectUploadEnabled:  true,
 		OSSRegion:               "cn-beijing",
 		OSSEndpoint:             "https://oss-cn-beijing.aliyuncs.com",
 		OSSBucket:               rawBucket,
@@ -352,14 +359,15 @@ func TestAliyunOSSDirect_STSAssumeRoleSingleObjectPolicyAndZeroLeak(t *testing.T
 
 	// 1. 开启 oss_require_sts 但未配置 RoleARN 时必须拒绝签发。
 	svcRequireNoRole, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
-		OSSEnabled:         true,
-		OSSRegion:          "cn-hangzhou",
-		OSSEndpoint:        rawEndpoint,
-		OSSBucket:          rawBucket,
-		OSSAccessKeyID:     masterAK,
-		OSSAccessKeySecret: masterSK,
-		OSSCustomDomain:    "https://assets.example.com",
-		OSSRequireSTS:      true,
+		OSSEnabled:             true,
+		OSSDirectUploadEnabled: true,
+		OSSRegion:              "cn-hangzhou",
+		OSSEndpoint:            rawEndpoint,
+		OSSBucket:              rawBucket,
+		OSSAccessKeyID:         masterAK,
+		OSSAccessKeySecret:     masterSK,
+		OSSCustomDomain:        "https://assets.example.com",
+		OSSRequireSTS:          true,
 	})
 	_, err := svcRequireNoRole.PresignMediaUpload(ctx, 11, MediaUploadPresignRequest{
 		MediaType:   AsyncMediaTypeImage,
@@ -371,15 +379,16 @@ func TestAliyunOSSDirect_STSAssumeRoleSingleObjectPolicyAndZeroLeak(t *testing.T
 
 	// 2. 配置 STS RoleARN 后进行端到端 Mock AssumeRole 验证（覆盖 PUT 和 POST）。
 	svc, settingsSvc := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
-		OSSEnabled:         true,
-		OSSRegion:          "cn-hangzhou",
-		OSSEndpoint:        rawEndpoint,
-		OSSBucket:          rawBucket,
-		OSSAccessKeyID:     masterAK,
-		OSSAccessKeySecret: masterSK,
-		OSSSTSRoleARN:      roleARN,
-		OSSCustomDomain:    "https://assets.example.com",
-		OSSRequireSTS:      true,
+		OSSEnabled:             true,
+		OSSDirectUploadEnabled: true,
+		OSSRegion:              "cn-hangzhou",
+		OSSEndpoint:            rawEndpoint,
+		OSSBucket:              rawBucket,
+		OSSAccessKeyID:         masterAK,
+		OSSAccessKeySecret:     masterSK,
+		OSSSTSRoleARN:          roleARN,
+		OSSCustomDomain:        "https://assets.example.com",
+		OSSRequireSTS:          true,
 	})
 
 	var capturedPolicies []string
@@ -887,6 +896,7 @@ func TestAliyunOSSDirect_AccelerateIndependentSwitchesAndV4Signatures(t *testing
 			svc, _ := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
 				GlobalArtifactDeliveryMode:    AsyncArtifactDeliveryModeOSSMirror,
 				OSSEnabled:                    true,
+				OSSDirectUploadEnabled:        true,
 				OSSRegion:                     rawRegion,
 				OSSEndpoint:                   rawEndpoint,
 				OSSBucket:                     rawBucket,
@@ -1300,4 +1310,174 @@ func TestAliyunOSSDirect_ProbeXMLErrorsAccessDeniedFallbackAndRegionMismatch(t *
 		res := svc.TestOSSConnection(ctx, nil)
 		require.True(t, res.OK, res.Message)
 	})
+}
+
+func TestAliyunOSSDirect_DirectUploadToggleBlocksPresignWithoutAffectingMirrorOrTestConn(t *testing.T) {
+	ctx := t.Context()
+	const (
+		rawBucket   = "toggle-secret-bucket-01"
+		rawEndpoint = "https://oss-cn-hangzhou.aliyuncs.com"
+		rawAK       = "LTAI5tToggleAK0001"
+		rawSK       = "ToggleSecretKey0001"
+		rawRoleARN  = "acs:ram::1234567890123456:role/toggle-upload-role"
+	)
+
+	// 1. OSSEnabled=true 且 OSSDirectUploadEnabled=false（默认关闭）：
+	//    直传预签名必须第一时间返回 403 ErrAsyncMediaDirectUploadDisabled，零 STS/OSS 请求且零配置泄露。
+	svc, settingsSvc := setupConfiguredOSSService(t, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     false,
+		OSSRegion:                  "cn-hangzhou",
+		OSSEndpoint:                rawEndpoint,
+		OSSBucket:                  rawBucket,
+		OSSAccessKeyID:             rawAK,
+		OSSAccessKeySecret:         rawSK,
+		OSSSTSRoleARN:              rawRoleARN,
+		OSSCustomDomain:            "https://media.example.com",
+		OSSArtifactPrefix:          "async-artifacts",
+	})
+
+	stsCalls := 0
+	ossCalls := 0
+	svc.SetSTSHTTPClient(&http.Client{
+		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			stsCalls++
+			t.Fatalf("STS must not be called when oss_direct_upload_enabled is false")
+			return nil, nil
+		}),
+	})
+	svc.SetOSSHTTPClient(&http.Client{
+		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			ossCalls++
+			t.Fatalf("OSS must not be called during PresignMediaUpload when oss_direct_upload_enabled is false")
+			return nil, nil
+		}),
+	})
+
+	presignCases := []MediaUploadPresignRequest{
+		{
+			MediaType:   AsyncMediaTypeVideo,
+			Filename:    "ref.mp4",
+			ContentType: "video/mp4",
+			FileSize:    1024 * 1024,
+			UploadMode:  MediaUploadModePut,
+		},
+		{
+			MediaType:   AsyncMediaTypeImage,
+			Filename:    "ref.png",
+			ContentType: "image/png",
+			FileSize:    2048,
+			UploadMode:  MediaUploadModePost,
+		},
+		{
+			// 即使参数非法，也必须在参数校验前第一时间按开关关闭拦截为 403。
+			MediaType:   "invalid",
+			Filename:    "../../evil.exe",
+			ContentType: "application/octet-stream",
+			FileSize:    AsyncMediaMaxUploadBytes + 999,
+		},
+	}
+	for _, req := range presignCases {
+		resp, err := svc.PresignMediaUpload(ctx, 42, req)
+		require.Nil(t, resp)
+		require.ErrorIs(t, err, ErrAsyncMediaDirectUploadDisabled)
+		require.Equal(t, http.StatusForbidden, infraerrors.Code(err))
+		require.Equal(t, "ASYNC_MEDIA_DIRECT_UPLOAD_DISABLED", infraerrors.Reason(err))
+		errMsg := err.Error()
+		for _, secret := range []string{rawBucket, rawEndpoint, "oss-cn-hangzhou.aliyuncs.com", rawAK, rawSK, rawRoleARN} {
+			require.NotContains(t, errMsg, secret)
+		}
+	}
+	require.Equal(t, 0, stsCalls)
+	require.Equal(t, 0, ossCalls)
+
+	// 2. 在 OSSDirectUploadEnabled=false 下，上游产物转存 MirrorArtifactToOSS 依然正常工作。
+	mirrorPutCalled := 0
+	svc.SetDownloadHTTPClient(&http.Client{
+		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"video/mp4"}},
+				Body:       io.NopCloser(bytes.NewReader([]byte("mirrored-video-bytes"))),
+			}, nil
+		}),
+	})
+	svc.SetOSSHTTPClient(&http.Client{
+		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPut {
+				mirrorPutCalled++
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+			// TestOSSConnection: GET /?location
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`<?xml version="1.0" encoding="UTF-8"?><LocationConstraint>oss-cn-hangzhou</LocationConstraint>`)),
+			}, nil
+		}),
+	})
+
+	publicURL, err := svc.MirrorArtifactToOSS(ctx, "https://upstream.example.com/out.mp4", AsyncMediaTypeVideo, "task_mirror_ok", 0, ".mp4")
+	require.NoError(t, err)
+	require.Equal(t, 1, mirrorPutCalled)
+	require.Equal(t, "https://media.example.com/async-artifacts/video/2026/12/19/task_mirror_ok/0.mp4", publicURL)
+
+	// 3. 在 OSSDirectUploadEnabled=false 下，管理端 TestOSSConnection 依然正常通过。
+	svc.SetSTSHTTPClient(&http.Client{
+		Transport: ossTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			body, _ := json.Marshal(map[string]any{
+				"Credentials": map[string]any{
+					"AccessKeyId":     "STS.ToggleTempAK",
+					"AccessKeySecret": "ToggleTempSK",
+					"SecurityToken":   "ToggleTempToken",
+					"Expiration":      "2026-12-19T09:00:00Z",
+				},
+			})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}),
+	})
+	connRes := svc.TestOSSConnection(ctx, nil)
+	require.True(t, connRes.OK, connRes.Message)
+	require.True(t, connRes.STSVerified)
+
+	// 4. 开启 OSSDirectUploadEnabled=true 后，PresignMediaUpload 正常签发。
+	_, err = settingsSvc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     true,
+		OSSRegion:                  "cn-hangzhou",
+		OSSCustomDomain:            "https://media.example.com",
+	})
+	require.NoError(t, err)
+
+	presigned, err := svc.PresignMediaUpload(ctx, 42, MediaUploadPresignRequest{
+		MediaType:   AsyncMediaTypeImage,
+		Filename:    "ref.png",
+		ContentType: "image/png",
+		FileSize:    4096,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, presigned)
+	require.NotEmpty(t, presigned.UploadURL)
+	require.True(t, strings.HasPrefix(presigned.PublicURL, "https://media.example.com/async-inputs/image/"))
+
+	// 5. 若 OSSEnabled=false 但 OSSDirectUploadEnabled=true，则返回 503 ErrAsyncMediaOSSNotEnabled。
+	_, err = settingsSvc.Update(ctx, UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModePassthrough,
+		OSSEnabled:                 false,
+		OSSDirectUploadEnabled:     true,
+		OSSRegion:                  "cn-hangzhou",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.PresignMediaUpload(ctx, 42, MediaUploadPresignRequest{
+		MediaType:   AsyncMediaTypeImage,
+		Filename:    "ref.png",
+		ContentType: "image/png",
+		FileSize:    4096,
+	})
+	require.ErrorIs(t, err, ErrAsyncMediaOSSNotEnabled)
 }

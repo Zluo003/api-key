@@ -89,6 +89,61 @@
             </div>
           </div>
 
+          <!-- Downstream Reference Media OSS Direct Upload (Presign API) Switch -->
+          <div
+            data-testid="async-media-oss-direct-upload-section"
+            :class="[
+              'rounded-xl border p-4 transition-colors',
+              form.oss_direct_upload_enabled
+                ? 'border-amber-300 bg-amber-50/70 dark:border-amber-700/60 dark:bg-amber-900/15'
+                : 'border-gray-200 bg-gray-50/70 dark:border-dark-700 dark:bg-dark-800/50'
+            ]"
+          >
+            <div class="flex items-start justify-between gap-4">
+              <div class="flex min-w-0 items-start gap-2.5">
+                <div
+                  :class="[
+                    'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg',
+                    form.oss_direct_upload_enabled
+                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+                      : 'bg-gray-200/80 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
+                  ]"
+                >
+                  <Icon name="upload" size="sm" />
+                </div>
+                <div class="min-w-0 space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+                      {{ t('admin.settings.asyncMedia.directUploadTitle') }}
+                    </h4>
+                    <span
+                      data-testid="async-media-oss-direct-upload-status-badge"
+                      :class="
+                        form.oss_direct_upload_enabled
+                          ? 'rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+                          : 'rounded-full bg-gray-200/80 px-2.5 py-0.5 text-[11px] font-medium text-gray-700 dark:bg-dark-700 dark:text-gray-300'
+                      "
+                    >
+                      {{
+                        form.oss_direct_upload_enabled
+                          ? t('admin.settings.asyncMedia.directUploadEnabledBadge')
+                          : t('admin.settings.asyncMedia.directUploadDisabledBadge')
+                      }}
+                    </span>
+                  </div>
+                  <p class="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+                    {{ t('admin.settings.asyncMedia.directUploadDesc') }}
+                  </p>
+                </div>
+              </div>
+              <Toggle
+                v-model="form.oss_direct_upload_enabled"
+                class="mt-0.5 shrink-0"
+                data-testid="async-media-oss-direct-upload-toggle"
+              />
+            </div>
+          </div>
+
           <!-- Zero-Leak Security Recommendation Banner -->
           <div class="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs dark:border-blue-800/60 dark:bg-blue-900/20">
             <div class="flex items-start gap-2.5">
@@ -330,11 +385,21 @@
 
             <!-- Upload Prefix -->
             <div>
-              <label class="input-label">{{ t('admin.settings.asyncMedia.uploadPrefix') }}</label>
+              <div class="mb-1 flex items-center justify-between gap-2">
+                <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.uploadPrefix') }}</label>
+                <span
+                  v-if="!form.oss_direct_upload_enabled"
+                  data-testid="async-media-upload-prefix-inactive-hint"
+                  class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700 dark:text-gray-400"
+                >
+                  {{ t('admin.settings.asyncMedia.directUploadParamInactiveBadge') }}
+                </span>
+              </div>
               <input
                 v-model="form.oss_upload_prefix"
                 type="text"
                 class="input font-mono text-sm"
+                data-testid="async-media-upload-prefix"
                 :placeholder="t('admin.settings.asyncMedia.uploadPrefixPlaceholder')"
               />
             </div>
@@ -352,7 +417,16 @@
 
             <!-- Presign Expiry -->
             <div>
-              <label class="input-label">{{ t('admin.settings.asyncMedia.presignExpirySeconds') }}</label>
+              <div class="mb-1 flex items-center justify-between gap-2">
+                <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.presignExpirySeconds') }}</label>
+                <span
+                  v-if="!form.oss_direct_upload_enabled"
+                  data-testid="async-media-presign-expiry-inactive-hint"
+                  class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700 dark:text-gray-400"
+                >
+                  {{ t('admin.settings.asyncMedia.directUploadParamInactiveBadge') }}
+                </span>
+              </div>
               <input
                 v-model.number="form.oss_presign_expiry_seconds"
                 type="number"
@@ -369,7 +443,16 @@
 
             <!-- Max Upload Size (MB, Hard Capped at 50 MB) -->
             <div>
-              <label class="input-label">{{ t('admin.settings.asyncMedia.maxUploadMb') }}</label>
+              <div class="mb-1 flex items-center justify-between gap-2">
+                <label class="input-label mb-0">{{ t('admin.settings.asyncMedia.maxUploadMb') }}</label>
+                <span
+                  v-if="!form.oss_direct_upload_enabled"
+                  data-testid="async-media-max-upload-mb-inactive-hint"
+                  class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500 dark:bg-dark-700 dark:text-gray-400"
+                >
+                  {{ t('admin.settings.asyncMedia.directUploadParamInactiveBadge') }}
+                </span>
+              </div>
               <input
                 v-model.number="maxUploadMb"
                 type="number"
@@ -660,6 +743,7 @@ const meta = reactive({
 const form = reactive({
   global_artifact_delivery_mode: 'passthrough' as GlobalArtifactDeliveryMode,
   oss_enabled: false,
+  oss_direct_upload_enabled: false,
   oss_region: '',
   oss_endpoint: '',
   oss_bucket: '',
@@ -764,6 +848,7 @@ function applyAccelerateEndpointPreset(endpoint: string) {
 function applyDTO(dto: AsyncMediaSettingsDTO) {
   form.global_artifact_delivery_mode = dto.global_artifact_delivery_mode || 'passthrough'
   form.oss_enabled = Boolean(dto.oss_enabled)
+  form.oss_direct_upload_enabled = Boolean(dto.oss_direct_upload_enabled)
   form.oss_region = dto.oss_region || ''
   form.oss_endpoint = dto.oss_endpoint || ''
   form.oss_bucket = dto.oss_bucket || ''
@@ -831,6 +916,7 @@ function buildPayload(): UpdateAsyncMediaSettingsPayload {
   return {
     global_artifact_delivery_mode: form.global_artifact_delivery_mode,
     oss_enabled: form.oss_enabled,
+    oss_direct_upload_enabled: form.oss_direct_upload_enabled,
     oss_region: form.oss_region.trim(),
     oss_endpoint: form.oss_endpoint.trim(),
     oss_bucket: form.oss_bucket.trim(),

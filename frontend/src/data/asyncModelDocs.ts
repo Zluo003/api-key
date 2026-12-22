@@ -93,17 +93,6 @@ export interface GatewayNoticeItem {
   detail: LocalizedText
 }
 
-export interface OssMimeWhitelistRow {
-  mediaType: 'image' | 'video' | 'audio'
-  mimes: string
-  extensions: LocalizedText
-}
-
-export interface OssCorsRuleRow {
-  item: string
-  value: LocalizedText
-}
-
 export interface UnifiedTaskEnvelopeRow {
   mediaType: LocalizedText
   nativeEndpoint: string
@@ -313,7 +302,6 @@ export interface GenerateModelDocMarkdownOptions {
 
 export const DEFAULT_DOC_BASE_URL = 'https://your-gateway-domain.example.com'
 export const VIDEO_RESOLUTION_ORDER = ['480p', '720p', '1080p', '4k'] as const
-export const OSS_MAX_FILE_SIZE_BYTES = 52428800
 const STANDARD_VIDEO_RATIOS = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16']
 const MUSE_VIDEO_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 
@@ -348,172 +336,26 @@ function escapeMdCell(value: string): string {
   return value.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>')
 }
 
-// ── Shared OSS Reference Media Direct Upload Contract (≤ 50 MB / 52,428,800 bytes) ──
+// ── Public Reference Media URL Specification (Async Tasks) ──
 
-export const OSS_PRESIGN_REQUEST_PARAMS: readonly RequestParamSpec[] = [
+export const PUBLIC_REFERENCE_URL_NOTES: readonly LocalizedText[] = [
   {
-    name: 'media_type',
-    type: 'string',
-    required: { zh: '必填', en: 'Required' },
-    description: {
-      zh: '素材类型，仅允许 "image" | "video" | "audio"（忽略大小写与首尾空白）',
-      en: 'Asset media type: "image" | "video" | "audio" (case-insensitive, trimmed).',
-    },
+    zh: '下游自行托管公网 URL：参考图片、参考视频与参考音频须由下游自行托管并提供公网匿名可访问的 HTTP/HTTPS URL，推荐使用 HTTPS + 稳定的对象存储或 CDN 域名。',
+    en: 'Self-hosted public URLs: reference images, videos, and audio must be hosted by the caller at publicly reachable HTTP/HTTPS URLs (HTTPS with a reliable object storage or CDN domain is strongly recommended).',
   },
   {
-    name: 'content_type',
-    type: 'string',
-    required: { zh: '必填', en: 'Required' },
-    description: {
-      zh: '文件 MIME 类型，经标准 MIME 解析并转小写后必须命中对应 media_type 的白名单（详见下表）',
-      en: 'Standard MIME type (lowercased); must match the allowlist for the specified media_type (see table below).',
-    },
+    zh: '确保可匿名读取且链接持续有效：URL 须支持标准 HTTP GET / HEAD 匿名访问并返回 HTTP 200，请勿开启 Referer 防盗链拦截、登录鉴权，并避免传入过短有效期的临时签名链接（确保任务排队与执行期间均可正常拉取）。',
+    en: 'Ensure anonymous access and sufficient validity: URLs must support anonymous HTTP GET / HEAD returning HTTP 200 without Referer hotlink blocking, login gates, or short-lived temporary links that expire while the task is queued or running.',
   },
   {
-    name: 'file_size',
-    type: 'int64',
-    required: { zh: '必填', en: 'Required' },
-    description: {
-      zh: '文件精确字节数，须满足 1 <= file_size <= min(站点配置上限, 52428800)（50 MB 硬上限为 52428800 字节；仅支持 file_size，不兼容 size_bytes；超限返回 HTTP 400 ASYNC_MEDIA_UPLOAD_TOO_LARGE）',
-      en: 'Exact file size in bytes: 1 <= file_size <= min(configured_limit, 52428800) (50 MB hard cap = 52,428,800 bytes). Only file_size is accepted (size_bytes is NOT supported); oversized requests return HTTP 400 ASYNC_MEDIA_UPLOAD_TOO_LARGE.',
-    },
+    zh: '严禁传入非公网或内联地址：不支持 Base64 / data: URI、内网 IP（如 10.x / 172.16.x / 192.168.x）、localhost、局域网地址或未公开访问的资源。',
+    en: 'No private or inline addresses: Base64 / data: URIs, private IPs (e.g. 10.x / 172.16.x / 192.168.x), localhost, LAN addresses, and private authenticated resources are not supported.',
   },
   {
-    name: 'filename',
-    type: 'string',
-    required: { zh: '可选', en: 'Optional' },
-    defaultValue: '按 MIME 自动补后缀',
-    description: {
-      zh: '原始文件名；留空或无后缀时自动使用该 MIME 默认扩展名；若传入则禁止包含 ..、/、\\、\\x00（防路径穿越），且小写后缀必须匹配 content_type 允许集，否则返回 400',
-      en: 'Original filename (optional; defaults to MIME extension). Must not contain .., /, \\, or \\x00, and its extension must match the content_type allowlist (400 otherwise).',
-    },
-  },
-  {
-    name: 'upload_mode',
-    type: 'string',
-    required: { zh: '可选', en: 'Optional' },
-    defaultValue: 'put',
-    description: {
-      zh: '直传模式："put"（默认，返回签名 PUT 地址与 headers）或 "post"（表单直传，返回 form_fields，推荐用于规避浏览器 PUT header 限制）',
-      en: 'Direct upload mode: "put" (default, returns signed PUT upload_url + headers) or "post" (multipart form upload returning form_fields, ideal for browsers).',
-    },
+    zh: '火山官方协议兼容素材引用：若通过「Seedance 火山官方协议」（/api/v3/contents/generations/tasks）调用，除公网 HTTP/HTTPS URL 外，亦兼容直接传入 asset://... 协议素材引用。',
+    en: 'Volcengine Official Protocol asset references: when calling the Volcengine Official Protocol (/api/v3/contents/generations/tasks), asset://... asset references are also accepted alongside public HTTP/HTTPS URLs.',
   },
 ] as const
-
-export const OSS_MIME_WHITELIST: readonly OssMimeWhitelistRow[] = [
-  {
-    mediaType: 'image',
-    mimes: 'image/jpeg · image/png · image/webp · image/gif',
-    extensions: {
-      zh: '.jpg / .jpeg（默认 .jpg）、.png、.webp、.gif',
-      en: '.jpg / .jpeg (default .jpg), .png, .webp, .gif',
-    },
-  },
-  {
-    mediaType: 'video',
-    mimes: 'video/mp4 · video/quicktime · video/webm',
-    extensions: {
-      zh: '.mp4、.mov、.webm',
-      en: '.mp4, .mov, .webm',
-    },
-  },
-  {
-    mediaType: 'audio',
-    mimes: 'audio/mpeg · audio/mp3 · audio/wav · audio/x-wav · audio/ogg · audio/mp4 · audio/aac · audio/flac',
-    extensions: {
-      zh: '.mp3、.wav、.ogg、.m4a、.aac、.flac',
-      en: '.mp3, .wav, .ogg, .m4a, .aac, .flac',
-    },
-  },
-] as const
-
-export const OSS_BROWSER_NOTES: readonly LocalizedText[] = [
-  {
-    zh: '顶层 JSON 直出：POST /v1/media/upload-presign（兼容 POST /v1/uploads/presign，无不带 /v1 前缀路径）返回 HTTP 200 顶层对象，不包 {code, data}；不返回 expires_in，仅返回 RFC3339 UTC 时间字符串 expires_at（默认有效 600 秒，范围 60~1800 秒）。',
-    en: 'Top-level JSON response: POST /v1/media/upload-presign (alias POST /v1/uploads/presign; no root path without /v1) returns HTTP 200 directly without {code, data}. No expires_in field is returned—only RFC3339 UTC expires_at (default 600s, configurable 60-1800s).',
-  },
-  {
-    zh: '严禁携带平台 Authorization 头：向 upload_url 执行 PUT 或 POST 直传 OSS 时，绝不可附带网关的 Authorization: Bearer <api_key> 请求头，否则会与对象存储签名鉴权冲突并被拒签。',
-    en: 'NEVER send platform Authorization header to OSS: do not include Authorization: Bearer <api_key> when uploading via PUT or POST to upload_url, or object storage will reject the signature.',
-  },
-  {
-    zh: '浏览器 PUT 模式注意：Content-Length 属于浏览器 Forbidden Header，JS 无法手动设置，浏览器会按 file.size 自动发送；因此预签名请求中的 file_size 必须严格等于 file.size（精确到字节），且 fetch 仅设置 Content-Type: presign.headers["Content-Type"]，切勿附加未签名的额外自定义头。',
-    en: 'Browser PUT caveat: Content-Length is a browser-forbidden header sent automatically from file.size. Always pass exact file_size = file.size when presigning, and only set Content-Type from presign.headers["Content-Type"] in fetch (never add unsigned custom headers).',
-  },
-  {
-    zh: 'POST 表单直传（upload_mode: "post"）：响应字段名为 form_fields（不是 fields）；构造 multipart/form-data 时必须先原样写入全部 form_fields 键值对，最后再追加文件字段 file（file 必须是最后一个字段）。若需彻底避开浏览器 PUT header 差异，推荐浏览器端优先选用 post 模式。',
-    en: 'POST form upload (upload_mode: "post"): response key is form_fields (NOT fields). Append every key-value pair from form_fields to FormData first, and append the file field ("file") LAST. Recommended for browsers to avoid PUT header quirks.',
-  },
-  {
-    zh: '服务端脚本（cURL / Python / Go / Node）使用 PUT 模式时，请直接原样透传响应返回的 headers（包含 Content-Type 与 Content-Length）至 upload_url。',
-    en: 'Server-side scripts (cURL / Python / Go / Node) using PUT should forward presign.headers (Content-Type and Content-Length) verbatim to upload_url.',
-  },
-] as const
-
-export const OSS_CORS_RULES: readonly OssCorsRuleRow[] = [
-  {
-    item: 'Allowed Origins',
-    value: {
-      zh: '前端站点源域名（如 https://app.example.com，开发环境可按需放行 http://localhost:3000）',
-      en: 'Your frontend origin (e.g. https://app.example.com; add local dev origin if needed)',
-    },
-  },
-  {
-    item: 'Allowed Methods',
-    value: {
-      zh: 'PUT（PUT 模式必选）、POST（POST 模式必选）；按需勾选 GET / HEAD',
-      en: 'PUT (required for PUT mode), POST (required for POST mode); optionally GET / HEAD',
-    },
-  },
-  {
-    item: 'Allowed Headers',
-    value: {
-      zh: '建议 *（至少放行 Content-Type）',
-      en: 'Recommended * (at minimum allow Content-Type)',
-    },
-  },
-  {
-    item: 'Expose Headers',
-    value: {
-      zh: '建议 ETag、x-oss-request-id',
-      en: 'Recommended ETag, x-oss-request-id',
-    },
-  },
-] as const
-
-export const OSS_PRESIGN_RESPONSE_EXAMPLE = `{
-  "upload_id": "up_0123456789abcdef0123456789abcdef",
-  "method": "PUT",
-  "upload_url": "https://upload.example.com/async-inputs/video/2026/12/20/u10/up_0123456789abcdef.mp4?signature=<signed-query>",
-  "headers": {
-    "Content-Type": "video/mp4",
-    "Content-Length": "1048576"
-  },
-  "public_url": "https://cdn.example.com/async-inputs/video/2026/12/20/u10/up_0123456789abcdef.mp4",
-  "media_type": "video",
-  "max_size_bytes": 52428800,
-  "expires_at": "2026-12-20T11:18:27Z"
-}`
-
-export const OSS_PRESIGN_POST_RESPONSE_EXAMPLE = `{
-  "upload_id": "up_0123456789abcdef0123456789abcdef",
-  "method": "POST",
-  "upload_url": "https://upload.example.com",
-  "form_fields": {
-    "key": "async-inputs/audio/2026/12/20/u10/up_0123456789abcdef.wav",
-    "Content-Type": "audio/wav",
-    "policy": "<base64-policy-json>",
-    "x-oss-signature-version": "OSS4-HMAC-SHA256",
-    "x-oss-credential": "<credential-scope>",
-    "x-oss-date": "20261220T110827Z",
-    "x-oss-signature": "<64-hex-signature>",
-    "success_action_status": "200"
-  },
-  "public_url": "https://cdn.example.com/async-inputs/audio/2026/12/20/u10/up_0123456789abcdef.wav",
-  "media_type": "audio",
-  "max_size_bytes": 52428800,
-  "expires_at": "2026-12-20T11:18:27Z"
-}`
 
 export const UNIFIED_TASK_ENVELOPE_ROWS: readonly UnifiedTaskEnvelopeRow[] = [
   {
@@ -604,951 +446,6 @@ export const ASYNC_COMMON_BOUNDARIES: readonly GatewayNoticeItem[] = [
     },
   },
 ] as const
-
-function sampleFileForMediaType(mediaType: AsyncMediaType): {
-  presignMediaType: 'image' | 'video' | 'audio'
-  filename: string
-  contentType: string
-  sizeBytes: number
-} {
-  switch (mediaType) {
-    case 'audio':
-      return {
-        presignMediaType: 'video',
-        filename: 'scene.mp4',
-        contentType: 'video/mp4',
-        sizeBytes: 8388608,
-      }
-    case 'image':
-    case 'sync_image':
-      return {
-        presignMediaType: 'image',
-        filename: 'reference.png',
-        contentType: 'image/png',
-        sizeBytes: 2097152,
-      }
-    default:
-      return {
-        presignMediaType: 'image',
-        filename: 'character.png',
-        contentType: 'image/png',
-        sizeBytes: 2097152,
-      }
-  }
-}
-
-export function buildOssPresignCurl(baseUrl: string, mediaType: AsyncMediaType): string {
-  const base = normalizeBaseUrl(baseUrl)
-  const sample = sampleFileForMediaType(mediaType)
-  return `# Step 1: 申请单次 OSS 安全直传预签名（仅支持 file_size，硬上限 52428800 字节 / 50 MB）
-FILE_PATH="./${sample.filename}"
-FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
-PRESIGN_JSON=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d "{
-    \\"media_type\\": \\"${sample.presignMediaType}\\",
-    \\"filename\\": \\"${sample.filename}\\",
-    \\"content_type\\": \\"${sample.contentType}\\",
-    \\"file_size\\": \${FILE_SIZE},
-    \\"upload_mode\\": \\"put\\"
-  }")
-
-UPLOAD_URL=$(echo "$PRESIGN_JSON" | jq -r '.upload_url')
-PUBLIC_URL=$(echo "$PRESIGN_JSON" | jq -r '.public_url')
-
-# Step 2: 直传至 OSS（仅传签名要求头，严禁附加平台 Authorization 头）
-curl --fail-with-body -X PUT "$UPLOAD_URL" \\
-  -H "Content-Type: ${sample.contentType}" \\
-  -H "Content-Length: $FILE_SIZE" \\
-  --data-binary "@$FILE_PATH"
-
-# Step 3: 将返回的 PUBLIC_URL 自动填入异步生成任务参数
-echo "Public asset URL: $PUBLIC_URL"`
-}
-
-export function buildOssPresignPython(baseUrl: string, mediaType: AsyncMediaType): string {
-  const base = normalizeBaseUrl(baseUrl)
-  const sample = sampleFileForMediaType(mediaType)
-  return `import os
-import requests
-
-BASE_URL = "${base}"
-API_KEY = os.environ["API_KEY"]
-FILE_PATH = "./${sample.filename}"
-FILE_SIZE = os.path.getsize(FILE_PATH)
-assert 1 <= FILE_SIZE <= 52_428_800, "Single file must be <= 50 MB (52,428,800 bytes)"
-
-# 1) 申请单次 OSS 安全直传地址（顶层 JSON 直出，无 {code, data}，无 expires_in）
-presign = requests.post(
-    f"{BASE_URL}/v1/media/upload-presign",
-    headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-    json={
-        "media_type": "${sample.presignMediaType}",
-        "filename": os.path.basename(FILE_PATH),
-        "content_type": "${sample.contentType}",
-        "file_size": FILE_SIZE,
-        "upload_mode": "put",
-    },
-    timeout=30,
-)
-presign.raise_for_status()
-info = presign.json()
-
-# 2) 客户端直传 OSS（原样透传 info["headers"]，严禁附带平台 Authorization 头）
-with open(FILE_PATH, "rb") as fp:
-    put_resp = requests.put(
-        info["upload_url"],
-        headers=info["headers"],
-        data=fp,
-        timeout=120,
-    )
-    put_resp.raise_for_status()
-
-public_url = info["public_url"]
-print("Uploaded asset URL:", public_url)`
-}
-
-/**
- * 一体化推荐接入流程代码生成器：自动直传本地参考素材至 OSS 拿 public_url → 提交生成任务 → 轮询状态 → 获取产物。
- */
-export function buildIntegratedUploadCurl(doc: AsyncModelDocSpec, baseUrl: string): string {
-  const base = normalizeBaseUrl(baseUrl)
-  if (doc.mediaType === 'audio') {
-    return `# 一体化流程：1) 本地参考视频自动直传 OSS -> 2) 自动提交 omni-dubbing 音频任务 -> 3) 轮询获取成品音频
-FILE_PATH="./scene.mp4"
-FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
-[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
-
-# Step 1: 申请 OSS 直传预签名（仅支持 file_size，顶层 JSON 直出）
-PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d "{\\"media_type\\":\\"video\\",\\"filename\\":\\"scene.mp4\\",\\"content_type\\":\\"video/mp4\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
-
-UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
-PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
-
-# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
-curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
-  -H "Content-Type: video/mp4" \\
-  -H "Content-Length: $FILE_SIZE" \\
-  --data-binary "@$FILE_PATH"
-
-# Step 3: 自动将 PUBLIC_URL 带入任务参数提交生成（附带 Idempotency-Key）
-SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/audio/generations" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: demo-audio-upload-001" \\
-  -d "{
-    \\"model\\": \\"seed-audio-1.5\\",
-    \\"scenario\\": \\"omni-dubbing\\",
-    \\"prompt\\": \\"请根据画面节奏配一段充满张力的悬疑旁白，并在转场处加入低沉的环境音效。\\",
-    \\"video_urls\\": [\\"\${PUBLIC_URL}\\"]
-  }")
-TASK_ID=$(echo "$SUBMIT" | jq -r '.data[0].task_id')
-echo "Submitted audio task: $TASK_ID"
-
-# Step 4: 轮询状态（音频使用 {code, data} 包络，状态为 pending/processing/completed/failed）
-while true; do
-  POLL=$(curl --fail-with-body -sS "${base}/v1/audio/tasks/$TASK_ID" \\
-    -H "Authorization: Bearer $API_KEY")
-  STATUS=$(echo "$POLL" | jq -r '.data.status')
-  echo "status=$STATUS"
-  if [ "$STATUS" = "completed" ]; then
-    echo "Audio URL: $(echo "$POLL" | jq -r '.data.result.audios[0].url')"
-    break
-  fi
-  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
-  sleep 4
-done`
-  }
-
-  if (doc.mediaType === 'image') {
-    if (doc.id === 'muse-image-2.0') {
-      return `# 一体化流程：1) 本地参考图自动直传 OSS -> 2) 自动提交 muse-image-2.0 生图任务(HTTP 202) -> 3) 轮询并下载
-FILE_PATH="./reference.png"
-FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
-[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
-
-# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
-PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"reference.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
-
-UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
-PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
-
-# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
-curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
-  -H "Content-Type: image/png" \\
-  -H "Content-Length: $FILE_SIZE" \\
-  --data-binary "@$FILE_PATH"
-
-# Step 3: 自动带入 PUBLIC_URL 提交 muse-image-2.0 异步生图任务（最多 20 张参考图，返回 HTTP 202 Accepted）
-SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/images/tasks" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: demo-muse-image-upload-001" \\
-  -d "{
-    \\"model\\": \\"muse-image-2.0\\",
-    \\"prompt\\": \\"保持参考图主体细节与质感，将背景替换为自然柔光木质工作室台面，电影级光影\\",
-    \\"aspect_ratio\\": \\"16:9\\",
-    \\"n\\": 1,
-    \\"output_format\\": \\"png\\",
-    \\"reference_images\\": [\\"\${PUBLIC_URL}\\"]
-  }")
-TASK_ID=$(echo "$SUBMIT" | jq -r '.task_id')
-echo "Submitted muse-image-2.0 task: $TASK_ID"
-
-# Step 4: 轮询状态，完成后通过 GET /v1/images/{task_id}/content?index=0 获取成图
-while true; do
-  POLL=$(curl --fail-with-body -sS "${base}/v1/images/tasks/$TASK_ID" \\
-    -H "Authorization: Bearer $API_KEY")
-  STATUS=$(echo "$POLL" | jq -r '.status')
-  echo "status=$STATUS"
-  if [ "$STATUS" = "completed" ]; then
-    echo "Image URL: $(echo "$POLL" | jq -r '.images[0].url')"
-    # 注意：下载路径是 /v1/images/{task_id}/content（跨源 302 跳转切勿附带平台 Authorization 头）
-    curl --fail-with-body -sS -L "${base}/v1/images/$TASK_ID/content?index=0" \\
-      -H "Authorization: Bearer $API_KEY" -o "./output.png"
-    break
-  fi
-  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
-  sleep 2
-done`
-    }
-    return `# 一体化流程：1) 本地参考图自动直传 OSS -> 2) 自动提交 seedream-5.5 生图任务(HTTP 202) -> 3) 轮询并下载
-FILE_PATH="./reference.png"
-FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
-[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
-
-# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
-PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"reference.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
-
-UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
-PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
-
-# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
-curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
-  -H "Content-Type: image/png" \\
-  -H "Content-Length: $FILE_SIZE" \\
-  --data-binary "@$FILE_PATH"
-
-# Step 3: 自动带入 PUBLIC_URL 提交异步生图任务（返回 HTTP 202 Accepted，附带 Idempotency-Key）
-SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/images/tasks" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: demo-seedream-upload-001" \\
-  -d "{
-    \\"model\\": \\"seedream-5.5\\",
-    \\"prompt\\": \\"保持参考图主体造型，将背景替换为清晨柔光大理石台面，商业产品摄影质感\\",
-    \\"resolution\\": \\"2K\\",
-    \\"reference_images\\": [\\"\${PUBLIC_URL}\\"]
-  }")
-TASK_ID=$(echo "$SUBMIT" | jq -r '.task_id')
-echo "Submitted image task: $TASK_ID"
-
-# Step 4: 轮询状态，完成后通过 GET /v1/images/{task_id}/content?index=0 获取成图
-while true; do
-  POLL=$(curl --fail-with-body -sS "${base}/v1/images/tasks/$TASK_ID" \\
-    -H "Authorization: Bearer $API_KEY")
-  STATUS=$(echo "$POLL" | jq -r '.status')
-  echo "status=$STATUS"
-  if [ "$STATUS" = "completed" ]; then
-    echo "Image URL: $(echo "$POLL" | jq -r '.images[0].url')"
-    # 注意：下载路径是 /v1/images/{task_id}/content（跨源 302 跳转切勿附带平台 Authorization 头）
-    curl --fail-with-body -sS -L "${base}/v1/images/$TASK_ID/content?index=0" \\
-      -H "Authorization: Bearer $API_KEY" -o "./output.png"
-    break
-  fi
-  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
-  sleep 2
-done`
-  }
-
-  if (doc.mediaType === 'volcengine_official') {
-    return `# 一体化流程（仅限 Seedance-官转分组）：1) 本地参考图直传 OSS -> 2) 提交火山官方协议任务 -> 3) 轮询获取成片
-FILE_PATH="./character.png"
-FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
-[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
-
-# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
-PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"character.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
-
-UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
-PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
-
-# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
-curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
-  -H "Content-Type: image/png" \\
-  -H "Content-Length: $FILE_SIZE" \\
-  --data-binary "@$FILE_PATH"
-
-# Step 3: 将 PUBLIC_URL（或已托管的 asset:// 素材引用）填入火山官方 content[] 提交生成（推荐传标准模型 ID，亦兼容 doubao-seedance-2-6-261215）
-SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: demo-volc-upload-001" \\
-  -d "{
-    \\"model\\": \\"seedance-2.6\\",
-    \\"content\\": [
-      { \\"type\\": \\"text\\", \\"text\\": \\"保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进\\" },
-      { \\"type\\": \\"image_url\\", \\"image_url\\": { \\"url\\": \\"\${PUBLIC_URL}\\" }, \\"role\\": \\"reference_image\\" }
-    ],
-    \\"resolution\\": \\"1080p\\",
-    \\"ratio\\": \\"16:9\\",
-    \\"duration\\": 5,
-    \\"generate_audio\\": true,
-    \\"watermark\\": false,
-    \\"return_last_frame\\": true
-  }")
-TASK_ID=$(echo "$SUBMIT" | jq -r '.id')
-echo "Submitted volcengine task: $TASK_ID"
-
-# Step 4: 轮询状态（queued / running / succeeded / failed，查询免余额校验）
-while true; do
-  POLL=$(curl --fail-with-body -sS "${base}/api/v3/contents/generations/tasks/$TASK_ID" \\
-    -H "Authorization: Bearer $API_KEY")
-  STATUS=$(echo "$POLL" | jq -r '.status')
-  echo "status=$STATUS progress=$(echo "$POLL" | jq -r '.progress')%"
-  if [ "$STATUS" = "succeeded" ]; then
-    echo "Video URL: $(echo "$POLL" | jq -r '.content.video_url')"
-    echo "Last Frame: $(echo "$POLL" | jq -r '.content.last_frame_url // empty')"
-    echo "Total Tokens: $(echo "$POLL" | jq -r '.usage.total_tokens')"
-    break
-  fi
-  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
-  sleep 5
-done`
-  }
-
-  // Video model integrated workflow
-  const res = doc.defaultResolution ?? '720p'
-  const taskTypeLine = doc.forbidTaskType ? '' : `\n    \\"task_type\\": \\"reference\\",`
-  return `# 一体化流程：1) 本地参考图自动直传 OSS -> 2) 自动提交 ${doc.id} 视频任务 -> 3) 轮询获取成片
-FILE_PATH="./character.png"
-FILE_SIZE=$(wc -c < "$FILE_PATH" | tr -d ' ')
-[ "$FILE_SIZE" -le 52428800 ] || { echo "File exceeds 50 MB (52428800 bytes)"; exit 1; }
-
-# Step 1: 申请 OSS 直传预签名（仅支持 file_size，上限 52428800 字节）
-PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"character.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${FILE_SIZE},\\"upload_mode\\":\\"put\\"}")
-
-UPLOAD_URL=$(echo "$PRESIGN" | jq -r '.upload_url')
-PUBLIC_URL=$(echo "$PRESIGN" | jq -r '.public_url')
-
-# Step 2: 客户端直传 OSS（严禁附带平台 Authorization 头）
-curl --fail-with-body -sS -X PUT "$UPLOAD_URL" \\
-  -H "Content-Type: image/png" \\
-  -H "Content-Length: $FILE_SIZE" \\
-  --data-binary "@$FILE_PATH"
-
-# Step 3: 自动将 PUBLIC_URL 带入任务参数提交生成（附带 Idempotency-Key）
-SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/v1/videos" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: demo-${doc.id}-upload-001" \\
-  -d "{
-    \\"model\\": \\"${doc.id}\\",${taskTypeLine}
-    \\"prompt\\": \\"保持@图1中的人物造型与服装，在夕阳海风中微笑转身，镜头缓慢推进\\",
-    \\"reference_images\\": [\\"\${PUBLIC_URL}\\"],
-    \\"resolution\\": \\"${res}\\",
-    \\"ratio\\": \\"16:9\\",
-    \\"duration\\": 5,
-    \\"generate_audio\\": true
-  }")
-TASK_ID=$(echo "$SUBMIT" | jq -r '.task_id')
-echo "Submitted video task: $TASK_ID"
-
-# Step 4: 轮询状态（queued / in_progress / completed / failed）直至终态；网关不提前判定超时，高峰或长视频场景建议客户端放宽等待窗口（如 2 小时或持续轮询直至终态）
-while true; do
-  POLL=$(curl --fail-with-body -sS "${base}/v1/videos/$TASK_ID" \\
-    -H "Authorization: Bearer $API_KEY")
-  STATUS=$(echo "$POLL" | jq -r '.status')
-  echo "status=$STATUS progress=$(echo "$POLL" | jq -r '.progress')%"
-  if [ "$STATUS" = "completed" ]; then
-    echo "Video URL: $(echo "$POLL" | jq -r '.video_url')"
-    break
-  fi
-  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
-  sleep 5
-done`
-}
-
-export function buildIntegratedUploadPython(doc: AsyncModelDocSpec, baseUrl: string): string {
-  const base = normalizeBaseUrl(baseUrl)
-  const uploadHelper = `import os
-import time
-import uuid
-import requests
-
-BASE_URL = "${base}"
-API_KEY = os.environ["API_KEY"]
-MAX_UPLOAD_BYTES = 52_428_800  # 50 MB 硬上限
-
-def upload_reference_to_oss(file_path: str, media_type: str, content_type: str, mode: str = "put") -> str:
-    """自动申请预签名并直传本地参考素材至 OSS，返回可直接传入任务的 public_url。"""
-    file_size = os.path.getsize(file_path)
-    if not (1 <= file_size <= MAX_UPLOAD_BYTES):
-        raise ValueError(f"file_size must be 1..{MAX_UPLOAD_BYTES} bytes, got {file_size}")
-
-    presign_resp = requests.post(
-        f"{BASE_URL}/v1/media/upload-presign",
-        headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={
-            "media_type": media_type,
-            "filename": os.path.basename(file_path),
-            "content_type": content_type,
-            "file_size": file_size,  # 仅支持 file_size，不兼容 size_bytes
-            "upload_mode": mode,
-        },
-        timeout=30,
-    )
-    presign_resp.raise_for_status()
-    info = presign_resp.json()  # 顶层直出，无 {code, data}
-
-    # 直传 OSS 严禁附带平台 Authorization 头
-    with open(file_path, "rb") as fp:
-        if info["method"] == "POST":
-            # POST 模式：先写全部 form_fields，最后放 file 字段
-            up = requests.post(
-                info["upload_url"],
-                data=info["form_fields"],
-                files={"file": (os.path.basename(file_path), fp, content_type)},
-                timeout=120,
-            )
-        else:
-            # PUT 模式：原样透传响应返回的 headers（Content-Type + Content-Length）
-            up = requests.put(info["upload_url"], headers=info["headers"], data=fp, timeout=120)
-        up.raise_for_status()
-
-    return info["public_url"]`
-
-  if (doc.mediaType === 'audio') {
-    return `${uploadHelper}
-
-# 1) 客户端自动直传本地参考视频至 OSS，拿到 public_url
-video_public_url = upload_reference_to_oss("./scene.mp4", "video", "video/mp4")
-
-# 2) 自动将 public_url 带入任务参数提交生成（支持 Idempotency-Key）
-submit = requests.post(
-    f"{BASE_URL}/v1/audio/generations",
-    headers={
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json",
-        "Idempotency-Key": str(uuid.uuid4()),
-    },
-    json={
-        "model": "seed-audio-1.5",
-        "scenario": "omni-dubbing",
-        "prompt": "请根据画面节奏配一段充满张力的悬疑旁白，并在转场处加入低沉的环境音效。",
-        "video_urls": [video_public_url],
-    },
-    timeout=60,
-)
-submit.raise_for_status()
-task_id = submit.json()["data"][0]["task_id"]
-
-# 3) 轮询音频任务状态（返回 {code, data} 包络；时间戳字段为 data.created）
-while True:
-    poll = requests.get(
-        f"{BASE_URL}/v1/audio/tasks/{task_id}",
-        headers={"Authorization": f"Bearer {API_KEY}"},
-        timeout=30,
-    )
-    poll.raise_for_status()
-    data = poll.json()["data"]
-    if data["status"] == "completed":
-        print("Audio URL:", data["result"]["audios"][0]["url"])
-        print("Usage:", data["usage"])
-        break
-    if data["status"] == "failed":
-        raise RuntimeError(data.get("error"))
-    time.sleep(4)`
-  }
-
-  if (doc.mediaType === 'image') {
-    if (doc.id === 'muse-image-2.0') {
-      return `${uploadHelper}
-
-# 1) 客户端自动直传本地参考图至 OSS，拿到 public_url（muse-image-2.0 最多支持 20 张参考图）
-ref_public_url = upload_reference_to_oss("./reference.png", "image", "image/png")
-
-# 2) 自动带入 reference_images 提交任务（HTTP 202 Accepted，支持 Idempotency-Key）
-submit = requests.post(
-    f"{BASE_URL}/v1/images/tasks",
-    headers={
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json",
-        "Idempotency-Key": str(uuid.uuid4()),
-    },
-    json={
-        "model": "muse-image-2.0",
-        "prompt": "保持参考图主体细节与质感，将背景替换为自然柔光木质工作室台面，电影级光影",
-        "aspect_ratio": "16:9",
-        "n": 1,
-        "output_format": "png",
-        "reference_images": [ref_public_url],
-    },
-    timeout=60,
-)
-submit.raise_for_status()
-task_id = submit.json()["task_id"]
-
-# 3) 轮询任务状态（顶层对象，当前不返回 usage 字段）
-while True:
-    poll = requests.get(
-        f"{BASE_URL}/v1/images/tasks/{task_id}",
-        headers={"Authorization": f"Bearer {API_KEY}"},
-        timeout=30,
-    )
-    poll.raise_for_status()
-    result = poll.json()
-    if result["status"] == "completed":
-        print("Image URL:", result["images"][0]["url"])
-        # 或通过 GET /v1/images/{task_id}/content?index=0 下载（非 /v1/images/tasks/{task_id}/content）
-        break
-    if result["status"] == "failed":
-        raise RuntimeError(result.get("error"))
-    time.sleep(2)`
-    }
-    return `${uploadHelper}
-
-# 1) 客户端自动直传本地参考图至 OSS，拿到 public_url
-ref_public_url = upload_reference_to_oss("./reference.png", "image", "image/png")
-
-# 2) 自动带入 reference_images 提交任务（HTTP 202 Accepted，支持 Idempotency-Key）
-submit = requests.post(
-    f"{BASE_URL}/v1/images/tasks",
-    headers={
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json",
-        "Idempotency-Key": str(uuid.uuid4()),
-    },
-    json={
-        "model": "seedream-5.5",
-        "prompt": "保持参考图主体造型，将背景替换为清晨柔光大理石台面，商业产品摄影质感",
-        "resolution": "2K",
-        "reference_images": [ref_public_url],
-    },
-    timeout=60,
-)
-submit.raise_for_status()
-task_id = submit.json()["task_id"]
-
-# 3) 轮询任务状态（顶层对象，当前不返回 usage 字段）
-while True:
-    poll = requests.get(
-        f"{BASE_URL}/v1/images/tasks/{task_id}",
-        headers={"Authorization": f"Bearer {API_KEY}"},
-        timeout=30,
-    )
-    poll.raise_for_status()
-    result = poll.json()
-    if result["status"] == "completed":
-        print("Image URL:", result["images"][0]["url"], result["images"][0].get("size"))
-        # 或通过 GET /v1/images/{task_id}/content?index=0 下载（非 /v1/images/tasks/{task_id}/content）
-        break
-    if result["status"] == "failed":
-        raise RuntimeError(result.get("error"))
-    time.sleep(2)`
-  }
-
-  if (doc.mediaType === 'volcengine_official') {
-    return `${uploadHelper}
-
-# 1) 客户端自动直传本地参考图至 OSS，拿到稳定公网 public_url（也支持直接使用 asset://... 素材引用）
-ref_image_url = upload_reference_to_oss("./character.png", "image", "image/png")
-
-# 2) 使用火山官方协议提交任务（仅限 Seedance-官转分组；推荐传标准模型 ID，亦兼容 doubao-seedance-2-6-261215）
-submit = requests.post(
-    f"{BASE_URL}/api/v3/contents/generations/tasks",
-    headers={
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json",
-        "Idempotency-Key": str(uuid.uuid4()),
-    },
-    json={
-        "model": "seedance-2.6",
-        "content": [
-            {"type": "text", "text": "保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进"},
-            {"type": "image_url", "image_url": {"url": ref_image_url}, "role": "reference_image"},
-        ],
-        "resolution": "1080p",
-        "ratio": "16:9",
-        "duration": 5,
-        "generate_audio": True,
-        "watermark": False,
-        "return_last_frame": True,
-    },
-    timeout=60,
-)
-submit.raise_for_status()
-task_id = submit.json()["id"]
-
-# 3) 轮询任务状态（queued / running / succeeded / failed；查询免余额校验）
-while True:
-    poll = requests.get(
-        f"{BASE_URL}/api/v3/contents/generations/tasks/{task_id}",
-        headers={"Authorization": f"Bearer {API_KEY}"},
-        timeout=30,
-    )
-    poll.raise_for_status()
-    result = poll.json()
-    if result["status"] == "succeeded":
-        print("Video URL:", result["content"]["video_url"])
-        print("Last Frame URL:", result["content"].get("last_frame_url"))
-        print("Total Tokens:", (result.get("usage") or {}).get("total_tokens"))
-        break
-    if result["status"] == "failed":
-        raise RuntimeError(result.get("error"))
-    time.sleep(5)`
-  }
-
-  const res = doc.defaultResolution ?? '720p'
-  const taskTypeLine = doc.forbidTaskType ? '' : `\n        "task_type": "reference",`
-  return `${uploadHelper}
-
-# 1) 客户端自动直传本地参考图至 OSS，拿到 public_url
-ref_image_url = upload_reference_to_oss("./character.png", "image", "image/png")
-
-# 2) 自动将 public_url 带入任务参数提交生成（支持 Idempotency-Key）
-submit = requests.post(
-    f"{BASE_URL}/v1/videos",
-    headers={
-        "Authorization": f"Bearer {API_KEY}",
-        "Content-Type": "application/json",
-        "Idempotency-Key": str(uuid.uuid4()),
-    },
-    json={
-        "model": "${doc.id}",${taskTypeLine}
-        "prompt": "保持@图1中的人物造型与服装，在夕阳海风中微笑转身，镜头缓慢推进",
-        "reference_images": [ref_image_url],
-        "resolution": "${res}",
-        "ratio": "16:9",
-        "duration": 5,
-        "generate_audio": True,
-    },
-    timeout=60,
-)
-submit.raise_for_status()
-task_id = submit.json()["task_id"]
-
-# 3) 轮询视频任务状态直至终态（网关不提前判定超时，高峰或长视频建议放宽客户端等待窗口如 2 小时或持续轮询直至终态）
-while True:
-    poll = requests.get(
-        f"{BASE_URL}/v1/videos/{task_id}",
-        headers={"Authorization": f"Bearer {API_KEY}"},
-        timeout=30,
-    )
-    poll.raise_for_status()
-    result = poll.json()
-    if result["status"] == "completed":
-        print("Video URL:", result["video_url"])
-        print("Usage:", result.get("usage"))
-        break
-    if result["status"] == "failed":
-        raise RuntimeError(result.get("error"))
-    time.sleep(5)`
-}
-
-export function buildIntegratedUploadTypeScript(doc: AsyncModelDocSpec, baseUrl: string): string {
-  const base = normalizeBaseUrl(baseUrl)
-  const helper = `const BASE_URL = '${base}'
-const MAX_UPLOAD_BYTES = 52_428_800 // 50 MB 硬上限
-
-interface PresignResponse {
-  upload_id: string
-  method: 'PUT' | 'POST'
-  upload_url: string
-  headers?: Record<string, string>
-  form_fields?: Record<string, string>
-  public_url: string
-  media_type: 'image' | 'video' | 'audio'
-  max_size_bytes: number
-  expires_at: string
-}
-
-/**
- * 浏览器端安全直传参考素材至 OSS，自动返回可用于异步任务的 public_url。
- * - PUT 模式：file_size 必须严格等于 file.size；浏览器禁止手设 Content-Length，仅传 Content-Type。
- * - POST 模式：先写入全部 form_fields，最后 append('file', file)，推荐用于彻底规避浏览器 PUT header 差异。
- * - 严禁向 upload_url 附带平台 Authorization 请求头。
- */
-async function uploadReferenceFile(
-  apiKey: string,
-  file: File,
-  mediaType: 'image' | 'video' | 'audio',
-  uploadMode: 'put' | 'post' = 'post'
-): Promise<string> {
-  if (file.size < 1 || file.size > MAX_UPLOAD_BYTES) {
-    throw new Error(\`File size must be 1..\${MAX_UPLOAD_BYTES} bytes (<= 50 MB)\`)
-  }
-
-  const presignRes = await fetch(\`\${BASE_URL}/v1/media/upload-presign\`, {
-    method: 'POST',
-    headers: {
-      Authorization: \`Bearer \${apiKey}\`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      media_type: mediaType,
-      filename: file.name,
-      content_type: file.type,
-      file_size: file.size, // 仅支持 file_size，不兼容 size_bytes
-      upload_mode: uploadMode,
-    }),
-  })
-  if (!presignRes.ok) throw new Error(await presignRes.text())
-  const presign: PresignResponse = await presignRes.json()
-
-  if (presign.method === 'POST' && presign.form_fields) {
-    const form = new FormData()
-    for (const [k, v] of Object.entries(presign.form_fields)) {
-      form.append(k, v)
-    }
-    form.append('file', file) // file 必须是最后一个字段
-    const up = await fetch(presign.upload_url, { method: 'POST', body: form })
-    if (!up.ok) throw new Error(\`OSS POST upload failed: \${up.status}\`)
-  } else {
-    // 浏览器不可手动设置 Content-Length（Forbidden Header），仅传 Content-Type
-    const contentType = presign.headers?.['Content-Type'] ?? file.type
-    const up = await fetch(presign.upload_url, {
-      method: 'PUT',
-      headers: { 'Content-Type': contentType },
-      body: file,
-    })
-    if (!up.ok) throw new Error(\`OSS PUT upload failed: \${up.status}\`)
-  }
-
-  return presign.public_url
-}`
-
-  if (doc.mediaType === 'audio') {
-    return `${helper}
-
-export async function generateAudioWithLocalVideo(apiKey: string, videoFile: File) {
-  // 1) 自动直传本地参考视频获取 public_url
-  const videoUrl = await uploadReferenceFile(apiKey, videoFile, 'video', 'post')
-
-  // 2) 自动提交异步音频配音任务（支持 Idempotency-Key）
-  const submitRes = await fetch(\`\${BASE_URL}/v1/audio/generations\`, {
-    method: 'POST',
-    headers: {
-      Authorization: \`Bearer \${apiKey}\`,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
-    },
-    body: JSON.stringify({
-      model: 'seed-audio-1.5',
-      scenario: 'omni-dubbing',
-      prompt: '请根据画面节奏配一段充满张力的悬疑旁白，并在转场处加入低沉的环境音效。',
-      video_urls: [videoUrl],
-    }),
-  })
-  if (!submitRes.ok) throw new Error(await submitRes.text())
-  const submitJson = await submitRes.json()
-  const taskId: string = submitJson.data[0].task_id
-
-  // 3) 轮询音频任务状态（返回 {code, data} 包络）
-  while (true) {
-    const pollRes = await fetch(\`\${BASE_URL}/v1/audio/tasks/\${taskId}\`, {
-      headers: { Authorization: \`Bearer \${apiKey}\` },
-    })
-    if (!pollRes.ok) throw new Error(await pollRes.text())
-    const { data } = await pollRes.json()
-    if (data.status === 'completed') return data.result.audios[0].url as string
-    if (data.status === 'failed') throw new Error(data.error?.message || 'Audio task failed')
-    await new Promise((r) => setTimeout(r, 4000))
-  }
-}`
-  }
-
-  if (doc.mediaType === 'image') {
-    if (doc.id === 'muse-image-2.0') {
-      return `${helper}
-
-export async function editMuseImageWithLocalImage(apiKey: string, imageFile: File) {
-  // 1) 自动直传本地参考图获取 public_url（muse-image-2.0 最多支持 20 张参考图）
-  const refUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
-
-  // 2) 自动提交异步图片任务（HTTP 202 Accepted，支持 Idempotency-Key）
-  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
-    method: 'POST',
-    headers: {
-      Authorization: \`Bearer \${apiKey}\`,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
-    },
-    body: JSON.stringify({
-      model: 'muse-image-2.0',
-      prompt: '保持参考图主体细节与质感，将背景替换为自然柔光木质工作室台面，电影级光影',
-      aspect_ratio: '16:9',
-      n: 1,
-      output_format: 'png',
-      reference_images: [refUrl],
-    }),
-  })
-  if (!submitRes.ok) throw new Error(await submitRes.text())
-  const { task_id: taskId } = await submitRes.json()
-
-  // 3) 轮询状态（顶层 JSON，不返回 usage；产物直链位于 images[0].url）
-  while (true) {
-    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
-      headers: { Authorization: \`Bearer \${apiKey}\` },
-    })
-    if (!pollRes.ok) throw new Error(await pollRes.text())
-    const result = await pollRes.json()
-    if (result.status === 'completed') return result.images[0].url as string
-    if (result.status === 'failed') throw new Error(result.error?.message || 'Image task failed')
-    await new Promise((r) => setTimeout(r, 2000))
-  }
-}`
-    }
-    return `${helper}
-
-export async function editSeedreamWithLocalImage(apiKey: string, imageFile: File) {
-  // 1) 自动直传本地参考图获取 public_url
-  const refUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
-
-  // 2) 自动提交异步图片任务（HTTP 202 Accepted，支持 Idempotency-Key）
-  const submitRes = await fetch(\`\${BASE_URL}/v1/images/tasks\`, {
-    method: 'POST',
-    headers: {
-      Authorization: \`Bearer \${apiKey}\`,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
-    },
-    body: JSON.stringify({
-      model: 'seedream-5.5',
-      prompt: '保持参考图主体造型，将背景替换为清晨柔光大理石台面，商业产品摄影质感',
-      resolution: '2K',
-      reference_images: [refUrl],
-    }),
-  })
-  if (!submitRes.ok) throw new Error(await submitRes.text())
-  const { task_id: taskId } = await submitRes.json()
-
-  // 3) 轮询状态（顶层 JSON，不返回 usage；产物直链位于 images[0].url）
-  while (true) {
-    const pollRes = await fetch(\`\${BASE_URL}/v1/images/tasks/\${taskId}\`, {
-      headers: { Authorization: \`Bearer \${apiKey}\` },
-    })
-    if (!pollRes.ok) throw new Error(await pollRes.text())
-    const result = await pollRes.json()
-    if (result.status === 'completed') return result.images[0].url as string
-    if (result.status === 'failed') throw new Error(result.error?.message || 'Image task failed')
-    await new Promise((r) => setTimeout(r, 2000))
-  }
-}`
-  }
-
-  if (doc.mediaType === 'volcengine_official') {
-    return `${helper}
-
-export async function generateVolcengineVideoWithLocalReference(apiKey: string, imageFile: File) {
-  // 1) 自动直传本地参考图获取 public_url（也支持直接传 asset://... 素材引用）
-  const refImageUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
-
-  // 2) 调用火山官方协议创建视频任务（仅限 Seedance-官转分组；推荐传标准模型 ID，亦兼容 doubao-seedance-2-6-261215）
-  const submitRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
-    method: 'POST',
-    headers: {
-      Authorization: \`Bearer \${apiKey}\`,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
-    },
-    body: JSON.stringify({
-      model: 'seedance-2.6',
-      content: [
-        { type: 'text', text: '保持参考图人物造型与服装，在金色夕阳海边微笑转身，镜头缓慢推进' },
-        { type: 'image_url', image_url: { url: refImageUrl }, role: 'reference_image' },
-      ],
-      resolution: '1080p',
-      ratio: '16:9',
-      duration: 5,
-      generate_audio: true,
-      watermark: false,
-      return_last_frame: true,
-    }),
-  })
-  if (!submitRes.ok) throw new Error(await submitRes.text())
-  const { id: taskId } = await submitRes.json()
-
-  // 3) 轮询任务状态（queued / running / succeeded / failed；查询免余额校验）
-  while (true) {
-    const pollRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks/\${taskId}\`, {
-      headers: { Authorization: \`Bearer \${apiKey}\` },
-    })
-    if (!pollRes.ok) throw new Error(await pollRes.text())
-    const result = await pollRes.json()
-    if (result.status === 'succeeded') {
-      return {
-        videoUrl: result.content?.video_url as string,
-        lastFrameUrl: result.content?.last_frame_url as string | undefined,
-        totalTokens: result.usage?.total_tokens as number | undefined,
-      }
-    }
-    if (result.status === 'failed') {
-      throw new Error(result.error?.message || 'Volcengine video task failed')
-    }
-    await new Promise((r) => setTimeout(r, 5000))
-  }
-}`
-  }
-
-  const res = doc.defaultResolution ?? '720p'
-  const taskTypeProp = doc.forbidTaskType ? '' : `\n      task_type: 'reference',`
-  return `${helper}
-
-export async function generateVideoWithLocalReference(apiKey: string, imageFile: File) {
-  // 1) 自动直传本地参考图获取 public_url
-  const refImageUrl = await uploadReferenceFile(apiKey, imageFile, 'image', 'post')
-
-  // 2) 自动提交异步视频任务（支持 Idempotency-Key）
-  const submitRes = await fetch(\`\${BASE_URL}/v1/videos\`, {
-    method: 'POST',
-    headers: {
-      Authorization: \`Bearer \${apiKey}\`,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
-    },
-    body: JSON.stringify({
-      model: '${doc.id}',${taskTypeProp}
-      prompt: '保持@图1中的人物造型与服装，在夕阳海风中微笑转身，镜头缓慢推进',
-      reference_images: [refImageUrl],
-      resolution: '${res}',
-      ratio: '16:9',
-      duration: 5,
-      generate_audio: true,
-    }),
-  })
-  if (!submitRes.ok) throw new Error(await submitRes.text())
-  const { task_id: taskId } = await submitRes.json()
-
-  // 3) 轮询视频任务状态直至终态（网关不提前判定超时，高峰或长视频建议放宽等待窗口如 2 小时或持续轮询直至终态）
-  while (true) {
-    const pollRes = await fetch(\`\${BASE_URL}/v1/videos/\${taskId}\`, {
-      headers: { Authorization: \`Bearer \${apiKey}\` },
-    })
-    if (!pollRes.ok) throw new Error(await pollRes.text())
-    const result = await pollRes.json()
-    if (result.status === 'completed') return result.video_url as string
-    if (result.status === 'failed') throw new Error(result.error?.message || 'Video task failed')
-    await new Promise((r) => setTimeout(r, 5000))
-  }
-}`
-}
 
 // ── Video Model Factory (Unified Downstream Video Protocol) ──
 
@@ -1845,16 +742,6 @@ function buildVideoModelDoc(cfg: VideoModelConfig): AsyncModelDocSpec {
         ]
 
   const endpoints: ApiEndpointSpec[] = [
-    {
-      method: 'POST',
-      path: '/v1/media/upload-presign',
-      compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: 'OSS 参考素材直传预签名（≤50MB）', en: 'OSS Reference Media Upload Presign (<=50MB)' },
-      description: {
-        zh: '申请单次 OSS 安全直传地址（PUT/POST），客户端直传本地参考素材获取公网 public_url 后自动填入任务参数；仅支持 file_size（上限 52,428,800 字节），顶层 JSON 直出',
-        en: 'Requests a single-use OSS presigned URL (PUT/POST) so clients upload local reference media directly and pass public_url into task submission. Accepts file_size only (<= 52,428,800 bytes), top-level JSON.',
-      },
-    },
     {
       method: 'POST',
       path: '/v1/videos',
@@ -2691,14 +1578,14 @@ print("Final 1080p video:", final_result["video_url"])`
       },
     },
     {
-      condition: { zh: '任务状态 failed 或素材读取失败', en: 'Status failed or asset fetch error' },
+      condition: { zh: '任务状态 failed 或参考素材读取失败', en: 'Status failed or reference asset fetch error' },
       cause: {
-        zh: '参考素材 URL 无法公网匿名访问、格式不受支持或触发内容安全审核',
-        en: 'Reference URL is unreachable publicly, unsupported format, or blocked by safety moderation.',
+        zh: '参考素材 URL 无法公网匿名访问、被防盗链拦截、链接已过期、格式不受支持或触发内容安全审核',
+        en: 'Reference URL is not publicly reachable, blocked by hotlink protection, expired, unsupported format, or blocked by safety moderation.',
       },
       solution: {
-        zh: '推荐在提交流程中自动集成 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取稳定 public_url 后提交；失败订单已自动全额退款',
-        en: 'Integrate POST /v1/media/upload-presign (<=50MB) into task submission to upload to OSS and obtain a reliable public_url; failed tasks are auto-refunded.',
+        zh: '请检查参考素材 URL 是否为有效公网 HTTPS 链接、匿名 GET/HEAD 返回 HTTP 200、未开启 Referer 防盗链或登录鉴权，且非内网地址或过短有效期的临时链接；失败订单已自动 100% 全额退款',
+        en: 'Verify reference URLs are valid public HTTPS links returning HTTP 200 on anonymous GET/HEAD without Referer hotlink protection, login gates, private IPs, or expired temporary links; failed tasks are 100% auto-refunded.',
       },
     },
     {
@@ -2732,8 +1619,8 @@ print("Final 1080p video:", final_result["video_url"])`
     badge: cfg.badge,
     summary: cfg.summary,
     protocolNote: {
-      zh: `全部 10 款异步视频模型遵循 100% 统一协议（POST /v1/videos 返回 HTTP 200 · GET /v1/videos/{task_id} · GET /v1/videos/{task_id}/content · POST /v1/media/upload-presign），网关自动适配不同模型底层差异，下游切换 model 字段即可无缝调用；网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时），仅当上游返回失败/超时终态时同步为 failed 并 100% 全额退还预扣额度；支持 Idempotency-Key 与 callback_url（转发上游不主动回调），不支持取消任务。${isSeedanceModel ? '若使用「Seedance-官转」系列分组，还可切换至左侧「火山官方协议」文档使用原生 /api/v3/contents/generations/tasks 接口接入（同一 API Key、定价与任务记录双协议共享）。' : ''}`,
-      en: `All 10 async video models share one 100% unified protocol (POST /v1/videos HTTP 200, GET /v1/videos/{task_id}, GET /v1/videos/{task_id}/content, POST /v1/media/upload-presign); the gateway adapts model-specific differences automatically so callers can switch the model field seamlessly. The gateway never proactively aborts or prematurely times out in-flight video tasks while upstream has not reported failure or timeout—it keeps polling until a terminal status and marks failed with a 100% automatic refund only on upstream failure/timeout. Supports Idempotency-Key and upstream-forwarded callback_url; task cancellation is not supported.${isSeedanceModel ? ' If you use a "Seedance-官转" (official) group, you may also switch to the "Volcengine Official Protocol" doc in the sidebar to call the native /api/v3/contents/generations/tasks endpoints directly (sharing the same API key, pricing, and task history).' : ''}`,
+      zh: `全部 10 款异步视频模型遵循 100% 统一协议（POST /v1/videos 返回 HTTP 200 · GET /v1/videos/{task_id} · GET /v1/videos/{task_id}/content），参考图片 / 视频 / 音频请直接传入下游自备的公网 HTTP/HTTPS URL，网关自动适配不同模型底层差异，下游切换 model 字段即可无缝调用；网关不主动中断正在生成的视频任务（上游未报超时/失败前持续轮询同步，不会提前判定超时），仅当上游返回失败/超时终态时同步为 failed 并 100% 全额退还预扣额度；支持 Idempotency-Key 与 callback_url（转发上游不主动回调），不支持取消任务。${isSeedanceModel ? '若使用「Seedance-官转」系列分组，还可切换至左侧「火山官方协议」文档使用原生 /api/v3/contents/generations/tasks 接口接入（同一 API Key、定价与任务记录双协议共享）。' : ''}`,
+      en: `All 10 async video models share one 100% unified protocol (POST /v1/videos HTTP 200, GET /v1/videos/{task_id}, GET /v1/videos/{task_id}/content); pass self-hosted public HTTP/HTTPS URLs directly for reference media. The gateway adapts model-specific differences automatically so callers can switch the model field seamlessly. The gateway never proactively aborts or prematurely times out in-flight video tasks while upstream has not reported failure or timeout—it keeps polling until a terminal status and marks failed with a 100% automatic refund only on upstream failure/timeout. Supports Idempotency-Key and upstream-forwarded callback_url; task cancellation is not supported.${isSeedanceModel ? ' If you use a "Seedance-官转" (official) group, you may also switch to the "Volcengine Official Protocol" doc in the sidebar to call the native /api/v3/contents/generations/tasks endpoints directly (sharing the same API key, pricing, and task history).' : ''}`,
     },
     resolutions: cfg.resolutions,
     defaultResolution: cfg.defaultResolution,
@@ -3285,8 +2172,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
   supportsDraft: true,
   assetLimits: {
     notes: {
-      zh: '多模态素材通过 content[] 传入（image_url / video_url / audio_url），支持公网 HTTP/HTTPS URL（推荐先经 POST /v1/media/upload-presign 直传 OSS 获取稳定 public_url）或 asset://... 素材引用；具体素材数量上限随所选 Seedance 模型版本而定。',
-      en: 'Pass multimodal assets via content[] (image_url / video_url / audio_url) using public HTTP/HTTPS URLs (recommended via POST /v1/media/upload-presign) or asset://... references; exact asset count caps follow the selected Seedance model version.',
+      zh: '多模态素材通过 content[] 传入（image_url / video_url / audio_url），支持下游自备的公网匿名可访问 HTTP/HTTPS URL 或 asset://... 素材引用；具体素材数量上限随所选 Seedance 模型版本而定。',
+      en: 'Pass multimodal assets via content[] (image_url / video_url / audio_url) using caller-hosted publicly reachable HTTP/HTTPS URLs or asset://... references; exact asset count caps follow the selected Seedance model version.',
     },
   },
   billingRule: 'per_token',
@@ -3321,16 +2208,6 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
     },
   ],
   endpoints: [
-    {
-      method: 'POST',
-      path: '/v1/media/upload-presign',
-      compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: 'OSS 参考素材直传预签名（可选 · ≤50MB）', en: 'OSS Reference Media Presign (Optional · <=50MB)' },
-      description: {
-        zh: '客户端直传本地图片/视频/音频至对象存储（OSS）获取稳定公网 public_url，单文件 ≤50 MB（52,428,800 字节），零凭证暴露，随后填入 content[] 对应 URL 字段',
-        en: 'Presigns a single-use direct upload (PUT/POST, <=50 MB / 52,428,800 bytes) with zero credential exposure so clients obtain a reliable public_url for content[].',
-      },
-    },
     {
       method: 'POST',
       path: '/api/v3/contents/generations/tasks',
@@ -3413,8 +2290,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
     {
       label: { zh: '素材输入方式', en: 'Asset Input Modes' },
       value: {
-        zh: 'content[] 中图片 / 视频 / 音频均支持公网 HTTP/HTTPS URL（推荐先经 /v1/media/upload-presign 直传 OSS 获取 public_url）或 asset://... 素材引用',
-        en: 'Images, videos, and audio in content[] accept public HTTP/HTTPS URLs (recommended via /v1/media/upload-presign) or asset://... references',
+        zh: 'content[] 中图片 / 视频 / 音频均支持下游自备的公网匿名可访问 HTTP/HTTPS URL 或 asset://... 素材引用',
+        en: 'Images, videos, and audio in content[] accept caller-hosted publicly reachable HTTP/HTTPS URLs or asset://... references',
       },
     },
     {
@@ -3599,8 +2476,8 @@ const SEEDANCE_VOLCENGINE_OFFICIAL_DOC: AsyncModelDocSpec = {
       en: 'Task list query parameters (GET /api/v3/contents/generations/tasks): page_num (default 1), page_size (default 10), filter[Status] (queued / running / succeeded / failed), filter[Model] (standard model ID such as seedance-2.6 recommended; official doubao-seedance-* IDs also accepted). Returns { "items": [...], "total": N, "page_num": 1, "page_size": 10 } with zero-balance access.',
     },
     {
-      zh: '素材引用说明：content[] 中的 image_url / video_url / audio_url 既支持公网可匿名访问的 HTTP/HTTPS URL（本地文件推荐先经 POST /v1/media/upload-presign 直传 OSS 拿到 public_url），也支持直接传入 asset://... 协议素材引用。',
-      en: 'Asset URLs: image_url, video_url, and audio_url entries in content[] accept either publicly reachable HTTP/HTTPS URLs (use POST /v1/media/upload-presign for local files) or asset://... asset references.',
+      zh: '素材引用说明：content[] 中的 image_url / video_url / audio_url 既支持下游自备的公网匿名可访问 HTTP/HTTPS URL（须支持匿名 GET/HEAD 返回 HTTP 200 且放行防盗链），也支持直接传入 asset://... 协议素材引用。',
+      en: 'Asset URLs: image_url, video_url, and audio_url entries in content[] accept either caller-hosted publicly reachable HTTP/HTTPS URLs (anonymous GET/HEAD returning HTTP 200 without hotlink blocking) or asset://... asset references.',
     },
   ],
   scenarios: [
@@ -3779,11 +2656,11 @@ void runVolcengineT2V()`
       },
     },
     {
-      id: 'volc-oss-multimodal',
-      title: { zh: '2. 本地素材直传 OSS + 多模态参考生视频', en: '2. OSS Direct Upload + Multimodal Reference' },
+      id: 'volc-multimodal',
+      title: { zh: '2. 多模态参考生视频（公网 URL / asset:// 素材引用）', en: '2. Multimodal Reference (Public URL / asset://)' },
       description: {
-        zh: '先经 POST /v1/media/upload-presign 将本地参考图与参考视频直传 OSS 拿到稳定公网 public_url（也支持直接传入 asset://... 素材引用），再通过 content[] 与 omni_reference_task_type 提交多模态参考任务（2.6 支持 duration: -1）。',
-        en: 'Upload local reference image/video via POST /v1/media/upload-presign (or pass asset://... references directly) and submit a multimodal reference task with omni_reference_task_type and duration: -1 on Seedance 2.6.',
+        zh: '在 content[] 中直接传入下游自备的公网 HTTP/HTTPS 参考图、参考视频 URL（亦兼容直接传入 asset://... 素材引用），搭配 omni_reference_task_type 提交多模态参考任务（2.6 支持 duration: -1），随后轮询状态获取成片。',
+        en: 'Pass caller-hosted public HTTP/HTTPS reference image/video URLs (or asset://... references) directly in content[] with omni_reference_task_type and duration: -1 on Seedance 2.6, then poll status until succeeded.',
       },
       notes: [
         {
@@ -3791,82 +2668,60 @@ void runVolcengineT2V()`
           en: 'omni_reference_task_type applies only on seedance-2.5 / 2.6 / 2.6-flash when a reference video is included (auto / reference / edit / extend).',
         },
         {
-          zh: '如已有平台素材库资产，可将 image_url / video_url / audio_url 中的 url 直接替换为 asset://... 引用，无需重复上传。',
-          en: 'If you already have managed asset IDs, pass asset://... directly in image_url / video_url / audio_url without re-uploading.',
+          zh: '参考图 / 视频 / 音频须为公网匿名可访问的 HTTPS URL（亦兼容直接传入 asset://... 素材引用），严禁传入内网地址或需登录鉴权的链接。',
+          en: 'Reference images, videos, and audio must use publicly reachable HTTPS URLs (or asset://... references); private IPs and authenticated links are not supported.',
         },
       ],
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
-        return `# Step 1: 本地参考图直传 OSS 拿到 public_url（≤ 50 MB / 52428800 字节）
-IMG_PATH="./character.png"
-IMG_SIZE=$(wc -c < "$IMG_PATH" | tr -d ' ')
-IMG_PRESIGN=$(curl --fail-with-body -sS -X POST "${base}/v1/media/upload-presign" \\
-  -H "Authorization: Bearer $API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d "{\\"media_type\\":\\"image\\",\\"filename\\":\\"character.png\\",\\"content_type\\":\\"image/png\\",\\"file_size\\":\${IMG_SIZE},\\"upload_mode\\":\\"put\\"}")
-curl --fail-with-body -sS -X PUT "$(echo "$IMG_PRESIGN" | jq -r '.upload_url')" \\
-  -H "Content-Type: image/png" \\
-  -H "Content-Length: $IMG_SIZE" \\
-  --data-binary "@$IMG_PATH"
-IMG_PUBLIC_URL=$(echo "$IMG_PRESIGN" | jq -r '.public_url')
-
-# Step 2: 组装火山官方 content[] 提交多模态参考（支持公网 URL 或 asset://... 素材引用）
-curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
+        return `# Step 1: 组装火山官方 content[]，直接传入公网 URL（或 asset://... 素材引用）提交多模态参考任务
+SUBMIT=$(curl --fail-with-body -sS -X POST "${base}/api/v3/contents/generations/tasks" \\
   -H "Authorization: Bearer $API_KEY" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: demo-volc-multimodal-001" \\
-  -d "{
-    \\"model\\": \\"seedance-2.6\\",
-    \\"content\\": [
-      { \\"type\\": \\"text\\", \\"text\\": \\"参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声\\" },
-      { \\"type\\": \\"image_url\\", \\"image_url\\": { \\"url\\": \\"\${IMG_PUBLIC_URL}\\" }, \\"role\\": \\"reference_image\\" },
-      { \\"type\\": \\"video_url\\", \\"video_url\\": { \\"url\\": \\"https://cdn.example.com/refs/camera-motion.mp4\\" }, \\"role\\": \\"reference_video\\" },
-      { \\"type\\": \\"audio_url\\", \\"audio_url\\": { \\"url\\": \\"asset://asset-audio-demo-001\\" }, \\"role\\": \\"reference_audio\\" }
+  -d '{
+    "model": "seedance-2.6",
+    "content": [
+      { "type": "text", "text": "参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声" },
+      { "type": "image_url", "image_url": { "url": "https://cdn.example.com/refs/character.png" }, "role": "reference_image" },
+      { "type": "video_url", "video_url": { "url": "https://cdn.example.com/refs/camera-motion.mp4" }, "role": "reference_video" },
+      { "type": "audio_url", "audio_url": { "url": "asset://asset-audio-demo-001" }, "role": "reference_audio" }
     ],
-    \\"resolution\\": \\"1080p\\",
-    \\"ratio\\": \\"16:9\\",
-    \\"duration\\": -1,
-    \\"omni_reference_task_type\\": \\"reference\\",
-    \\"generate_audio\\": true,
-    \\"watermark\\": false
-  }"`
+    "resolution": "1080p",
+    "ratio": "16:9",
+    "duration": -1,
+    "omni_reference_task_type": "reference",
+    "generate_audio": true,
+    "watermark": false
+  }')
+TASK_ID=$(echo "$SUBMIT" | jq -r '.id')
+echo "Created multimodal task: $TASK_ID"
+
+# Step 2: 轮询状态直至 succeeded（免余额校验）
+while true; do
+  POLL=$(curl --fail-with-body -sS "${base}/api/v3/contents/generations/tasks/$TASK_ID" \\
+    -H "Authorization: Bearer $API_KEY")
+  STATUS=$(echo "$POLL" | jq -r '.status')
+  echo "status=$STATUS"
+  if [ "$STATUS" = "succeeded" ]; then
+    echo "Video URL: $(echo "$POLL" | jq -r '.content.video_url')"
+    break
+  fi
+  [ "$STATUS" = "failed" ] && { echo "$POLL"; exit 1; }
+  sleep 5
+done`
       },
       buildPython: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
         return `import os
+import time
 import uuid
 import requests
 
 BASE_URL = "${base}"
 API_KEY = os.environ["API_KEY"]
 
-def upload_to_oss(file_path: str, media_type: str, content_type: str) -> str:
-    size = os.path.getsize(file_path)
-    presign = requests.post(
-        f"{BASE_URL}/v1/media/upload-presign",
-        headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
-        json={
-            "media_type": media_type,
-            "filename": os.path.basename(file_path),
-            "content_type": content_type,
-            "file_size": size,
-            "upload_mode": "put",
-        },
-        timeout=30,
-    )
-    presign.raise_for_status()
-    info = presign.json()
-    with open(file_path, "rb") as fp:
-        # 直传 OSS 严禁附带平台 Authorization 请求头
-        up = requests.put(info["upload_url"], headers=info["headers"], data=fp, timeout=120)
-        up.raise_for_status()
-    return info["public_url"]
-
-# 1) 直传本地参考图与参考视频获取稳定 public_url
-ref_img_url = upload_to_oss("./character.png", "image", "image/png")
-ref_vid_url = upload_to_oss("./motion.mp4", "video", "video/mp4")
-
-# 2) 提交多模态参考任务（同时演示 audio_url 使用 asset://... 引用与 2.6 的 duration=-1）
+# 1) 直接传入公网 HTTPS 参考素材 URL（同时演示 audio_url 使用 asset://... 引用与 2.6 的 duration=-1）
 resp = requests.post(
     f"{BASE_URL}/api/v3/contents/generations/tasks",
     headers={
@@ -3878,8 +2733,8 @@ resp = requests.post(
         "model": "seedance-2.6",
         "content": [
             {"type": "text", "text": "参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声"},
-            {"type": "image_url", "image_url": {"url": ref_img_url}, "role": "reference_image"},
-            {"type": "video_url", "video_url": {"url": ref_vid_url}, "role": "reference_video"},
+            {"type": "image_url", "image_url": {"url": "https://cdn.example.com/refs/character.png"}, "role": "reference_image"},
+            {"type": "video_url", "video_url": {"url": "https://cdn.example.com/refs/camera-motion.mp4"}, "role": "reference_video"},
             {"type": "audio_url", "audio_url": {"url": "asset://asset-audio-demo-001"}, "role": "reference_audio"},
         ],
         "resolution": "1080p",
@@ -3892,42 +2747,35 @@ resp = requests.post(
     timeout=60,
 )
 resp.raise_for_status()
-print("Submitted multimodal task:", resp.json())`
+task_id = resp.json()["id"]
+print("Submitted multimodal task:", task_id)
+
+# 2) 轮询任务状态直至终态（免余额校验）
+while True:
+    poll = requests.get(
+        f"{BASE_URL}/api/v3/contents/generations/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {API_KEY}"},
+        timeout=30,
+    )
+    poll.raise_for_status()
+    result = poll.json()
+    if result["status"] == "succeeded":
+        print("Video URL:", result["content"]["video_url"])
+        break
+    if result["status"] == "failed":
+        raise RuntimeError(result.get("error"))
+    time.sleep(5)`
       },
       buildTypeScript: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
         return `const BASE_URL = '${base}'
 
-async function uploadToOss(apiKey: string, file: File, mediaType: 'image' | 'video' | 'audio') {
-  const presignRes = await fetch(\`\${BASE_URL}/v1/media/upload-presign\`, {
-    method: 'POST',
-    headers: { Authorization: \`Bearer \${apiKey}\`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      media_type: mediaType,
-      filename: file.name,
-      content_type: file.type,
-      file_size: file.size,
-      upload_mode: 'post',
-    }),
-  })
-  if (!presignRes.ok) throw new Error(await presignRes.text())
-  const presign = await presignRes.json()
-  const form = new FormData()
-  for (const [k, v] of Object.entries(presign.form_fields as Record<string, string>)) {
-    form.append(k, v)
-  }
-  form.append('file', file)
-  const up = await fetch(presign.upload_url, { method: 'POST', body: form })
-  if (!up.ok) throw new Error(\`OSS upload failed: \${up.status}\`)
-  return presign.public_url as string
-}
-
-export async function createMultimodalVolcTask(apiKey: string, imageFile: File, videoFile: File) {
-  const [imgUrl, vidUrl] = await Promise.all([
-    uploadToOss(apiKey, imageFile, 'image'),
-    uploadToOss(apiKey, videoFile, 'video'),
-  ])
-
+export async function createMultimodalVolcTask(
+  apiKey: string,
+  refImageUrl = 'https://cdn.example.com/refs/character.png',
+  refVideoUrl = 'https://cdn.example.com/refs/camera-motion.mp4'
+) {
+  // 1) 直接传入公网 HTTPS 参考素材 URL（亦支持 asset://... 素材引用）
   const res = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks\`, {
     method: 'POST',
     headers: {
@@ -3939,8 +2787,8 @@ export async function createMultimodalVolcTask(apiKey: string, imageFile: File, 
       model: 'seedance-2.6',
       content: [
         { type: 'text', text: '参考人物外观与参考视频的运镜节奏，生成霓虹雨夜街头行走画面，配环境雨声' },
-        { type: 'image_url', image_url: { url: imgUrl }, role: 'reference_image' },
-        { type: 'video_url', video_url: { url: vidUrl }, role: 'reference_video' },
+        { type: 'image_url', image_url: { url: refImageUrl }, role: 'reference_image' },
+        { type: 'video_url', video_url: { url: refVideoUrl }, role: 'reference_video' },
         { type: 'audio_url', audio_url: { url: 'asset://asset-audio-demo-001' }, role: 'reference_audio' },
       ],
       resolution: '1080p',
@@ -3952,7 +2800,19 @@ export async function createMultimodalVolcTask(apiKey: string, imageFile: File, 
     }),
   })
   if (!res.ok) throw new Error(await res.text())
-  return res.json()
+  const { id: taskId } = await res.json()
+
+  // 2) 轮询状态直至终态（免余额校验）
+  while (true) {
+    const pollRes = await fetch(\`\${BASE_URL}/api/v3/contents/generations/tasks/\${taskId}\`, {
+      headers: { Authorization: \`Bearer \${apiKey}\` },
+    })
+    if (!pollRes.ok) throw new Error(await pollRes.text())
+    const result = await pollRes.json()
+    if (result.status === 'succeeded') return result.content?.video_url as string
+    if (result.status === 'failed') throw new Error(result.error?.message || 'Task failed')
+    await new Promise((r) => setTimeout(r, 5000))
+  }
 }`
       },
     },
@@ -4513,8 +3373,8 @@ export async function listAndInspectVolcTasks() {
         en: 'Unreachable reference media URL, invalid format, content moderation rejection, or peak-hour/long-video queue latency.',
       },
       solution: {
-        zh: '本地参考素材优先经 POST /v1/media/upload-presign 直传 OSS 获取稳定 public_url（或使用合规 asset:// 引用）；网关不提前超时，请按 5~10s 持续轮询至终态，若返回 failed 预扣额度已自动 100% 全额退还',
-        en: 'Upload local assets via POST /v1/media/upload-presign for reliable public_url (or use valid asset:// references). Keep polling every 5-10s until terminal state; failed tasks are 100% auto-refunded.',
+        zh: '请检查参考素材 URL 是否为有效公网 HTTPS 链接、匿名 GET/HEAD 返回 HTTP 200、未开启防盗链拦截且非内网或过期临时链（或改用合规 asset://... 素材引用）；网关不提前超时，请按 5~10s 持续轮询至终态，若返回 failed 预扣额度已自动 100% 全额退还',
+        en: 'Verify reference URLs are valid public HTTPS links returning HTTP 200 on anonymous GET/HEAD without hotlink protection, private IPs, or expired temporary links (or use valid asset://... references). Keep polling every 5-10s until terminal state; failed tasks are 100% auto-refunded.',
       },
     },
   ],
@@ -4534,8 +3394,8 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
     en: 'Seed Audio 1.5 natural TTS and multimodal dubbing model supporting text-reading (143 official voices) and omni-dubbing, billed per ceiling integer second of actual output audio.',
   },
   protocolNote: {
-    zh: '异步音频专用接口：POST /v1/audio/generations（HTTP 200 数组包络）、GET /v1/audio/tasks/{task_id}（HTTP 200 {code, data} 包络，兼容 GET /v1/tasks/{task_id} 且保留同包络）、GET /v1/audio/tasks/{task_id}/content 与 POST /v1/media/upload-presign。支持 Idempotency-Key 与 callback_url（透传上游），不支持取消任务；暂未提供公开音色列表 GET API。',
-    en: 'Async audio endpoints: POST /v1/audio/generations (HTTP 200 array envelope), GET /v1/audio/tasks/{task_id} (HTTP 200 {code, data} envelope; GET /v1/tasks/{task_id} keeps the same envelope), GET /v1/audio/tasks/{task_id}/content, and POST /v1/media/upload-presign. Supports Idempotency-Key and forwarded callback_url; no task cancellation and no public voice list GET API.',
+    zh: '异步音频专用接口：POST /v1/audio/generations（HTTP 200 数组包络）、GET /v1/audio/tasks/{task_id}（HTTP 200 {code, data} 包络，兼容 GET /v1/tasks/{task_id} 且保留同包络）与 GET /v1/audio/tasks/{task_id}/content；参考图片 / 视频 / 音频请直接传入下游自备的公网 HTTP/HTTPS URL。支持 Idempotency-Key 与 callback_url（透传上游），不支持取消任务；暂未提供公开音色列表 GET API。',
+    en: 'Async audio endpoints: POST /v1/audio/generations (HTTP 200 array envelope), GET /v1/audio/tasks/{task_id} (HTTP 200 {code, data} envelope; GET /v1/tasks/{task_id} keeps the same envelope), and GET /v1/audio/tasks/{task_id}/content. Pass self-hosted public HTTP/HTTPS URLs directly for reference media. Supports Idempotency-Key and forwarded callback_url; no task cancellation and no public voice list GET API.',
   },
   resolutions: [],
   supportedModes: ['text-reading', 'omni-dubbing'],
@@ -4573,16 +3433,6 @@ const SEED_AUDIO_DOC: AsyncModelDocSpec = {
     },
   ],
   endpoints: [
-    {
-      method: 'POST',
-      path: '/v1/media/upload-presign',
-      compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: 'OSS 参考素材直传预签名（≤50MB）', en: 'OSS Reference Media Upload Presign (<=50MB)' },
-      description: {
-        zh: '申请单次 OSS 安全直传地址（PUT/POST），将 omni-dubbing 本地参考视频/音频/图片直传获取公网 public_url 后自动带入任务；仅支持 file_size（上限 52,428,800 字节）',
-        en: 'Requests a single-use OSS presigned URL (PUT/POST) to upload omni-dubbing reference media and obtain public_url (file_size only, <= 52,428,800 bytes).',
-      },
-    },
     {
       method: 'POST',
       path: '/v1/audio/generations',
@@ -4856,8 +3706,8 @@ void runTextReading()`
       id: 'omni-dubbing-video',
       title: { zh: '2. 多模态视频配音（omni-dubbing）', en: '2. Multimodal Video Dubbing (omni-dubbing)' },
       description: {
-        zh: '传入 video_urls（最多 1 条，推荐通过上方 OSS 预签名一体化直传获取 public_url）并可搭配 audio_urls（最多 6 条）；触发「含参考视频」计费档位。',
-        en: 'Pass video_urls (<=1; obtain public_url via integrated OSS presign upload above) with optional audio_urls (<=6); activates with-video-input billing tier.',
+        zh: '在 video_urls 中直接传入下游自备的公网可访问参考视频 URL（最多 1 条），并可搭配 audio_urls（最多 6 条公网音频 URL）；触发「含参考视频」计费档位。',
+        en: 'Pass caller-hosted public reference video URL in video_urls (<=1) with optional public audio_urls (<=6); activates the with-video-input billing tier.',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
@@ -5159,14 +4009,14 @@ console.log(await res.json())`
       },
     },
     {
-      condition: { zh: '素材下载失败或超出 50MB 直传限制', en: 'Asset unreachable or >50MB direct upload' },
+      condition: { zh: '参考素材读取失败或无法访问', en: 'Reference asset fetch failed or unreachable' },
       cause: {
-        zh: '外部参考音/视频链接需要登录鉴权或公网超时，或直传文件超过 52,428,800 字节',
-        en: 'Reference URL requires authentication/timed out, or direct upload exceeded 52,428,800 bytes.',
+        zh: '传入的参考视频 / 音频 / 图片 URL 无法公网匿名访问、需要登录鉴权、触发防盗链拦截、为内网地址或临时链接已过期',
+        en: 'Reference video/audio/image URL is unreachable publicly, requires login, is blocked by hotlink protection, uses a private IP, or has expired.',
       },
       solution: {
-        zh: '使用上方一体化流程调用 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取稳定 public_url 后提交',
-        en: 'Use the integrated POST /v1/media/upload-presign (<=50MB) flow above to upload to OSS and pass public_url.',
+        zh: '请确保参考素材已托管至公网对象存储或 CDN，检查 URL 为有效 HTTPS 链接、匿名 GET/HEAD 返回 HTTP 200 且放行防盗链、无过短有效期限制后再提交',
+        en: 'Host reference media on public object storage or CDN and verify the HTTPS URL returns HTTP 200 on anonymous GET/HEAD without hotlink blocking, private IPs, or short-lived expiration.',
       },
     },
   ],
@@ -5187,8 +4037,8 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
     en: 'Seedream 5.5 async image generation & native layer decomposition model supporting text-to-image, up to 14 reference images, custom WxH pixel sizes (921,600-4,624,220 px), and transparent layer splitting (2-30 layers).',
   },
   protocolNote: {
-    zh: '异步图片接口：POST /v1/images/tasks（返回 HTTP 202 Accepted，兼容 /v1/images/generations、/v1/images/edits）、GET /v1/images/tasks/{task_id}（HTTP 200 顶层对象，不返回 usage）、内容下载路径为 GET /v1/images/{task_id}/content（支持 ?index=N，注意不是 /v1/images/tasks/{task_id}/content），以及 POST /v1/media/upload-presign。支持 Idempotency-Key 与透传 callback_url，不支持取消任务。',
-    en: 'Async image endpoints: POST /v1/images/tasks (HTTP 202 Accepted; compat /v1/images/generations, /v1/images/edits), GET /v1/images/tasks/{task_id} (HTTP 200 top-level JSON, no usage object), GET /v1/images/{task_id}/content (?index=N — NOT /v1/images/tasks/{task_id}/content), and POST /v1/media/upload-presign. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
+    zh: '异步图片接口：POST /v1/images/tasks（返回 HTTP 202 Accepted，兼容 /v1/images/generations、/v1/images/edits）、GET /v1/images/tasks/{task_id}（HTTP 200 顶层对象，不返回 usage）与内容下载路径 GET /v1/images/{task_id}/content（支持 ?index=N，注意不是 /v1/images/tasks/{task_id}/content）；参考图片请直接传入下游自备的公网 HTTP/HTTPS URL。支持 Idempotency-Key 与透传 callback_url，不支持取消任务。',
+    en: 'Async image endpoints: POST /v1/images/tasks (HTTP 202 Accepted; compat /v1/images/generations, /v1/images/edits), GET /v1/images/tasks/{task_id} (HTTP 200 top-level JSON, no usage object), and GET /v1/images/{task_id}/content (?index=N — NOT /v1/images/tasks/{task_id}/content). Pass self-hosted public HTTP/HTTPS URLs directly for reference images. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
   },
   resolutions: ['1K', '1.5K', '2K'],
   defaultResolution: '1K',
@@ -5233,16 +4083,6 @@ const SEEDREAM_IMAGE_DOC: AsyncModelDocSpec = {
     },
   ],
   endpoints: [
-    {
-      method: 'POST',
-      path: '/v1/media/upload-presign',
-      compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: 'OSS 参考图片直传预签名（≤50MB）', en: 'OSS Reference Image Upload Presign (<=50MB)' },
-      description: {
-        zh: '申请单次 OSS 安全直传地址（PUT/POST），客户端直传本地参考图获取公网 public_url 后自动传入 reference_images；仅支持 file_size（上限 52,428,800 字节）',
-        en: 'Requests a single-use OSS presigned URL (PUT/POST) to upload local reference images and obtain public_url (file_size only, <= 52,428,800 bytes).',
-      },
-    },
     {
       method: 'POST',
       path: '/v1/images/tasks',
@@ -5505,8 +4345,8 @@ void runSeedreamT2I()`
       id: 'multi-image-fusion',
       title: { zh: '2. 图生图 / 多图融合（最多 14 张）', en: '2. Image Edit & Multi-Image Fusion (up to 14)' },
       description: {
-        zh: '在 reference_images 中按顺序传入 1~14 张公网图片 URL（本地图片推荐走上方一体化 OSS 直传获取 public_url；可用 /v1/images/tasks 或 /v1/images/edits）。',
-        en: 'Pass 1-14 public image URLs in reference_images (upload local files via integrated OSS presign above) via /v1/images/tasks or /v1/images/edits.',
+        zh: '在 reference_images 中按顺序传入 1~14 张下游自备的公网匿名可访问 HTTP/HTTPS 图片 URL（可用 /v1/images/tasks 或 /v1/images/edits）。',
+        en: 'Pass 1-14 caller-hosted publicly reachable HTTP/HTTPS image URLs in reference_images via /v1/images/tasks or /v1/images/edits.',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
@@ -5921,11 +4761,14 @@ void runLayerDecomposition()`
       },
     },
     {
-      condition: { zh: 'invalid_reference_image_url', en: 'invalid_reference_image_url' },
-      cause: { zh: '参考图传入了 Base64 / data: URI 或不可公网访问的内网链接', en: 'Reference image used Base64/data: URI or non-public URL' },
+      condition: { zh: 'invalid_reference_image_url / 参考图读取失败', en: 'invalid_reference_image_url / Reference image unreachable' },
+      cause: {
+        zh: '参考图传入了 Base64 / data: URI、内网地址、已过期临时链接，或目标 URL 存在防盗链/登录鉴权导致无法公网匿名访问',
+        en: 'Reference image used Base64/data: URI, private IP, expired temporary link, or a URL blocked by hotlink protection or login.',
+      },
       solution: {
-        zh: '使用上方一体化流程调用 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取公网 public_url 再提交',
-        en: 'Use the integrated POST /v1/media/upload-presign (<=50MB) flow above to upload to OSS and pass public_url.',
+        zh: '请将参考图自行托管至公网对象存储或 CDN，确认 URL 为有效 HTTPS 链接、匿名 GET/HEAD 返回 HTTP 200 且放行防盗链后再提交',
+        en: 'Host reference images on public object storage or CDN and ensure each HTTPS URL returns HTTP 200 on anonymous GET/HEAD without hotlink protection before submitting.',
       },
     },
   ],
@@ -5944,8 +4787,8 @@ const MUSE_IMAGE_DOC: AsyncModelDocSpec = {
     en: 'Muse Image 2.0 async image generation and multi-reference editing model using the unified /v1/images/tasks protocol (also compatible with /v1/images/generations and /v1/images/edits). Delivers native up-to-2K output directly (no upscaling/cutout), supports text-to-image and up to 20 reference images, 7 standard aspect ratios, n=1-4 batch outputs, output_format / negative_prompt / seed controls, and flat per-image billing (no layer decomposition or built-in style presets).',
   },
   protocolNote: {
-    zh: '统一异步图片协议：POST /v1/images/tasks（返回 HTTP 202 Accepted，兼容 POST /v1/images/generations、POST /v1/images/edits）、GET /v1/images/tasks/{task_id}（HTTP 200 顶层对象，不返回 usage；兼容 GET /v1/tasks/{task_id}）、内容下载路径为 GET /v1/images/{task_id}/content?index=N（注意不是 /v1/images/tasks/{task_id}/content），以及 POST /v1/media/upload-presign。支持 Idempotency-Key 与透传 callback_url，不支持取消任务。',
-    en: 'Unified async image protocol: POST /v1/images/tasks (HTTP 202 Accepted; compat POST /v1/images/generations, POST /v1/images/edits), GET /v1/images/tasks/{task_id} (HTTP 200 top-level JSON, no usage object; compat GET /v1/tasks/{task_id}), GET /v1/images/{task_id}/content?index=N (NOT /v1/images/tasks/{task_id}/content), and POST /v1/media/upload-presign. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
+    zh: '统一异步图片协议：POST /v1/images/tasks（返回 HTTP 202 Accepted，兼容 POST /v1/images/generations、POST /v1/images/edits）、GET /v1/images/tasks/{task_id}（HTTP 200 顶层对象，不返回 usage；兼容 GET /v1/tasks/{task_id}）与内容下载路径 GET /v1/images/{task_id}/content?index=N（注意不是 /v1/images/tasks/{task_id}/content）；参考图片请直接传入下游自备的公网 HTTP/HTTPS URL。支持 Idempotency-Key 与透传 callback_url，不支持取消任务。',
+    en: 'Unified async image protocol: POST /v1/images/tasks (HTTP 202 Accepted; compat POST /v1/images/generations, POST /v1/images/edits), GET /v1/images/tasks/{task_id} (HTTP 200 top-level JSON, no usage object; compat GET /v1/tasks/{task_id}), and GET /v1/images/{task_id}/content?index=N (NOT /v1/images/tasks/{task_id}/content). Pass self-hosted public HTTP/HTTPS URLs directly for reference images. Supports Idempotency-Key and forwarded callback_url; non-cancellable.',
   },
   resolutions: ['2K'],
   ratios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
@@ -5954,8 +4797,8 @@ const MUSE_IMAGE_DOC: AsyncModelDocSpec = {
   assetLimits: {
     maxImages: 20,
     notes: {
-      zh: '支持最多 20 张公网 HTTP/HTTPS 参考图片 URL（不支持 Base64 / data: / 内网地址）；本地参考图推荐通过上方 POST /v1/media/upload-presign 一体化直传获取 public_url',
-      en: 'Up to 20 public HTTP/HTTPS reference image URLs (no Base64/data: or private IPs). Upload local files via POST /v1/media/upload-presign above to obtain public_url.',
+      zh: '支持最多 20 张下游自备的公网匿名可访问 HTTP/HTTPS 参考图片 URL（不支持 Base64 / data: / 内网地址 / 过期临时链）',
+      en: 'Up to 20 caller-hosted publicly reachable HTTP/HTTPS reference image URLs (no Base64/data:, private IPs, or expired temporary links).',
     },
   },
   billingRule: 'image_per_image',
@@ -5986,16 +4829,6 @@ const MUSE_IMAGE_DOC: AsyncModelDocSpec = {
     },
   ],
   endpoints: [
-    {
-      method: 'POST',
-      path: '/v1/media/upload-presign',
-      compatPaths: ['/v1/uploads/presign'],
-      purpose: { zh: 'OSS 参考图片直传预签名（≤50MB）', en: 'OSS Reference Image Upload Presign (<=50MB)' },
-      description: {
-        zh: '申请单次 OSS 安全直传地址（PUT/POST），客户端直传本地参考图获取公网 public_url 后自动传入 reference_images；仅支持 file_size（上限 52,428,800 字节）',
-        en: 'Requests a single-use OSS presigned URL (PUT/POST) to upload local reference images and obtain public_url (file_size only, <= 52,428,800 bytes).',
-      },
-    },
     {
       method: 'POST',
       path: '/v1/images/tasks',
@@ -6113,8 +4946,8 @@ const MUSE_IMAGE_DOC: AsyncModelDocSpec = {
       required: { zh: '图生图/多图编辑必填', en: 'Required for editing' },
       aliases: ['image', 'images', 'image_urls'],
       description: {
-        zh: '公网 HTTP/HTTPS 图片 URL 数组，最多 20 张（本地图片请先通过 POST /v1/media/upload-presign 直传获取 public_url）',
-        en: 'Public HTTP/HTTPS image URLs (up to 20; upload local files via POST /v1/media/upload-presign first).',
+        zh: '下游自备的公网匿名可访问 HTTP/HTTPS 图片 URL 数组，最多 20 张（须支持匿名 GET 返回 HTTP 200，不支持 Base64 / 内网地址）',
+        en: 'Caller-hosted publicly reachable HTTP/HTTPS image URLs (up to 20; must return HTTP 200 anonymously; no Base64 or private IPs).',
       },
     },
     {
@@ -6292,8 +5125,8 @@ void runMuseImageT2I()`
       id: 'multi-ref-edit',
       title: { zh: '2. 多参考图编辑与融合（最多 20 张）', en: '2. Multi-Reference Editing & Fusion (up to 20)' },
       description: {
-        zh: '在 reference_images 中传入 1~20 张公网图片 URL（本地图片推荐走上方一体化 OSS 直传获取 public_url；可用 /v1/images/tasks 或兼容入口 /v1/images/edits）。',
-        en: 'Pass 1-20 public image URLs in reference_images (upload local files via integrated OSS presign above) via /v1/images/tasks or compatible /v1/images/edits.',
+        zh: '在 reference_images 中传入 1~20 张下游自备的公网匿名可访问 HTTP/HTTPS 图片 URL（可用 /v1/images/tasks 或兼容入口 /v1/images/edits）。',
+        en: 'Pass 1-20 caller-hosted publicly reachable HTTP/HTTPS image URLs in reference_images via /v1/images/tasks or compatible /v1/images/edits.',
       },
       buildCurl: (baseUrl) => {
         const base = normalizeBaseUrl(baseUrl)
@@ -6602,11 +5435,14 @@ void runMuseImageBatch()`
       },
     },
     {
-      condition: { zh: 'invalid_reference_image_url', en: 'invalid_reference_image_url' },
-      cause: { zh: '参考图传入了 Base64 / data: URI 或不可公网访问的内网链接', en: 'Reference image used Base64/data: URI or non-public URL' },
+      condition: { zh: 'invalid_reference_image_url / 参考图读取失败', en: 'invalid_reference_image_url / Reference image unreachable' },
+      cause: {
+        zh: '参考图传入了 Base64 / data: URI、内网地址、已过期临时链接，或目标 URL 存在防盗链/登录鉴权导致无法公网匿名访问',
+        en: 'Reference image used Base64/data: URI, private IP, expired temporary link, or a URL blocked by hotlink protection or login.',
+      },
       solution: {
-        zh: '使用上方一体化流程调用 POST /v1/media/upload-presign（≤50MB）直传 OSS 获取公网 public_url 再提交',
-        en: 'Use the integrated POST /v1/media/upload-presign (<=50MB) flow above to upload to OSS and pass public_url.',
+        zh: '请将参考图自行托管至公网对象存储或 CDN，确认 URL 为有效 HTTPS 链接、匿名 GET/HEAD 返回 HTTP 200 且放行防盗链后再提交',
+        en: 'Host reference images on public object storage or CDN and ensure each HTTPS URL returns HTTP 200 on anonymous GET/HEAD without hotlink protection before submitting.',
       },
     },
   ],
@@ -7030,7 +5866,7 @@ export async function generateSyncImage(apiKey: string) {
       id: 'sync-edits',
       title: { zh: '2. 同步图生图 / 蒙版编辑（POST /v1/images/edits）', en: '2. Sync Image Edit / Mask (/v1/images/edits)' },
       description: {
-        zh: '支持 multipart/form-data 直传本地图片与透明蒙版（单 part ≤ 50 MB），也支持 application/json 传入公网 image_url 或 DataURL（严禁传 file_id）。',
+        zh: '支持 multipart/form-data 上传本地图片与透明蒙版（单 part ≤ 50 MB），也支持 application/json 传入公网 image_url 或 DataURL（严禁传 file_id）。',
         en: 'Edit images via multipart/form-data (<= 50 MB per part) or application/json using public image_url / DataURL (never pass file_id).',
       },
       buildCurl: (baseUrl) => {
@@ -8139,96 +6975,22 @@ function renderLivePricingMarkdown(
   return lines.join('\n').trimEnd()
 }
 
-function renderIntegratedOssSectionMarkdown(
-  doc: AsyncModelDocSpec,
-  baseUrl: string,
+function renderPublicReferenceUrlSectionMarkdown(
   locale: AsyncDocLocale,
   sectionHeading?: string
 ): string {
   const isEn = locale === 'en'
-  const presignParamRows = OSS_PRESIGN_REQUEST_PARAMS.map(
-    (p) =>
-      `| \`${p.name}\` | \`${p.type}\` | ${escapeMdCell(pickText(p.required, locale))} | ${p.defaultValue ? `\`${p.defaultValue}\`` : '—'} | ${escapeMdCell(pickText(p.description, locale))} |`
-  )
-  const mimeRows = OSS_MIME_WHITELIST.map(
-    (row) =>
-      `| \`${row.mediaType}\` | ${escapeMdCell(row.mimes)} | ${escapeMdCell(pickText(row.extensions, locale))} |`
-  )
-  const corsRows = OSS_CORS_RULES.map(
-    (row) => `| \`${row.item}\` | ${escapeMdCell(pickText(row.value, locale))} |`
-  )
-
   return [
     sectionHeading ??
       (isEn
-        ? '## 3. Recommended End-to-End Flow: Auto-Upload Reference Media to OSS -> Submit Task (<= 50 MB)'
-        : '## 三、一体化推荐接入流程：参考素材自动直传 OSS → 提交任务（≤ 50 MB）'),
+        ? '## 3. Public Reference Media URL Requirements'
+        : '## 三、参考素材公网 URL 接入要求'),
     '',
     isEn
-      ? 'When submitting a task with local reference images, videos, or audio files, integrate OSS direct upload directly inside your submission pipeline: **1) Call `POST /v1/media/upload-presign` (alias `POST /v1/uploads/presign`; no root alias without `/v1`) -> 2) Upload directly to OSS (PUT or POST) -> 3) Pass `public_url` into task creation -> 4) Poll status -> 5) Fetch output**.'
-      : '当任务携带本地参考图片、视频或音频时，推荐在一次任务提交流程中自动集成 OSS 直传：**① 调用 `POST /v1/media/upload-presign`（兼容 `POST /v1/uploads/presign`，无不带 `/v1` 前缀别名）→ ② 客户端直传 OSS 拿到 `public_url` → ③ 自动带入任务参数提交生成 → ④ 轮询状态 → ⑤ 获取产物**。单文件硬上限 `52,428,800` 字节（50 MB），文件流量不经过应用服务器。',
+      ? 'When passing reference images, videos, or audio to async tasks, follow the 3-step workflow: **1) Prepare publicly reachable HTTP/HTTPS asset URLs** (e.g. `https://cdn.example.com/ref.jpg`, `ref.mp4`, `bgm.mp3`) -> **2) Submit the async generation task** -> **3) Poll status and fetch outputs**.'
+      : '提交携带参考图片、参考视频或参考音频的异步任务时，请按三步接入：**① 准备公网匿名可访问的 HTTP/HTTPS 素材 URL**（如 `https://cdn.example.com/ref.jpg`、`ref.mp4`、`bgm.mp3`）→ **② 提交异步生成任务** → **③ 轮询任务状态并获取产物**。',
     '',
-    isEn ? '### End-to-End cURL (Auto OSS Upload -> Task Submit -> Poll)' : '### 一体化代码范例：cURL（自动直传 OSS → 提交任务 → 轮询）',
-    '',
-    '```bash',
-    buildIntegratedUploadCurl(doc, baseUrl),
-    '```',
-    '',
-    isEn ? '### End-to-End Python (Auto OSS Upload -> Task Submit -> Poll)' : '### 一体化代码范例：Python（自动直传 OSS → 提交任务 → 轮询）',
-    '',
-    '```python',
-    buildIntegratedUploadPython(doc, baseUrl),
-    '```',
-    '',
-    isEn
-      ? '### End-to-End TypeScript / Browser (PUT & POST `form_fields` -> Task Submit -> Poll)'
-      : '### 一体化代码范例：TypeScript / Browser（支持 PUT 与 POST `form_fields` → 提交任务 → 轮询）',
-    '',
-    '```typescript',
-    buildIntegratedUploadTypeScript(doc, baseUrl),
-    '```',
-    '',
-    isEn ? '### `POST /v1/media/upload-presign` Request Parameters' : '### `POST /v1/media/upload-presign` 请求参数规范',
-    '',
-    isEn
-      ? '| Parameter | Type | Required | Default | Rules & Description |'
-      : '| 字段名 | 类型 | 必填 | 默认值 | 校验规则与说明 |',
-    '| --- | --- | --- | --- | --- |',
-    ...presignParamRows,
-    '',
-    isEn ? '### Supported MIME Allowlist & Extensions' : '### MIME 白名单与允许扩展名',
-    '',
-    isEn
-      ? '| `media_type` | Allowed `content_type` | Allowed Extensions |'
-      : '| `media_type` | 允许的 `content_type` | 允许扩展名 |',
-    '| --- | --- | --- |',
-    ...mimeRows,
-    '',
-    isEn
-      ? '### Presign Response (`upload_mode: "put"`, Default — Top-Level JSON, No `{code, data}`, No `expires_in`)'
-      : '### 预签名响应示例：`upload_mode: "put"`（默认，顶层直出无 `{code, data}`，无 `expires_in`）',
-    '',
-    '```json',
-    OSS_PRESIGN_RESPONSE_EXAMPLE,
-    '```',
-    '',
-    isEn
-      ? '### Presign Response (`upload_mode: "post"` — Uses `form_fields`, Append `file` Last)'
-      : '### 预签名响应示例：`upload_mode: "post"`（返回 `form_fields`，提交时 `file` 必须是最后一个字段）',
-    '',
-    '```json',
-    OSS_PRESIGN_POST_RESPONSE_EXAMPLE,
-    '```',
-    '',
-    isEn ? '### Browser Direct-Upload Notes' : '### 浏览器直传注意事项',
-    '',
-    ...OSS_BROWSER_NOTES.map((n) => `- ${pickText(n, locale)}`),
-    '',
-    isEn ? '### Minimal OSS Bucket CORS Configuration' : '### OSS Bucket CORS 最小配置指引',
-    '',
-    isEn ? '| CORS Setting | Recommended Value |' : '| 配置项 | 最小推荐配置 |',
-    '| --- | --- |',
-    ...corsRows,
+    ...PUBLIC_REFERENCE_URL_NOTES.map((n) => `- ${pickText(n, locale)}`),
   ].join('\n')
 }
 
@@ -8339,13 +7101,13 @@ export function generateModelDocMarkdown(
     )
   }
 
-  // Integrated OSS Direct Upload Workflow (async docs only)
+  // Public Reference Media URL Requirements (async docs only)
   if (!doc.isSync) {
-    const ossHeading = heading(
-      '一体化推荐接入流程：参考素材自动直传 OSS → 提交任务（≤ 50 MB）',
-      'Recommended End-to-End Flow: Auto-Upload Reference Media to OSS -> Submit Task (<= 50 MB)'
+    const refUrlHeading = heading(
+      '参考素材公网 URL 接入要求',
+      'Public Reference Media URL Requirements'
     )
-    sections.push(renderIntegratedOssSectionMarkdown(doc, baseUrl, locale, ossHeading))
+    sections.push(renderPublicReferenceUrlSectionMarkdown(locale, refUrlHeading))
   }
 
   // Model Specs & Billing

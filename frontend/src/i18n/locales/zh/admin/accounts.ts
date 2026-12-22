@@ -1965,19 +1965,17 @@ export default {
       },
       asyncKeyGuide: {
         apiTab: '异步多模态 API',
-        videoDescription: '使用此 API 密钥调用异步视频生成接口。若需上传本地参考图或参考视频，可先调用预签名直传接口获取公网链接，再提交视频任务并轮询产物。',
-        audioDescription: '使用此 API 密钥调用异步音频生成接口（Seed Audio 1.5）。支持纯文本朗读与基于参考视频的音画配音，本地参考视频可先通过预签名直传获取公网 URL。',
-        imageDescription: '使用此 API 密钥调用异步图片生成与编辑接口（Seedream 5.5 / Muse Image 2.0）。支持文生图、多参考图编辑与图层拆解（Seedream 5.5）。',
+        videoDescription: '使用此 API 密钥调用异步视频生成接口。如需携带参考图片、参考视频或参考音频，请直接传入公网匿名可访问的 HTTP/HTTPS URL，提交视频任务并轮询产物。',
+        audioDescription: '使用此 API 密钥调用异步音频生成接口（Seed Audio 1.5）。支持纯文本朗读与基于参考视频的音画配音，参考音视频请直接传入公网匿名可访问的 HTTP/HTTPS URL。',
+        imageDescription: '使用此 API 密钥调用异步图片生成与编辑接口（Seedream 5.5 / Muse Image 2.0）。支持文生图、多参考图编辑与图层拆解（Seedream 5.5），参考图请直接传入公网匿名可访问的 HTTP/HTTPS URL。',
         videoNote: '兼容 /v1/videos、/v1/video/generations 及 /api/v3/contents/generations/tasks 提交入口；任务完成后可在「异步任务查询」页面预览和复制产物链接。',
         audioNote: '支持 scenario 为 text-reading（文本朗读）或 omni-dubbing（全能配音）；费用按输出音频时长向上取整至整秒结算。',
         imageNote: '兼容 /v1/images/tasks、/v1/images/generations 与 /v1/images/edits；Seedream 5.5 支持 provider_options.layer=true 图层拆解，Muse Image 2.0 支持最多 20 张参考图与 7 种画幅。',
-        stepUploadPath: 'Step 1（可选）· 参考素材直传（POST /v1/media/upload-presign）',
-        stepSubmitPath: 'Step 2 · 提交异步生成任务',
-        stepQueryPath: 'Step 3 · 查询任务状态与下载产物',
-        uploadPresignHint: '单文件最大 50 MB：申请单次安全直传地址（upload_url）与公网地址（public_url），客户端直接上传至对象存储，不经过应用服务器。',
-        videoSubmitHint: '支持模型：seedance-2.6-flash、seedance-2.6、seedance-2.5、seedance-2.5-flash、seedance-2.0、seedance-2.0-fast、seedance-2.0-mini、happywan、happywan-prime、muse-video-2.0。',
-        audioSubmitHint: '支持模型：seed-audio-1.5（纯文本朗读时可省略 video_url 并使用 scenario: "text-reading"）。',
-        imageSubmitHint: '支持模型：seedream-5.5、muse-image-2.0（无参考图时可省略 reference_images 字段）。'
+        stepSubmitPath: 'Step 1 · 提交异步生成任务',
+        stepQueryPath: 'Step 2 · 查询任务状态与下载产物',
+        videoSubmitHint: '支持模型：seedance-2.6-flash、seedance-2.6、seedance-2.5、seedance-2.5-flash、seedance-2.0、seedance-2.0-fast、seedance-2.0-mini、happywan、happywan-prime、muse-video-2.0；参考图片/视频/音频请直接传入公网匿名可访问的 HTTP/HTTPS URL。',
+        audioSubmitHint: '支持模型：seed-audio-1.5（纯文本朗读时可省略 video_url 并使用 scenario: "text-reading"）；参考图片/视频/音频请直接传入公网匿名可访问的 HTTP/HTTPS URL。',
+        imageSubmitHint: '支持模型：seedream-5.5、muse-image-2.0（无参考图时可省略 reference_images 字段）；参考图片/视频/音频请直接传入公网匿名可访问的 HTTP/HTTPS URL。'
       }
     },
 

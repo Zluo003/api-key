@@ -257,6 +257,9 @@ func (s *AliyunOSSDirectService) PresignMediaUpload(
 	if err != nil {
 		return nil, err
 	}
+	if cfg == nil || !cfg.OSSDirectUploadEnabled {
+		return nil, ErrAsyncMediaDirectUploadDisabled
+	}
 	if !cfg.OSSActive() {
 		return nil, ErrAsyncMediaOSSNotEnabled
 	}

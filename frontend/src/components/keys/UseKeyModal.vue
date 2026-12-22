@@ -919,52 +919,6 @@ function generateAsyncMediaFiles(
   apiKey: string
 ): FileConfig[] {
   const isPowerShell = activeTab.value === 'powershell'
-  const presignEndpoint = `${baseUrl}/v1/media/upload-presign`
-
-  const uploadMediaType = platform === 'async_image' ? 'image' : 'video'
-  const uploadFilename = platform === 'async_image' ? 'reference.png' : 'reference.mp4'
-  const uploadContentType = platform === 'async_image' ? 'image/png' : 'video/mp4'
-  const uploadFileSize = platform === 'async_image' ? 1048576 : 5242880
-
-  const presignPayload = `{
-  "media_type": "${uploadMediaType}",
-  "filename": "${uploadFilename}",
-  "content_type": "${uploadContentType}",
-  "file_size": ${uploadFileSize},
-  "upload_mode": "put"
-}`
-
-  const uploadStep: FileConfig = isPowerShell
-    ? {
-        path: t('admin.accounts.asyncKeyGuide.stepUploadPath'),
-        hint: t('admin.accounts.asyncKeyGuide.uploadPresignHint'),
-        content: `# 1) Request direct upload presigned URL
-$headers = @{ Authorization = "Bearer ${apiKey}" }
-$presignBody = @'
-${presignPayload}
-'@
-$presign = Invoke-RestMethod -Method Post -Uri "${presignEndpoint}" -Headers $headers -ContentType "application/json" -Body $presignBody
-
-# 2) Upload local file directly to object storage (PUT)
-Invoke-RestMethod -Method Put -Uri $presign.upload_url -Headers $presign.headers -InFile "./${uploadFilename}"
-
-# 3) Use $presign.public_url in the task request below
-Write-Output $presign.public_url`
-      }
-    : {
-        path: t('admin.accounts.asyncKeyGuide.stepUploadPath'),
-        hint: t('admin.accounts.asyncKeyGuide.uploadPresignHint'),
-        content: `# 1) Request direct upload presigned URL
-curl -sS -X POST "${presignEndpoint}" \\
-  -H "Authorization: Bearer ${apiKey}" \\
-  -H "Content-Type: application/json" \\
-  --data '${presignPayload}'
-
-# 2) PUT local file directly to upload_url with returned headers, then pass public_url below
-curl -X PUT "<upload_url>" \\
-  -H "Content-Type: ${uploadContentType}" \\
-  --upload-file "./${uploadFilename}"`
-      }
 
   let submitEndpoint = ''
   let submitPayload = ''
@@ -984,7 +938,7 @@ curl -X PUT "<upload_url>" \\
   "duration": 5,
   "ratio": "16:9",
   "content": [
-    { "type": "image_url", "image_url": { "url": "<public_url_optional>" }, "role": "first_frame" }
+    { "type": "image_url", "image_url": { "url": "https://cdn.example.com/first-frame.jpg" }, "role": "first_frame" }
   ]
 }`
   } else if (platform === 'async_audio') {
@@ -996,7 +950,7 @@ curl -X PUT "<upload_url>" \\
   "model": "seed-audio-1.5",
   "scenario": "omni-dubbing",
   "prompt": "Warm documentary narrator voice with subtle rain ambience",
-  "video_url": "<public_url_from_step_1>"
+  "video_url": "https://cdn.example.com/reference-video.mp4"
 }`
   } else {
     submitEndpoint = `${baseUrl}/v1/images/tasks`
@@ -1007,7 +961,7 @@ curl -X PUT "<upload_url>" \\
   "model": "seedream-5.5",
   "prompt": "Minimalist studio product photography on soft stone surface",
   "resolution": "2K",
-  "reference_images": ["<public_url_optional>"],
+  "reference_images": ["https://cdn.example.com/reference.png"],
   "provider_options": {
     "layer": false
   }
@@ -1056,7 +1010,7 @@ curl -L "${contentEndpoint}" \\
   -o output.bin`
       }
 
-  return [uploadStep, submitStep, pollStep]
+  return [submitStep, pollStep]
 }
 
 function generateAnthropicFiles(baseUrl: string, apiKey: string): FileConfig[] {

@@ -6,17 +6,10 @@ import {
   ASYNC_MODEL_DOCS,
   ASYNC_MODEL_IDS,
   GPT_IMAGE_MODEL_FAMILY,
-  OSS_MAX_FILE_SIZE_BYTES,
-  OSS_MIME_WHITELIST,
-  OSS_PRESIGN_POST_RESPONSE_EXAMPLE,
-  OSS_PRESIGN_REQUEST_PARAMS,
-  OSS_PRESIGN_RESPONSE_EXAMPLE,
+  PUBLIC_REFERENCE_URL_NOTES,
   UNIFIED_TASK_ENVELOPE_ROWS,
   VOLCENGINE_SEEDANCE_MODEL_FAMILY,
   VOLCENGINE_SEEDANCE_OFFICIAL_IDS,
-  buildIntegratedUploadCurl,
-  buildIntegratedUploadPython,
-  buildIntegratedUploadTypeScript,
   canonicalizeAsyncModelId,
   downloadModelDocMarkdown,
   extractLiveModelGroupPrices,
@@ -129,55 +122,83 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(getAsyncModelDoc('gpt-image-future-preview')?.id).toBe('gpt-image')
   })
 
-  it('documents exact OSS upload-presign contract (file_size <= 52428800, PUT & POST form_fields, MIME allowlist, integrated flows)', () => {
-    expect(OSS_MAX_FILE_SIZE_BYTES).toBe(52428800)
-    expect(OSS_PRESIGN_REQUEST_PARAMS.map((p) => p.name)).toEqual([
-      'media_type',
-      'content_type',
-      'file_size',
-      'filename',
-      'upload_mode',
-    ])
-    expect(OSS_MIME_WHITELIST.map((m) => m.mediaType)).toEqual(['image', 'video', 'audio'])
+  it('exports PUBLIC_REFERENCE_URL_NOTES and strictly forbids upload-presign / presign / OSS / direct-upload across all 15 models', () => {
+    expect(PUBLIC_REFERENCE_URL_NOTES).toHaveLength(4)
+    const notesZh = PUBLIC_REFERENCE_URL_NOTES.map((n) => n.zh).join('\n')
+    const notesEn = PUBLIC_REFERENCE_URL_NOTES.map((n) => n.en).join('\n')
+    expect(notesZh).toContain('HTTP/HTTPS')
+    expect(notesZh).toContain('GET / HEAD')
+    expect(notesZh).toContain('localhost')
+    expect(notesZh).toContain('asset://')
+    expect(notesEn).toContain('HTTP/HTTPS')
+    expect(notesEn).toContain('GET / HEAD')
+    expect(notesEn).toContain('localhost')
+    expect(notesEn).toContain('asset://')
 
-    const putResp = JSON.parse(OSS_PRESIGN_RESPONSE_EXAMPLE)
-    expect(putResp.method).toBe('PUT')
-    expect(putResp.headers).toEqual({ 'Content-Type': 'video/mp4', 'Content-Length': '1048576' })
-    expect(putResp.max_size_bytes).toBe(52428800)
-    expect(putResp.expires_at).toBeTruthy()
-    expect('expires_in' in putResp).toBe(false)
-    expect('code' in putResp).toBe(false)
-
-    const postResp = JSON.parse(OSS_PRESIGN_POST_RESPONSE_EXAMPLE)
-    expect(postResp.method).toBe('POST')
-    expect(postResp.form_fields).toBeTruthy()
-    expect(postResp.form_fields.success_action_status).toBe('200')
-    expect('fields' in postResp).toBe(false)
-    expect('expires_in' in postResp).toBe(false)
-
-    // Integrated end-to-end snippets connect upload-presign -> public_url -> task submission -> polling
     const baseUrl = 'https://gw.example.com'
-    for (const modelId of ['seedance-2.6', 'muse-video-2.0', 'seed-audio-1.5', 'seedream-5.5', 'muse-image-2.0']) {
-      const doc = getAsyncModelDoc(modelId)!
-      const curl = buildIntegratedUploadCurl(doc, baseUrl)
-      const py = buildIntegratedUploadPython(doc, baseUrl)
-      const ts = buildIntegratedUploadTypeScript(doc, baseUrl)
+    const forbiddenSubstrings = ['upload-presign', 'uploads/presign', 'presign', '直传']
+    const ossWordRegex = /\boss\b/i
 
-      expect(curl).toContain(`${baseUrl}/v1/media/upload-presign`)
-      expect(curl).toContain('52428800')
-      expect(curl).toContain('PUBLIC_URL')
-      expect(curl).toContain('Idempotency-Key')
+    for (const doc of ASYNC_MODEL_DOCS) {
+      // Check all endpoints
+      for (const ep of doc.endpoints) {
+        const epText = [
+          ep.method,
+          ep.path,
+          ...(ep.compatPaths ?? []),
+          ep.purpose.zh,
+          ep.purpose.en,
+          ep.description.zh,
+          ep.description.en,
+        ].join('\n')
+        for (const token of forbiddenSubstrings) {
+          expect(epText.toLowerCase(), `${doc.id} endpoint leaked "${token}"`).not.toContain(token)
+        }
+        expect(ossWordRegex.test(epText), `${doc.id} endpoint leaked OSS`).toBe(false)
+      }
 
-      expect(py).toContain('upload_reference_to_oss')
-      expect(py).toContain('form_fields')
-      expect(py).toContain('file_size')
-      expect(py).toContain('Idempotency-Key')
+      // Check all scenarios (metadata + cURL + Python + TypeScript)
+      for (const sc of doc.scenarios) {
+        const scText = [
+          sc.id,
+          sc.title.zh,
+          sc.title.en,
+          sc.description.zh,
+          sc.description.en,
+          ...(sc.notes ?? []).flatMap((n) => [n.zh, n.en]),
+          sc.buildCurl(baseUrl),
+          sc.buildPython(baseUrl),
+          sc.buildTypeScript?.(baseUrl) ?? '',
+        ].join('\n')
+        for (const token of forbiddenSubstrings) {
+          expect(scText.toLowerCase(), `${doc.id}/${sc.id} scenario leaked "${token}"`).not.toContain(token)
+        }
+        expect(ossWordRegex.test(scText), `${doc.id}/${sc.id} scenario leaked OSS`).toBe(false)
+      }
 
-      expect(ts).toContain('uploadReferenceFile')
-      expect(ts).toContain('form_fields')
-      expect(ts).toContain("form.append('file', file)")
-      expect(ts).toContain('file_size: file.size')
+      // Check both zh and en exported Markdown
+      for (const locale of ['zh', 'en'] as const) {
+        const md = generateModelDocMarkdown(doc, { baseUrl, locale })
+        for (const token of forbiddenSubstrings) {
+          expect(md.toLowerCase(), `${doc.id} (${locale}) md leaked "${token}"`).not.toContain(token)
+        }
+        expect(ossWordRegex.test(md), `${doc.id} (${locale}) md leaked OSS`).toBe(false)
+
+        if (doc.isSync) {
+          expect(md).not.toContain('参考素材公网 URL 接入要求')
+          expect(md).not.toContain('Public Reference Media URL Requirements')
+        } else {
+          expect(md).toContain(locale === 'en' ? 'Public Reference Media URL Requirements' : '参考素材公网 URL 接入要求')
+        }
+      }
     }
+
+    // Check zh/en apiDocs i18n bundles as well
+    const serializedI18n = `${JSON.stringify(zhApiDocs)}\n${JSON.stringify(enApiDocs)}`
+    for (const token of [...forbiddenSubstrings, '预签名']) {
+      expect(serializedI18n.toLowerCase(), `apiDocs i18n leaked "${token}"`).not.toContain(token)
+    }
+    expect(ossWordRegex.test(serializedI18n), 'apiDocs i18n leaked OSS').toBe(false)
   })
 
   it('enforces unified /v1/videos protocol, Idempotency-Key, usage fields, and non-cancellable policy across all 10 video models', () => {
@@ -189,10 +210,11 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
 
       expect(doc.supportsIdempotency).toBe(true)
       const endpointPaths = doc.endpoints.map((ep) => `${ep.method} ${ep.path}`)
-      expect(endpointPaths).toContain('POST /v1/media/upload-presign')
-      expect(endpointPaths).toContain('POST /v1/videos')
-      expect(endpointPaths).toContain('GET /v1/videos/{task_id}')
-      expect(endpointPaths).toContain('GET /v1/videos/{task_id}/content')
+      expect(endpointPaths).toEqual([
+        'POST /v1/videos',
+        'GET /v1/videos/{task_id}',
+        'GET /v1/videos/{task_id}/content',
+      ])
 
       const createEp = doc.endpoints.find((ep) => ep.path === '/v1/videos')
       expect(createEp?.compatPaths).toEqual(['/v1/video/generations'])
@@ -297,11 +319,6 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(museFlf.buildPython(baseUrl)).not.toContain('"ratio"')
     expect(museFlf.buildTypeScript!(baseUrl)).not.toContain('ratio:')
 
-    // Integrated OSS flow for muse-video-2.0 must NOT pass forbidden task_type
-    expect(buildIntegratedUploadCurl(muse, baseUrl)).not.toContain('task_type')
-    expect(buildIntegratedUploadPython(muse, baseUrl)).not.toContain('task_type')
-    expect(buildIntegratedUploadTypeScript(muse, baseUrl)).not.toContain('task_type')
-
     // Markdown export for muse-video-2.0 (zh & en)
     const museLiveGroups: LiveModelGroupPrice[] = [
       {
@@ -341,7 +358,8 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(museMdZh).not.toContain('21:9')
     expect(museMdZh).toContain('Muse 视频专线')
     expect(museMdZh).toContain('¥0.07')
-    expect(museMdZh).toContain('/v1/media/upload-presign')
+    expect(museMdZh).toContain('参考素材公网 URL 接入要求')
+    expect(museMdZh).not.toContain('/v1/media/upload-presign')
     expect(museMdZh).toContain('GET /v1/tasks/{task_id}')
 
     const museMdEn = generateModelDocMarkdown(muse, {
@@ -416,10 +434,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(doc.ratios).toEqual(['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'])
 
     const paths = doc.endpoints.map((e) => e.path)
-    expect(paths).toContain('/v1/media/upload-presign')
-    expect(paths).toContain('/v1/images/tasks')
-    expect(paths).toContain('/v1/images/tasks/{task_id}')
-    expect(paths).toContain('/v1/images/{task_id}/content')
+    expect(paths).toEqual(['/v1/images/tasks', '/v1/images/tasks/{task_id}', '/v1/images/{task_id}/content'])
     const submitEp = doc.endpoints.find((e) => e.path === '/v1/images/tasks')
     expect(submitEp?.compatPaths).toEqual(['/v1/images/generations', '/v1/images/edits'])
     const queryEp = doc.endpoints.find((e) => e.path === '/v1/images/tasks/{task_id}')
@@ -446,13 +461,6 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect('usage' in queryJson).toBe(false)
 
     const baseUrl = 'https://gw.example.com'
-    const curlUpload = buildIntegratedUploadCurl(doc, baseUrl)
-    const pyUpload = buildIntegratedUploadPython(doc, baseUrl)
-    const tsUpload = buildIntegratedUploadTypeScript(doc, baseUrl)
-    expect(curlUpload).toContain('muse-image-2.0')
-    expect(curlUpload).toContain('aspect_ratio')
-    expect(pyUpload).toContain('muse-image-2.0')
-    expect(tsUpload).toContain('muse-image-2.0')
 
     const liveGroups: LiveModelGroupPrice[] = [
       {
@@ -517,7 +525,8 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(md).toContain('不返回 usage')
     expect(md).toContain('Idempotency-Key')
     expect(md).toContain('GET /v1/tasks/{task_id}')
-    expect(md).toContain('form_fields')
+    expect(md).toContain('参考素材公网 URL 接入要求')
+    expect(md).not.toContain('form_fields')
     expect(md).toContain('provider_options')
     expect(md).toContain('layer_max_count')
   })
@@ -553,7 +562,8 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(mdZh).toContain('暂未提供公开的音色列表 GET API')
     expect(mdZh).toContain('确切 8 个')
     expect(mdZh).toContain('405 task_cancel_not_supported')
-    expect(mdZh).toContain('form_fields')
+    expect(mdZh).toContain('参考素材公网 URL 接入要求')
+    expect(mdZh).not.toContain('form_fields')
     expect(mdZh).toContain('143')
     expect(mdZh).toContain('6954271730848240136')
   })
@@ -635,7 +645,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(mdEn).toContain('¥0.16/img')
   })
 
-  it('generates complete Markdown with baseUrl, integrated OSS upload, unified /v1/tasks/{task_id} envelopes, and live pricing', () => {
+  it('generates complete Markdown with baseUrl, public reference URL guidelines, unified /v1/tasks/{task_id} envelopes, and live pricing', () => {
     expect(UNIFIED_TASK_ENVELOPE_ROWS).toHaveLength(3)
 
     const videoDoc = getAsyncModelDoc('seedance-2.6')!
@@ -669,10 +679,11 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       locale: 'zh',
     })
     expect(videoMd).toContain('https://gw.sub2api.dev/v1/videos')
-    expect(videoMd).toContain('/v1/media/upload-presign')
-    expect(videoMd).toContain('52428800')
-    expect(videoMd).toContain('form_fields')
-    expect(videoMd).toContain('Allowed Origins')
+    expect(videoMd).toContain('参考素材公网 URL 接入要求')
+    expect(videoMd).toContain('HTTP/HTTPS')
+    expect(videoMd).not.toContain('/v1/media/upload-presign')
+    expect(videoMd).not.toContain('form_fields')
+    expect(videoMd).not.toContain('Allowed Origins')
     expect(videoMd).toContain('GET /v1/tasks/{task_id}')
     expect(videoMd).toContain('405 task_cancel_not_supported')
     expect(videoMd).toContain('VIP视频组')
@@ -754,6 +765,9 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       'oairegbox',
       'Oairegbox',
       '即梦',
+      'upload-presign',
+      'uploads/presign',
+      '直传',
     ]
     const forbiddenCaseInsensitive = [
       'newtoken',
@@ -761,6 +775,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       'mai-token',
       'oairegbox',
       'upstream_adapter',
+      'presign',
     ]
     for (const doc of ASYNC_MODEL_DOCS) {
       for (const locale of ['zh', 'en'] as const) {
@@ -1131,9 +1146,8 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       ['seedance-2.0-mini', 'doubao-seedance-2-0-mini-260615'],
     ])
 
-    // Exact 6 endpoints
+    // Exact 5 endpoints (no upload-presign)
     expect(doc.endpoints.map((ep) => `${ep.method} ${ep.path}`)).toEqual([
-      'POST /v1/media/upload-presign',
       'POST /api/v3/contents/generations/tasks',
       'GET /api/v3/contents/generations/tasks/{task_id}',
       'GET /api/v3/contents/generations/tasks',
@@ -1189,10 +1203,14 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(t2vScenario.buildPython(baseUrl)).toContain('"model": "seedance-2.6"')
     expect(t2vScenario.buildTypeScript!(baseUrl)).toContain("model: 'seedance-2.6'")
 
-    const multimodalScenario = doc.scenarios.find((s) => s.id === 'volc-oss-multimodal')!
-    expect(multimodalScenario.buildCurl(baseUrl)).toContain('\\"model\\": \\"seedance-2.6\\"')
+    const multimodalScenario = doc.scenarios.find((s) => s.id === 'volc-multimodal')!
+    expect(multimodalScenario.buildCurl(baseUrl)).toContain('"model": "seedance-2.6"')
+    expect(multimodalScenario.buildCurl(baseUrl)).toContain('https://cdn.example.com/refs/character.png')
+    expect(multimodalScenario.buildCurl(baseUrl)).toContain('asset://')
     expect(multimodalScenario.buildPython(baseUrl)).toContain('"model": "seedance-2.6"')
+    expect(multimodalScenario.buildPython(baseUrl)).toContain('https://cdn.example.com/refs/character.png')
     expect(multimodalScenario.buildTypeScript!(baseUrl)).toContain("model: 'seedance-2.6'")
+    expect(multimodalScenario.buildTypeScript!(baseUrl)).toContain('https://cdn.example.com/refs/character.png')
 
     const draftScenario = doc.scenarios.find((s) => s.id === 'volc-draft-upgrade')!
     expect(draftScenario.buildCurl(baseUrl)).toContain('"model": "seedance-2.5"')
@@ -1204,15 +1222,6 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(listScenario.buildCurl(baseUrl)).toContain('filter[Model]=seedance-2.6')
     expect(listScenario.buildPython(baseUrl)).toContain('"filter[Model]": "seedance-2.6"')
     expect(listScenario.buildTypeScript!(baseUrl)).toContain("'filter[Model]': 'seedance-2.6'")
-
-    // Integrated OSS flow submits to /api/v3/contents/generations/tasks with standard seedance-2.6 and checks succeeded
-    expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain(`${baseUrl}/api/v3/contents/generations/tasks`)
-    expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain('\\"model\\": \\"seedance-2.6\\"')
-    expect(buildIntegratedUploadCurl(doc, baseUrl)).toContain('succeeded')
-    expect(buildIntegratedUploadPython(doc, baseUrl)).toContain('/api/v3/contents/generations/tasks')
-    expect(buildIntegratedUploadPython(doc, baseUrl)).toContain('"model": "seedance-2.6"')
-    expect(buildIntegratedUploadTypeScript(doc, baseUrl)).toContain('/api/v3/contents/generations/tasks')
-    expect(buildIntegratedUploadTypeScript(doc, baseUrl)).toContain("model: 'seedance-2.6'")
 
     // Real JSON response structures
     const submitJson = JSON.parse(doc.submitResponseExample)

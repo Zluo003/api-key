@@ -319,33 +319,30 @@ describe('ApiDocsView.vue', () => {
     expect(wrapper.find('[data-testid="api-docs-voices-section"]').exists()).toBe(false)
   })
 
-  it('renders integrated OSS direct-upload workflow, PUT/POST form_fields examples, MIME table, CORS rules, and unified /v1/tasks envelope table', async () => {
+  it('renders public reference URL guide without OSS direct upload and renders unified /v1/tasks envelope table', async () => {
     const { wrapper } = await mountApiDocsView('/api-docs/seedance-2.6')
 
-    const ossSection = wrapper.get('[data-testid="api-docs-oss-workflow"]')
-    expect(ossSection.text()).toContain('一体化推荐接入流程')
-    expect(ossSection.get('[data-testid="api-docs-oss-code-block"]').text()).toContain('/v1/media/upload-presign')
-    expect(ossSection.get('[data-testid="api-docs-oss-code-block"]').text()).toContain('/v1/videos')
+    expect(wrapper.find('[data-testid="api-docs-oss-workflow"]').exists()).toBe(false)
+    const refUrlSection = wrapper.get('[data-testid="api-docs-ref-url-guide"]')
+    const refUrlText = refUrlSection.text()
+    expect(refUrlText).toContain('参考素材公网 URL 接入规范')
+    expect(refUrlText).toContain('公网 HTTP/HTTPS URL')
+    expect(refUrlText).toContain('1. 准备公网素材 URL')
+    expect(refUrlText).toContain('2. 提交异步生成任务')
+    expect(refUrlText).toContain('3. 轮询状态并获取产物')
 
-    // Switch integrated code to TypeScript / Browser
-    await wrapper.get('[data-testid="api-docs-oss-lang-ts"]').trigger('click')
-    const tsCode = ossSection.get('[data-testid="api-docs-oss-code-block"]').text()
-    expect(tsCode).toContain('uploadReferenceFile')
-    expect(tsCode).toContain('file_size: file.size')
-    expect(tsCode).toContain('form_fields')
+    const notesText = refUrlSection.get('[data-testid="api-docs-ref-url-notes"]').text()
+    expect(notesText).toContain('GET / HEAD')
+    expect(notesText).toContain('localhost')
+    expect(notesText).toContain('asset://')
 
-    // Verify presign params table & MIME allowlist & CORS rules
-    expect(wrapper.get('[data-testid="api-docs-oss-params-table"]').text()).toContain('52428800')
-    expect(wrapper.get('[data-testid="api-docs-oss-params-table"]').text()).toContain('不兼容 size_bytes')
-    expect(wrapper.get('[data-testid="api-docs-oss-mime-table"]').text()).toContain('video/quicktime')
-    expect(wrapper.get('[data-testid="api-docs-oss-cors-table"]').text()).toContain('Allowed Origins')
-
-    // Switch presign response example from PUT to POST (form_fields)
-    expect(wrapper.get('[data-testid="api-docs-oss-resp-block"]').text()).toContain('"method": "PUT"')
-    await wrapper.get('[data-testid="api-docs-oss-resp-post"]').trigger('click')
-    const postBlock = wrapper.get('[data-testid="api-docs-oss-resp-block"]').text()
-    expect(postBlock).toContain('"method": "POST"')
-    expect(postBlock).toContain('"form_fields"')
+    // Red-line check: rendered page must never mention upload-presign / presign / OSS / 直传
+    const fullText = wrapper.text()
+    expect(fullText.toLowerCase()).not.toContain('upload-presign')
+    expect(fullText.toLowerCase()).not.toContain('uploads/presign')
+    expect(fullText.toLowerCase()).not.toContain('presign')
+    expect(fullText).not.toContain('直传')
+    expect(/\boss\b/i.test(fullText)).toBe(false)
 
     // Verify unified task query /v1/tasks envelope table & boundaries
     const envelopeTable = wrapper.get('[data-testid="api-docs-unified-envelope-table"]').text()
@@ -361,7 +358,8 @@ describe('ApiDocsView.vue', () => {
 
     expect(wrapper.get('[data-testid="api-docs-model-id"]').text()).toBe('gpt-image')
     expect(wrapper.get('[data-testid="api-docs-model-title"]').text()).toBe('OpenAI GPT Image (gpt-image)')
-    // Sync doc hides async OSS upload workflow & unified async task envelope table
+    // Sync doc hides async public reference URL guide & unified async task envelope table
+    expect(wrapper.find('[data-testid="api-docs-ref-url-guide"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="api-docs-oss-workflow"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="api-docs-unified-envelope-table"]').exists()).toBe(false)
 
@@ -477,7 +475,8 @@ describe('ApiDocsView.vue', () => {
     expect(copiedMd).toContain('16:9、9:16、1:1、4:3、3:4，以及 adaptive')
     expect(copiedMd).not.toContain('21:9')
     expect(copiedMd).toContain('/v1/videos')
-    expect(copiedMd).toContain('/v1/media/upload-presign')
+    expect(copiedMd).toContain('参考素材公网 URL 接入要求')
+    expect(copiedMd).not.toContain('/v1/media/upload-presign')
     expect(copiedMd).toContain('¥0.063')
     expect(copiedMd).not.toContain('可用账号')
   })
@@ -535,7 +534,9 @@ describe('ApiDocsView.vue', () => {
     const copiedMarkdown = mocks.copyToClipboard.mock.calls[0][0] as string
     expect(copiedMarkdown).toContain('https://gateway.prod.example.com/v1/videos')
     expect(copiedMarkdown).toContain('官方异步视频组')
-    expect(copiedMarkdown).toContain('form_fields')
+    expect(copiedMarkdown).toContain('参考素材公网 URL 接入要求')
+    expect(copiedMarkdown).not.toContain('form_fields')
+    expect(copiedMarkdown).not.toContain('upload-presign')
     expect(copiedMarkdown).not.toContain('可用账号')
     expect(copiedMarkdown).not.toContain('阿里云')
   })
@@ -1018,7 +1019,8 @@ describe('ApiDocsView.vue', () => {
     const copiedMd = mocks.copyToClipboard.mock.calls[0][0] as string
     expect(copiedMd).toContain('Muse Image 2.0 (`muse-image-2.0`)')
     expect(copiedMd).toContain('| 按张单价（每张成图） | ¥0.03 |')
-    expect(copiedMd).toContain('/v1/media/upload-presign')
+    expect(copiedMd).toContain('参考素材公网 URL 接入要求')
+    expect(copiedMd).not.toContain('/v1/media/upload-presign')
     expect(copiedMd.toLowerCase()).not.toContain('oairegbox')
   })
 

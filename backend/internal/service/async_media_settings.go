@@ -59,6 +59,11 @@ var (
 		"ASYNC_MEDIA_OSS_UNAVAILABLE",
 		"async media OSS direct upload is not enabled or configured",
 	)
+	// ErrAsyncMediaDirectUploadDisabled 表示未开启下游参考素材 OSS 直传预签名开关。
+	ErrAsyncMediaDirectUploadDisabled = infraerrors.Forbidden(
+		"ASYNC_MEDIA_DIRECT_UPLOAD_DISABLED",
+		"reference media direct upload is disabled; please provide a publicly accessible HTTP/HTTPS URL instead",
+	)
 	// ErrAsyncMediaSTSRequired 表示开启了 oss_require_sts 但未配置 STS Role ARN。
 	ErrAsyncMediaSTSRequired = infraerrors.BadRequest(
 		"ASYNC_MEDIA_STS_REQUIRED",
@@ -86,6 +91,7 @@ var (
 type AsyncMediaConfig struct {
 	GlobalArtifactDeliveryMode    string `json:"global_artifact_delivery_mode"`
 	OSSEnabled                    bool   `json:"oss_enabled"`
+	OSSDirectUploadEnabled        bool   `json:"oss_direct_upload_enabled"`
 	OSSRegion                     string `json:"oss_region"`
 	OSSEndpoint                   string `json:"oss_endpoint,omitempty"`
 	OSSBucket                     string `json:"oss_bucket,omitempty"`
@@ -185,6 +191,7 @@ func (c *AsyncMediaConfig) HasAnyOSSAccelerateEnabled() bool {
 type AsyncMediaSettingsDTO struct {
 	GlobalArtifactDeliveryMode      string `json:"global_artifact_delivery_mode"`
 	OSSEnabled                      bool   `json:"oss_enabled"`
+	OSSDirectUploadEnabled          bool   `json:"oss_direct_upload_enabled"`
 	OSSRegion                       string `json:"oss_region"`
 	OSSEndpoint                     string `json:"oss_endpoint"`
 	OSSEndpointMasked               string `json:"oss_endpoint_masked"`
@@ -221,6 +228,7 @@ type AsyncMediaSettingsDTO struct {
 type UpdateAsyncMediaSettingsInput struct {
 	GlobalArtifactDeliveryMode    string  `json:"global_artifact_delivery_mode"`
 	OSSEnabled                    bool    `json:"oss_enabled"`
+	OSSDirectUploadEnabled        bool    `json:"oss_direct_upload_enabled"`
 	OSSRegion                     string  `json:"oss_region"`
 	OSSEndpoint                   string  `json:"oss_endpoint"`
 	OSSBucket                     string  `json:"oss_bucket"`
@@ -540,6 +548,7 @@ func (s *AsyncMediaSettingsService) toDTO(cfg *AsyncMediaConfig) *AsyncMediaSett
 	return &AsyncMediaSettingsDTO{
 		GlobalArtifactDeliveryMode:      cfg.GlobalArtifactDeliveryMode,
 		OSSEnabled:                      cfg.OSSEnabled,
+		OSSDirectUploadEnabled:          cfg.OSSDirectUploadEnabled,
 		OSSRegion:                       cfg.OSSRegion,
 		OSSEndpoint:                     cfg.OSSEndpoint,
 		OSSEndpointMasked:               maskOSSEndpoint(cfg.OSSEndpoint),
@@ -574,6 +583,7 @@ func (s *AsyncMediaSettingsService) toDTO(cfg *AsyncMediaConfig) *AsyncMediaSett
 func defaultAsyncMediaConfig() *AsyncMediaConfig {
 	return &AsyncMediaConfig{
 		GlobalArtifactDeliveryMode: AsyncArtifactDeliveryModePassthrough,
+		OSSDirectUploadEnabled:     false,
 		OSSUploadPrefix:            DefaultAsyncMediaUploadPrefix,
 		OSSArtifactPrefix:          DefaultAsyncMediaArtifactPrefix,
 		OSSPresignExpirySeconds:    DefaultAsyncMediaPresignExpirySeconds,
@@ -655,6 +665,7 @@ func mergeAsyncMediaDraft(existing *AsyncMediaConfig, input *UpdateAsyncMediaSet
 	out := &AsyncMediaConfig{
 		GlobalArtifactDeliveryMode:    mode,
 		OSSEnabled:                    input.OSSEnabled,
+		OSSDirectUploadEnabled:        input.OSSDirectUploadEnabled,
 		OSSRegion:                     normalizeOSSRegion(input.OSSRegion),
 		OSSEndpoint:                   existing.OSSEndpoint,
 		OSSBucket:                     existing.OSSBucket,

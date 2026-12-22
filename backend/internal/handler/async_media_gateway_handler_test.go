@@ -449,6 +449,7 @@ func TestAsyncMediaGatewayHandler_AllMediaEndpoints_Presign_AndRouteCoexistence(
 	_, err := settingsSvc.Update(context.Background(), service.UpdateAsyncMediaSettingsInput{
 		GlobalArtifactDeliveryMode: service.AsyncArtifactDeliveryModeProxy,
 		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     true,
 		OSSRegion:                  "cn-hangzhou",
 		OSSEndpoint:                "https://oss-cn-hangzhou.aliyuncs.com",
 		OSSBucket:                  "my-secret-bucket-999",
@@ -2283,4 +2284,137 @@ func TestAsyncMediaGatewayHandler_AccountModelResolutionsEnforcementAndRouting(t
 	recMixedUnified := doPost("/v1/videos", 503, `{"model":"seedance-2.6","prompt":"mixed unified 4k","resolution":"4k","duration":5}`)
 	require.Equal(t, http.StatusOK, recMixedUnified.Code, recMixedUnified.Body.String())
 	require.Contains(t, upstreamCalls[len(upstreamCalls)-1], "https://mixed-def.example.com/v1/videos")
+}
+
+func TestAsyncMediaGatewayHandler_PresignDirectUploadToggle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const (
+		rawBucket   = "gw-secret-bucket-999"
+		rawEndpoint = "https://oss-cn-hangzhou.aliyuncs.com"
+		rawAK       = "LTAI5tGWSecretAK999"
+		rawSK       = "GWSecretKeyVal999"
+		rawRoleARN  = "acs:ram::1234567890123456:role/gw-upload-role"
+	)
+
+	settingRepo := &stubSettingRepo{data: map[string]string{}}
+	settingsCfg := &config.Config{}
+	settingsCfg.Totp.EncryptionKeyConfigured = true
+	settingsSvc := service.NewAsyncMediaSettingsService(settingRepo, &stubEncryptor{}, settingsCfg)
+
+	// 1. OSSEnabled=true 且 OSSDirectUploadEnabled=false（默认关闭）。
+	_, err := settingsSvc.Update(context.Background(), service.UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: service.AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     false,
+		OSSRegion:                  "cn-hangzhou",
+		OSSEndpoint:                rawEndpoint,
+		OSSBucket:                  rawBucket,
+		OSSAccessKeyID:             rawAK,
+		OSSAccessKeySecret:         rawSK,
+		OSSSTSRoleARN:              rawRoleARN,
+		OSSCustomDomain:            "https://cdn.example.com",
+		OSSMaxUploadBytes:          service.AsyncMediaMaxUploadBytes,
+	})
+	require.NoError(t, err)
+
+	ossSvc := service.NewAliyunOSSDirectService(settingsSvc)
+	stsCalls := 0
+	ossCalls := 0
+	ossSvc.SetSTSHTTPClient(&http.Client{
+		Transport: stubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			stsCalls++
+			t.Fatalf("STS must not be invoked when oss_direct_upload_enabled is false")
+			return nil, nil
+		}),
+	})
+	ossSvc.SetOSSHTTPClient(&http.Client{
+		Transport: stubRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			ossCalls++
+			t.Fatalf("OSS must not be invoked when oss_direct_upload_enabled is false")
+			return nil, nil
+		}),
+	})
+
+	asyncGatewayHandler := handler.NewAsyncMediaGatewayHandler(nil, ossSvc, nil)
+	apiKeyAuth := middleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		gid := int64(10)
+		c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{
+			ID:      99,
+			UserID:  10,
+			GroupID: &gid,
+			Group:   &service.Group{ID: 10, Platform: service.PlatformAsyncVideo, Status: service.StatusActive},
+		})
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10, Concurrency: 10})
+		c.Next()
+	})
+
+	cfg := &config.Config{}
+	cfg.Gateway.MaxBodySize = 10 * 1024 * 1024
+	cfg.Gateway.TextMaxBodySize = 10 * 1024 * 1024
+
+	r := gin.New()
+	handlers := &handler.Handlers{
+		Gateway:           &handler.GatewayHandler{},
+		OpenAIGateway:     &handler.OpenAIGatewayHandler{},
+		AsyncImage:        handler.NewAsyncImageHandler(nil, nil),
+		BatchImage:        &handler.BatchImageHandler{},
+		AsyncMediaGateway: asyncGatewayHandler,
+	}
+	routes.RegisterGatewayRoutes(r, handlers, apiKeyAuth, nil, nil, nil, nil, nil, cfg)
+
+	doPresign := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"media_type":"video","filename":"ref.mp4","content_type":"video/mp4","file_size":1048576}`))
+		req.Header.Set("Authorization", "Bearer sk-sub2api-test")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 关闭时：/v1/media/upload-presign 与 /v1/uploads/presign 均返回 403，不触发 STS/OSS 且零配置泄露。
+	for _, presignPath := range []string{"/v1/media/upload-presign", "/v1/uploads/presign"} {
+		rec := doPresign(presignPath)
+		require.Equal(t, http.StatusForbidden, rec.Code, presignPath+": "+rec.Body.String())
+
+		var errResp struct {
+			Error struct {
+				Type    string `json:"type"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+		require.Equal(t, "permission_error", errResp.Error.Type)
+		require.Equal(t, "ASYNC_MEDIA_DIRECT_UPLOAD_DISABLED", errResp.Error.Code)
+		require.Equal(t, "reference media direct upload is disabled; please provide a publicly accessible HTTP/HTTPS URL instead", errResp.Error.Message)
+
+		bodyStr := rec.Body.String()
+		for _, secret := range []string{rawBucket, rawEndpoint, "oss-cn-hangzhou.aliyuncs.com", rawAK, rawSK, rawRoleARN} {
+			require.NotContains(t, bodyStr, secret)
+		}
+	}
+	require.Equal(t, 0, stsCalls)
+	require.Equal(t, 0, ossCalls)
+
+	// 2. 开启 OSSDirectUploadEnabled=true（清空 RoleARN 走直接签名便于测试）：两条路由均正常返回 200。
+	_, err = settingsSvc.Update(context.Background(), service.UpdateAsyncMediaSettingsInput{
+		GlobalArtifactDeliveryMode: service.AsyncArtifactDeliveryModeOSSMirror,
+		OSSEnabled:                 true,
+		OSSDirectUploadEnabled:     true,
+		OSSRegion:                  "cn-hangzhou",
+		OSSCustomDomain:            "https://cdn.example.com",
+		ClearOSSSTSRoleARN:         true,
+	})
+	require.NoError(t, err)
+
+	for _, presignPath := range []string{"/v1/media/upload-presign", "/v1/uploads/presign"} {
+		rec := doPresign(presignPath)
+		require.Equal(t, http.StatusOK, rec.Code, presignPath+": "+rec.Body.String())
+		bodyStr := rec.Body.String()
+		require.Contains(t, bodyStr, `"upload_url"`)
+		require.Contains(t, bodyStr, `"public_url"`)
+		require.NotContains(t, bodyStr, rawBucket)
+		require.NotContains(t, bodyStr, rawSK)
+	}
 }

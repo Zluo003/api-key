@@ -1995,19 +1995,17 @@ export default {
       },
       asyncKeyGuide: {
         apiTab: 'Async Multimodal API',
-        videoDescription: 'Use this API key to submit asynchronous video generation jobs. For local reference images or videos, request a direct upload presigned URL first, then submit the task and poll for artifacts.',
-        audioDescription: 'Use this API key to submit asynchronous audio generation jobs (Seed Audio 1.5). Supports text reading and video-guided dubbing; upload local reference videos via presigned direct upload first.',
-        imageDescription: 'Use this API key to submit asynchronous image generation and editing jobs (Seedream 5.5 / Muse Image 2.0). Supports text-to-image, multi-reference editing, and layer decomposition (Seedream 5.5).',
+        videoDescription: 'Use this API key to submit asynchronous video generation jobs. For reference images, videos, or audio, pass publicly reachable HTTP/HTTPS URLs directly, then submit the task and poll for artifacts.',
+        audioDescription: 'Use this API key to submit asynchronous audio generation jobs (Seed Audio 1.5). Supports text reading and video-guided dubbing; pass publicly reachable HTTP/HTTPS URLs directly for reference media.',
+        imageDescription: 'Use this API key to submit asynchronous image generation and editing jobs (Seedream 5.5 / Muse Image 2.0). Supports text-to-image, multi-reference editing, and layer decomposition (Seedream 5.5); pass publicly reachable HTTP/HTTPS URLs directly for reference images.',
         videoNote: 'Compatible with /v1/videos, /v1/video/generations, and /api/v3/contents/generations/tasks. Completed artifacts can also be previewed and copied on the Async Tasks page.',
         audioNote: 'Supports scenario values "text-reading" and "omni-dubbing". Charges are calculated by rounding output audio duration up to whole seconds.',
         imageNote: 'Compatible with /v1/images/tasks, /v1/images/generations, and /v1/images/edits. Seedream 5.5 supports provider_options.layer = true; Muse Image 2.0 supports up to 20 reference images and 7 aspect ratios.',
-        stepUploadPath: 'Step 1 (Optional) · Direct Media Upload (POST /v1/media/upload-presign)',
-        stepSubmitPath: 'Step 2 · Submit Async Generation Task',
-        stepQueryPath: 'Step 3 · Poll Task Status & Download Artifact',
-        uploadPresignHint: 'Max 50 MB per file: returns a single-use presigned upload_url and public_url so clients upload directly to object storage without passing through the application server.',
-        videoSubmitHint: 'Supported models: seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash, seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime, muse-video-2.0.',
-        audioSubmitHint: 'Supported model: seed-audio-1.5 (omit video_url and set scenario to "text-reading" for text-only generation).',
-        imageSubmitHint: 'Supported models: seedream-5.5, muse-image-2.0 (omit reference_images for text-to-image generation).'
+        stepSubmitPath: 'Step 1 · Submit Async Generation Task',
+        stepQueryPath: 'Step 2 · Poll Task Status & Download Artifact',
+        videoSubmitHint: 'Supported models: seedance-2.6-flash, seedance-2.6, seedance-2.5, seedance-2.5-flash, seedance-2.0, seedance-2.0-fast, seedance-2.0-mini, happywan, happywan-prime, muse-video-2.0. Pass publicly reachable HTTP/HTTPS URLs directly for reference images, videos, or audio.',
+        audioSubmitHint: 'Supported model: seed-audio-1.5 (omit video_url and set scenario to "text-reading" for text-only generation). Pass publicly reachable HTTP/HTTPS URLs directly for reference images, videos, or audio.',
+        imageSubmitHint: 'Supported models: seedream-5.5, muse-image-2.0 (omit reference_images for text-to-image generation). Pass publicly reachable HTTP/HTTPS URLs directly for reference images, videos, or audio.'
       }
     },
 
