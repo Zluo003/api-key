@@ -1738,12 +1738,12 @@ const VIDEO_MODEL_DOCS: AsyncModelDocSpec[] = [
     id: 'seedance-2.6-flash',
     displayName: 'Seedance 2.6 Flash',
     upstreamAlias: 'sdj-2.6-flash',
-    badge: { zh: '720p/1080p · 4~30s · 极速全能', en: '720p/1080p · 4-30s · Fast' },
+    badge: { zh: '480p~1080p · 4~30s · 极速全能', en: '480p-1080p · 4-30s · Fast' },
     summary: {
-      zh: 'Seedance 2.6 Flash 极速高性价比视频生成模型，支持 720p / 1080p 两档分辨率与 4~30 秒直出，全面支持文生、首尾帧、多素材参考（reference）、视频编辑（edit）与视频延长（extend）。',
-      en: 'High-speed, cost-efficient Seedance 2.6 Flash supporting 720p/1080p, 4-30s outputs, text-to-video, first/last frame, reference, edit, and extend.',
+      zh: 'Seedance 2.6 Flash 极速高性价比视频生成模型，支持 480p / 720p / 1080p 三档分辨率与 4~30 秒直出，全面支持文生、首尾帧、多素材参考（reference）、视频编辑（edit）与视频延长（extend）。',
+      en: 'High-speed, cost-efficient Seedance 2.6 Flash supporting 480p/720p/1080p, 4-30s outputs, text-to-video, first/last frame, reference, edit, and extend.',
     },
-    resolutions: ['720p', '1080p'],
+    resolutions: ['480p', '720p', '1080p'],
     defaultResolution: '720p',
     minDuration: 4,
     minDurationWithVideo: 4,
@@ -2014,7 +2014,7 @@ export const SEEDANCE_VOLCENGINE_MODEL_MAPPINGS: readonly ModelMappingRow[] = [
   {
     officialModelId: 'doubao-seedance-2-6-flash-261215',
     canonicalModelId: 'seedance-2.6-flash',
-    resolutions: '720p / 1080p',
+    resolutions: '480p / 720p / 1080p',
     duration: '4~30s · -1',
     capabilities: {
       zh: '极速全能，支持 omni_reference_task_type（auto / reference / edit / extend）与 -1 自动时长',

@@ -1142,6 +1142,7 @@ describe('ApiDocsView.vue', () => {
     const firstMappingRowCells = mappingTable.findAll('tbody tr')[0].findAll('td')
     expect(firstMappingRowCells[0].text().trim()).toBe('seedance-2.6-flash')
     expect(firstMappingRowCells[1].text().trim()).toBe('doubao-seedance-2-6-flash-261215')
+    expect(firstMappingRowCells[2].text().trim()).toBe('480p / 720p / 1080p')
     for (const officialId of VOLCENGINE_SEEDANCE_OFFICIAL_IDS) {
       expect(mappingTable.text()).toContain(officialId)
     }
@@ -1210,6 +1211,7 @@ describe('ApiDocsView.vue', () => {
     const copiedMd = mocks.copyToClipboard.mock.calls[0][0] as string
     expect(copiedMd).toContain('https://api.system.example.com/api/v3/contents/generations/tasks')
     expect(copiedMd).toContain('覆盖标准模型 ID（7 款）')
+    expect(copiedMd).toContain('| `seedance-2.6-flash` | `doubao-seedance-2-6-flash-261215` | 480p / 720p / 1080p |')
     expect(copiedMd).toContain('| `seedance-2.6`<br>（兼容 `doubao-seedance-2-6-261215`） |')
     expect(copiedMd).toContain('Seedance-官转')
     expect(copiedMd).toContain('¥35.00 / 百万 Tokens')

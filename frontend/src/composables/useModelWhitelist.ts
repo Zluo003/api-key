@@ -325,7 +325,7 @@ export const seedanceAsyncVideoModels = [
 
 // Seedance 全系 7 款模型规格支持的分辨率列表（与后端 async_media_catalog.go 保持完全一致）
 export const SEEDANCE_MODEL_RESOLUTIONS: Record<string, readonly string[]> = Object.freeze({
-  'seedance-2.6-flash': Object.freeze(['720p', '1080p']),
+  'seedance-2.6-flash': Object.freeze(['480p', '720p', '1080p']),
   'seedance-2.6': Object.freeze(['720p', '1080p', '4k']),
   'seedance-2.5': Object.freeze(['480p', '720p', '1080p', '4k']),
   'seedance-2.5-flash': Object.freeze(['480p', '720p']),

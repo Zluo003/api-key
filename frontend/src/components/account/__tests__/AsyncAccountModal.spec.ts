@@ -18,7 +18,7 @@ const { createAccountMock, updateAccountMock, showSuccessMock, showErrorMock, sh
   }))
 
 const DEFAULT_ALL_SEEDANCE_RESOLUTIONS: Record<string, string[]> = {
-  'seedance-2.6-flash': ['720p', '1080p'],
+  'seedance-2.6-flash': ['480p', '720p', '1080p'],
   'seedance-2.6': ['720p', '1080p', '4k'],
   'seedance-2.5': ['480p', '720p', '1080p', '4k'],
   'seedance-2.5-flash': ['480p', '720p'],
@@ -887,6 +887,9 @@ describe('AsyncAccountModal', () => {
 
   it('exposes accurate SEEDANCE_MODEL_RESOLUTIONS catalog and alias-aware helper', () => {
     expect(SEEDANCE_MODEL_RESOLUTIONS).toEqual(DEFAULT_ALL_SEEDANCE_RESOLUTIONS)
+    expect(getSeedanceModelResolutions('seedance-2.6-flash')).toEqual(['480p', '720p', '1080p'])
+    expect(getSeedanceModelResolutions('doubao-seedance-2-6-flash-261215')).toEqual(['480p', '720p', '1080p'])
+    expect(getSeedanceModelResolutions('sdj-2.6-flash')).toEqual(['480p', '720p', '1080p'])
     expect(getSeedanceModelResolutions('seedance-2.6')).toEqual(['720p', '1080p', '4k'])
     expect(getSeedanceModelResolutions('doubao-seedance-2-6-261215')).toEqual(['720p', '1080p', '4k'])
     expect(getSeedanceModelResolutions('sdj-2.5-flash')).toEqual(['480p', '720p'])
@@ -924,7 +927,7 @@ describe('AsyncAccountModal', () => {
 
     expect(createAccountMock).toHaveBeenCalledTimes(1)
     expect(createAccountMock.mock.calls[0][0].extra.async_config.model_resolutions).toEqual({
-      'seedance-2.6-flash': ['720p', '1080p'],
+      'seedance-2.6-flash': ['480p', '720p', '1080p'],
       'seedance-2.6': ['720p', '1080p'],
       'seedance-2.5': ['480p', '720p', '1080p', '4k'],
       'seedance-2.5-flash': ['480p', '720p'],
@@ -947,7 +950,7 @@ describe('AsyncAccountModal', () => {
       upstream_adapter: 'newtoken',
       artifact_delivery_mode: 'follow_global',
       model_resolutions: {
-        'seedance-2.6-flash': ['720p', '1080p'],
+        'seedance-2.6-flash': ['480p', '720p', '1080p'],
         'seedance-2.6': ['720p', '1080p'],
         'seedance-2.5': ['480p', '720p', '1080p'],
         'seedance-2.5-flash': ['480p', '720p'],
@@ -1065,8 +1068,8 @@ describe('AsyncAccountModal', () => {
             'doubao-seedance-2-6-261215': ['1080P', '480p', '720p'],
             // 旧 sdj 别名
             'sdj-2.0': ['720p'],
-            // 全是非法分辨率时应回落全选
-            'seedance-2.6-flash': ['480p', '8k'],
+            // 全是非法分辨率时应回落全选（seedance-2.6-flash 支持 480p/720p/1080p，不支持 4k/8k）
+            'seedance-2.6-flash': ['4k', '8k'],
             // 未选中的模型不应进入提交结果
             'seedance-2.0-mini': ['480p']
           }
@@ -1113,11 +1116,17 @@ describe('AsyncAccountModal', () => {
 
     // seedance-2.6-flash（全非法回落）与 seedance-2.5（未配置回落）默认全选
     expect(
+      wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-480p"]').attributes('aria-pressed')
+    ).toBe('true')
+    expect(
       wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-720p"]').attributes('aria-pressed')
     ).toBe('true')
     expect(
       wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-1080p"]').attributes('aria-pressed')
     ).toBe('true')
+    expect(
+      wrapper.find('[data-testid="async-seedance-resolution-toggle-seedance-2.6-flash-4k"]').exists()
+    ).toBe(false)
     expect(
       wrapper.get('[data-testid="async-seedance-resolution-toggle-seedance-2.5-4k"]').attributes('aria-pressed')
     ).toBe('true')
@@ -1131,7 +1140,7 @@ describe('AsyncAccountModal', () => {
       artifact_delivery_mode: 'follow_global',
       model_resolutions: {
         'seedance-2.6': ['720p', '1080p'],
-        'seedance-2.6-flash': ['720p', '1080p'],
+        'seedance-2.6-flash': ['480p', '720p', '1080p'],
         'seedance-2.0': ['720p'],
         'seedance-2.5': ['480p', '720p', '1080p', '4k']
       }

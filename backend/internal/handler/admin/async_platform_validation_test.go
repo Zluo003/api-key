@@ -465,7 +465,7 @@ func TestAccountHandler_CreateAndUpdateAsyncVideoModelResolutions(t *testing.T) 
 					"upstream_adapter":"newtoken",
 					"model_resolutions":{
 						"doubao-seedance-2-6-261215":["4K","720p","4k"],
-						"sdj-2.6-flash":["1080P","720p"]
+						"sdj-2.6-flash":["1080P","480p","720p","480P"]
 					}
 				}
 			}
@@ -481,14 +481,28 @@ func TestAccountHandler_CreateAndUpdateAsyncVideoModelResolutions(t *testing.T) 
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{
 			"seedance-2.6":       {"720p", "4k"},
-			"seedance-2.6-flash": {"720p", "1080p"},
+			"seedance-2.6-flash": {"480p", "720p", "1080p"},
 		}, cfg.ModelResolutions)
+
+		// Single 480p resolution on seedance-2.6-flash is also valid
+		good480OnlyBody := `{"name":"good-flash-480p","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6-flash":["480p"]}}}}`
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/accounts", bytes.NewBufferString(good480OnlyBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Len(t, stub.createdAccounts, 2)
+		cfg480Only, err := service.ParseAndNormalizeAsyncAccountConfig(service.PlatformAsyncVideo, stub.createdAccounts[1].Extra[service.AsyncAccountConfigExtraKey])
+		require.NoError(t, err)
+		require.Equal(t, map[string][]string{
+			"seedance-2.6-flash": {"480p"},
+		}, cfg480Only.ModelResolutions)
 
 		for _, badBody := range []string{
 			// Empty resolution slice
 			`{"name":"bad-empty","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6":[]}}}}`,
-			// Unsupported 480p on seedance-2.6-flash
-			`{"name":"bad-480p","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6-flash":["480p"]}}}}`,
+			// Unsupported 480p on seedance-2.6
+			`{"name":"bad-26-480p","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6":["480p"]}}}}`,
 			// Unsupported 4k on seedance-2.6-flash
 			`{"name":"bad-4k","platform":"async_video","type":"apikey","credentials":{"api_key":"k"},"extra":{"async_config":{"model_resolutions":{"seedance-2.6-flash":["720p","4k"]}}}}`,
 		} {
@@ -532,7 +546,8 @@ func TestAccountHandler_CreateAndUpdateAsyncVideoModelResolutions(t *testing.T) 
 					"artifact_delivery_mode":"passthrough",
 					"upstream_adapter":"newtoken",
 					"model_resolutions":{
-						"sdj-2.5":["4k","480P","720p"]
+						"sdj-2.5":["4k","480P","720p"],
+						"doubao-seedance-2-6-flash-261215":["1080p","480P"]
 					}
 				}
 			}
@@ -546,7 +561,8 @@ func TestAccountHandler_CreateAndUpdateAsyncVideoModelResolutions(t *testing.T) 
 		cfg, err := service.ParseAndNormalizeAsyncAccountConfig(service.PlatformAsyncVideo, accRepo.stored.Extra[service.AsyncAccountConfigExtraKey])
 		require.NoError(t, err)
 		require.Equal(t, map[string][]string{
-			"seedance-2.5": {"480p", "720p", "4k"},
+			"seedance-2.5":       {"480p", "720p", "4k"},
+			"seedance-2.6-flash": {"480p", "1080p"},
 		}, cfg.ModelResolutions)
 
 		// Invalid updates rejected with 400 and do not overwrite stored config
@@ -566,5 +582,6 @@ func TestAccountHandler_CreateAndUpdateAsyncVideoModelResolutions(t *testing.T) 
 		cfgAfter, err := service.ParseAndNormalizeAsyncAccountConfig(service.PlatformAsyncVideo, accRepo.stored.Extra[service.AsyncAccountConfigExtraKey])
 		require.NoError(t, err)
 		require.Equal(t, []string{"480p", "720p", "4k"}, cfgAfter.EffectiveModelResolutions("seedance-2.5"))
+		require.Equal(t, []string{"480p", "1080p"}, cfgAfter.EffectiveModelResolutions("seedance-2.6-flash"))
 	})
 }

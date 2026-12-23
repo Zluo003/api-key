@@ -289,6 +289,32 @@ func TestBuildNewtokenSeedanceUpstreamPayload(t *testing.T) {
 		require.Equal(t, "draft_task", item["type"])
 		require.Equal(t, "ultra480_upstream_draft_99", ntMustMap(t, item["draft_task"])["id"])
 	})
+
+	t.Run("seedance-2.6-flash_480p_forwards_official_model_and_480p_resolution", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "doubao-seedance-2-6-flash-261215",
+			"content": [{"type": "text", "text": "fast 480p preview"}],
+			"resolution": "480p",
+			"duration": 5,
+			"ratio": "16:9"
+		}`)
+		parsed, spec, err := ValidateAsyncVideoRequest(raw)
+		require.NoError(t, err)
+		require.Equal(t, "seedance-2.6-flash", parsed.Model)
+		require.Equal(t, "480p", parsed.Resolution)
+
+		official, ok := LookupNewtokenUpstreamModel(parsed.Model)
+		require.True(t, ok)
+		outBytes, err := buildNewtokenSeedanceUpstreamPayload(raw, parsed, spec, official, "")
+		require.NoError(t, err)
+
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(outBytes, &out))
+		require.Equal(t, "doubao-seedance-2-6-flash-261215", out["model"])
+		require.Equal(t, "480p", out["resolution"])
+		require.Equal(t, float64(5), out["duration"])
+		require.Equal(t, "16:9", out["ratio"])
+	})
 }
 
 func TestNewtokenSeedancePerTokenEndToEndLifecycle(t *testing.T) {
@@ -858,5 +884,113 @@ func TestNewtokenSeedancePerTokenEndToEndLifecycle(t *testing.T) {
 		require.NotContains(t, lowerMsg, "oairegbox")
 		require.NotContains(t, lowerMsg, "upstream_adapter")
 		require.Len(t, sentURLs, 2, "rejected protocol_not_supported must never call upstream")
+	})
+
+	t.Run("seedance_2_6_flash_480p_per_token_hold_and_exact_settlement", func(t *testing.T) {
+		taskRepo := newMemAsyncMediaTaskRepo()
+		billingRepo := newMemAsyncTaskBillingRepo(map[int64]float64{userID: 100.0})
+		usageRepo := &fakeAsyncUsageLogRepo{}
+
+		account := &Account{
+			ID:          accountID,
+			Name:        "newtoken-flash-480p",
+			Platform:    PlatformAsyncVideo,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":  "sk-nt-flash",
+				"base_url": "https://api.newtoken.club",
+			},
+			Extra: map[string]any{
+				AsyncAccountConfigExtraKey: map[string]any{
+					"artifact_delivery_mode": AsyncArtifactDeliveryPassthrough,
+					"upstream_adapter":       AsyncVideoUpstreamAdapterNewtoken,
+				},
+			},
+		}
+		accRepo := newFakeAsyncAccountRepo(account)
+		groupRepo := &fakeAsyncGroupRepo{
+			groups: map[int64]*Group{
+				groupID: {
+					ID:             groupID,
+					Name:           "seedance-flash-token-group",
+					Platform:       PlatformAsyncVideo,
+					RateMultiplier: 1.0,
+					AsyncPricingConfig: &AsyncGroupPricingConfig{
+						VideoModelPrices: map[string]*AsyncVideoPricing{
+							"seedance-2.6-flash": {
+								BillingMode: VideoBillingModePerToken,
+								ResolutionPrices: map[string]VideoResolutionPricing{
+									"480p": {
+										WithoutVideoInputPricePerMillionTokens: AsyncPricePtr(40),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		var submitBody map[string]any
+		upstream := &fakeHTTPUpstream{
+			doFn: func(req *http.Request, _ string, _ int64) (*http.Response, error) {
+				switch {
+				case req.Method == http.MethodPost && req.URL.Path == "/api/v3/contents/generations/tasks":
+					b, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					require.NoError(t, json.Unmarshal(b, &submitBody))
+					return ntRawJSONResponse(http.StatusOK, `{"id":"flash480_task_01"}`), nil
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v3/contents/generations/tasks/flash480_task_01":
+					return ntRawJSONResponse(http.StatusOK, `{
+						"id": "flash480_task_01",
+						"model": "doubao-seedance-2-6-flash-261215",
+						"status": "succeeded",
+						"content": {"video_url": "https://cdn.example.com/flash480.mp4"},
+						"resolution": "480p",
+						"duration": 5,
+						"ratio": "16:9",
+						"usage": {"completion_tokens": 50000, "total_tokens": 50000}
+					}`), nil
+				default:
+					return ntRawJSONResponse(http.StatusNotFound, `{"error":"unexpected endpoint"}`), nil
+				}
+			},
+		}
+
+		svc := NewAsyncMediaGatewayService(taskRepo, billingRepo, nil, nil, accRepo, groupRepo, nil, usageRepo, nil, upstream, nil)
+
+		// 5s * 11000 = 55000 tokens -> 55000 / 1_000_000 * 40 = 2.2 CNY hold
+		created, err := svc.SubmitVideo(ctx, AsyncMediaSubmitInput{
+			UserID:                  userID,
+			APIKeyID:                9010,
+			GroupID:                 &groupID,
+			RateMultiplier:          1.0,
+			RequestEndpoint:         "/api/v3/contents/generations/tasks",
+			RequiredUpstreamAdapter: AsyncVideoUpstreamAdapterNewtoken,
+			RawBody: []byte(`{
+				"model": "doubao-seedance-2-6-flash-261215",
+				"content": [{"type": "text", "text": "flash 480p run"}],
+				"resolution": "480p",
+				"duration": 5
+			}`),
+		})
+		require.NoError(t, err)
+		require.Equal(t, "seedance-2.6-flash", created.Model)
+		require.Equal(t, "doubao-seedance-2-6-flash-261215", submitBody["model"])
+		require.Equal(t, "480p", submitBody["resolution"])
+		require.Equal(t, "480p", created.RequestSummary["resolution"])
+		require.Equal(t, int64(55000), int64FromAny(created.RequestSummary["estimated_tokens"]))
+		require.InDelta(t, 2.2, created.HoldAmount, 1e-8)
+
+		// Actual 50000 tokens -> 50000 / 1_000_000 * 40 = 2.0 CNY settled, 0.2 CNY refunded
+		settled, err := svc.SyncTask(ctx, created.TaskID)
+		require.NoError(t, err)
+		require.Equal(t, AsyncTaskStatusCompleted, settled.Status)
+		require.Equal(t, AsyncTaskBillingStatusSettled, settled.BillingStatus)
+		require.InDelta(t, 2.0, settled.ActualCost, 1e-8)
+		require.InDelta(t, 98.0, billingRepo.balance[userID], 1e-8)
+		require.InDelta(t, 0.0, billingRepo.frozen[userID], 1e-8)
 	})
 }

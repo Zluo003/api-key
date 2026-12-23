@@ -418,7 +418,7 @@ func TestAdminService_GetGroupAsyncModels_AggregationNormalizationAndOrdering(t 
 	require.Len(t, res13.Models, 10)
 	require.Equal(t, "seedance-2.6-flash", res13.Models[0].Model)
 	require.Equal(t, "sdj-2.6-flash", res13.Models[0].UpstreamModel)
-	require.Equal(t, []string{"720p", "1080p"}, res13.Models[0].Resolutions)
+	require.Equal(t, []string{"480p", "720p", "1080p"}, res13.Models[0].Resolutions)
 	require.Equal(t, 1, res13.Models[0].AccountCount)
 	require.Equal(t, []string{"acc-full"}, res13.Models[0].AccountNames)
 

@@ -160,7 +160,7 @@ var asyncModelCatalogList = []AsyncModelSpec{
 		DisplayName:                "Seedance 2.6 Flash",
 		MediaType:                  AsyncMediaTypeVideo,
 		Platform:                   PlatformAsyncVideo,
-		Resolutions:                []string{"720p", "1080p"},
+		Resolutions:                []string{"480p", "720p", "1080p"},
 		DefaultResolution:          "720p",
 		MinDurationSec:             4,
 		MinDurationWithVideoRefSec: 4,

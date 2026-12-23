@@ -468,7 +468,7 @@ func TestNormalizeAsyncAccountExtra_ModelResolutions(t *testing.T) {
 				"SDJ-2.6":                    []string{"4k"},
 				"seedance-2.6":               []string{" 4K ", "720P", "4k"},
 				"doubao-seedance-2-5-260628": []string{"1080P", "480p", "1080p", "720p"},
-				"sdj-2.6-flash":              []string{"1080p", "720p"},
+				"sdj-2.6-flash":              []string{"1080p", "480P", "720p"},
 			},
 		},
 	})
@@ -479,12 +479,16 @@ func TestNormalizeAsyncAccountExtra_ModelResolutions(t *testing.T) {
 	require.Equal(t, map[string][]string{
 		"seedance-2.6":       {"720p", "4k"},
 		"seedance-2.5":       {"480p", "720p", "1080p"},
-		"seedance-2.6-flash": {"720p", "1080p"},
+		"seedance-2.6-flash": {"480p", "720p", "1080p"},
 	}, cfg.ModelResolutions)
 
 	// Verify effective resolutions & alias lookup
 	require.Equal(t, []string{"720p", "4k"}, cfg.EffectiveModelResolutions("seedance-2.6"))
 	require.Equal(t, []string{"720p", "4k"}, cfg.EffectiveModelResolutions("doubao-seedance-2-6-261215"))
+	require.Equal(t, []string{"480p", "720p", "1080p"}, cfg.EffectiveModelResolutions("seedance-2.6-flash"))
+	require.Equal(t, []string{"480p", "720p", "1080p"}, cfg.EffectiveModelResolutions("doubao-seedance-2-6-flash-261215"))
+	require.True(t, cfg.IsModelResolutionSupported("seedance-2.6-flash", "480p"))
+	require.False(t, cfg.IsModelResolutionSupported("seedance-2.6-flash", "4k"))
 	require.True(t, cfg.IsModelResolutionSupported("seedance-2.6", "720P"))
 	require.True(t, cfg.IsModelResolutionSupported("sdj-2.6", "4k"))
 	require.False(t, cfg.IsModelResolutionSupported("seedance-2.6", "1080p"))
@@ -498,6 +502,22 @@ func TestNormalizeAsyncAccountExtra_ModelResolutions(t *testing.T) {
 	require.True(t, cfg.IsModelResolutionSupported("custom-video-model", "4k"))
 	// Non-video model returns nil
 	require.Nil(t, cfg.EffectiveModelResolutions("seedream-5.5"))
+
+	// Single 480p subset on seedance-2.6-flash is valid and disables 720p/1080p
+	flash480Extra, err := NormalizeAsyncAccountExtra(PlatformAsyncVideo, map[string]any{
+		AsyncAccountConfigExtraKey: map[string]any{
+			"artifact_delivery_mode": AsyncArtifactDeliveryFollowGlobal,
+			"model_resolutions": map[string]any{
+				"seedance-2.6-flash": []string{"480p"},
+			},
+		},
+	})
+	require.NoError(t, err)
+	flash480Cfg, err := ParseAndNormalizeAsyncAccountConfig(PlatformAsyncVideo, flash480Extra[AsyncAccountConfigExtraKey])
+	require.NoError(t, err)
+	require.Equal(t, []string{"480p"}, flash480Cfg.EffectiveModelResolutions("seedance-2.6-flash"))
+	require.True(t, flash480Cfg.IsModelResolutionSupported("seedance-2.6-flash", "480p"))
+	require.False(t, flash480Cfg.IsModelResolutionSupported("seedance-2.6-flash", "720p"))
 
 	// Mutating returned slice must not mutate cfg.ModelResolutions
 	gotCopy := cfg.EffectiveModelResolutions("seedance-2.6")
@@ -525,7 +545,9 @@ func TestNormalizeAsyncAccountExtra_ModelResolutions(t *testing.T) {
 	require.Equal(t, []string{"720p", "1080p", "4k"}, legacyAcc.EffectiveAsyncModelResolutions("seedance-2.6"))
 	require.True(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.6", "1080p"))
 	require.True(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.5", "480p"))
-	require.False(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.6-flash", "480p"))
+	require.Equal(t, []string{"480p", "720p", "1080p"}, legacyAcc.EffectiveAsyncModelResolutions("seedance-2.6-flash"))
+	require.True(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.6-flash", "480p"))
+	require.False(t, legacyAcc.IsAsyncModelResolutionSupported("seedance-2.6-flash", "4k"))
 	var nilCfg *AsyncAccountConfig
 	require.Equal(t, []string{"480p", "720p", "1080p", "4k"}, nilCfg.EffectiveModelResolutions("seedance-2.5"))
 	require.True(t, nilCfg.IsModelResolutionSupported("seedance-2.5", "4k"))
@@ -573,10 +595,6 @@ func TestNormalizeAsyncAccountExtra_ModelResolutions(t *testing.T) {
 		{
 			name: "non_video_audio_model",
 			mr:   map[string]any{"seed-audio-1.5": []string{"720p"}},
-		},
-		{
-			name: "seedance_2_6_flash_rejects_480p",
-			mr:   map[string]any{"seedance-2.6-flash": []string{"480p"}},
 		},
 		{
 			name: "seedance_2_6_flash_rejects_4k",

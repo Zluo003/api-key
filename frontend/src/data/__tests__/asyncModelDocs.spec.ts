@@ -267,6 +267,24 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     }
 
     // Specific video model differences
+    const sd26Flash = getAsyncModelDoc('seedance-2.6-flash')!
+    expect(sd26Flash.resolutions).toEqual(['480p', '720p', '1080p'])
+    expect(sd26Flash.resolutions).not.toContain('4k')
+    expect(sd26Flash.defaultResolution).toBe('720p')
+    expect(sd26Flash.badge.zh).toContain('480p~1080p')
+    expect(sd26Flash.badge.en).toContain('480p-1080p')
+    expect(sd26Flash.summary.zh).toContain('480p / 720p / 1080p')
+    expect(sd26Flash.summary.en).toContain('480p/720p/1080p')
+    const sd26FlashResSpec = sd26Flash.specs.find((s) => s.label.en === 'Resolutions')
+    expect(sd26FlashResSpec?.value.zh).toBe('480p、720p（默认）、1080p')
+    expect(sd26FlashResSpec?.value.en).toBe('480p, 720p (default), 1080p')
+    const sd26FlashResParam = sd26Flash.requestParams.find((p) => p.name === 'resolution')
+    expect(sd26FlashResParam?.defaultValue).toBe('720p')
+    expect(sd26FlashResParam?.description.zh).toContain('480p / 720p / 1080p')
+    expect(sd26FlashResParam?.description.en).toContain('480p / 720p / 1080p')
+    expect(generateModelDocMarkdown(sd26Flash, { baseUrl, locale: 'zh' })).toContain('480p / 720p / 1080p')
+    expect(generateModelDocMarkdown(sd26Flash, { baseUrl, locale: 'en' })).toContain('480p / 720p / 1080p')
+
     expect(getAsyncModelDoc('seedance-2.5')?.supportsDraft).toBe(true)
     expect(getAsyncModelDoc('seedance-2.5')?.scenarios.some((s) => s.id === 'draft-upgrade')).toBe(true)
 
@@ -1145,6 +1163,9 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
       ['seedance-2.0-fast', 'doubao-seedance-2-0-fast-260128'],
       ['seedance-2.0-mini', 'doubao-seedance-2-0-mini-260615'],
     ])
+    expect(
+      doc.modelMappingTable?.find((r) => r.canonicalModelId === 'seedance-2.6-flash')?.resolutions
+    ).toBe('480p / 720p / 1080p')
 
     // Exact 5 endpoints (no upload-presign)
     expect(doc.endpoints.map((ep) => `${ep.method} ${ep.path}`)).toEqual([
@@ -1370,6 +1391,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(mdZh).toContain('¥33.60 / 百万 Tokens') // 42 * 0.8
     expect(mdZh).toContain('覆盖标准模型 ID（7 款）')
     expect(mdZh).toContain('| 标准模型 ID（推荐） | 兼容火山官方 ID（别名） |')
+    expect(mdZh).toContain('| `seedance-2.6-flash` | `doubao-seedance-2-6-flash-261215` | 480p / 720p / 1080p |')
     expect(mdZh).toContain('| `seedance-2.6` | `doubao-seedance-2-6-261215` |')
     expect(mdZh).toContain('| `seedance-2.6`<br>（兼容 `doubao-seedance-2-6-261215`） |')
     for (const stdId of VOLCENGINE_SEEDANCE_MODEL_FAMILY) {
@@ -1390,6 +1412,7 @@ describe('seedAudioVoices & asyncModelDocs catalog', () => {
     expect(mdEn).toContain('¥56.00 / 1M Tokens')
     expect(mdEn).toContain('Standard Model IDs (7)')
     expect(mdEn).toContain('| Standard Model ID (Recommended) | Compatible Volcengine Official ID (Alias) |')
+    expect(mdEn).toContain('| `seedance-2.6-flash` | `doubao-seedance-2-6-flash-261215` | 480p / 720p / 1080p |')
     expect(mdEn).toContain('| `seedance-2.6` | `doubao-seedance-2-6-261215` |')
     expect(mdEn).toContain('| `seedance-2.6`<br>(compatible `doubao-seedance-2-6-261215`) |')
     for (const officialId of VOLCENGINE_SEEDANCE_OFFICIAL_IDS) {

@@ -290,6 +290,10 @@ describe("GroupsView async group pricing", () => {
     await wrapper.get('[data-testid="group-i18n-name"]').setValue("Video Pool A");
     await wrapper.get('[data-testid="async-group-preset-model-select"]').setValue("seedance-2.6-flash");
     await wrapper.get('[data-testid="async-group-add-preset-model"]').trigger("click");
+    expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-480p"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-720p"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-1080p"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-4k"]').exists()).toBe(false);
     await wrapper.get('[data-testid="async-group-model-seedance-2.6-flash-preset-seedance-26-flash"]').trigger("click");
 
     await wrapper.get("#create-group-form").trigger("submit");

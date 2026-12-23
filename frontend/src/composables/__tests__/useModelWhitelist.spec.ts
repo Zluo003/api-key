@@ -13,6 +13,7 @@ import {
   OAIREGBOX_MUSE_IMAGE_MODEL_MAPPINGS,
   OAIREGBOX_MUSE_MODEL_MAPPINGS,
   OAIREGBOX_MUSE_VIDEO_MODELS,
+  SEEDANCE_MODEL_RESOLUTIONS,
   buildModelMappingObject,
   canonicalizeAsyncModelName,
   claudeModels,
@@ -24,6 +25,7 @@ import {
   getDefaultAsyncUpstreamModel,
   getModelsByPlatform,
   getPresetMappingsByPlatform,
+  getSeedanceModelResolutions,
   normalizeAsyncImageUpstreamAdapter,
   normalizeAsyncUpstreamAdapter,
   normalizeAsyncVideoUpstreamAdapter,
@@ -499,6 +501,12 @@ describe('useModelWhitelist', () => {
     expect(getDefaultAsyncUpstreamModel('seedance-2.6', 'newtoken')).toBe('doubao-seedance-2-6-261215')
     expect(getDefaultAsyncUpstreamMapByAdapter('newtoken')).toEqual(NEWTOKEN_SEEDANCE_MODEL_MAPPINGS)
     expect(getDefaultAsyncUpstreamMapByAdapter('default')).toEqual(ASYNC_MODEL_DEFAULT_UPSTREAM_MAP)
+
+    // Seedance 分辨率表（含 seedance-2.6-flash 支持 480p / 720p / 1080p，不支持 4k）
+    expect(SEEDANCE_MODEL_RESOLUTIONS['seedance-2.6-flash']).toEqual(['480p', '720p', '1080p'])
+    expect(getSeedanceModelResolutions('seedance-2.6-flash')).toEqual(['480p', '720p', '1080p'])
+    expect(getSeedanceModelResolutions('sdj-2.6-flash')).toEqual(['480p', '720p', '1080p'])
+    expect(getSeedanceModelResolutions('doubao-seedance-2-6-flash-261215')).toEqual(['480p', '720p', '1080p'])
   })
 
   it('Oairegbox 适配器仅暴露 muse-video-2.0 模型映射、适配器归一化及默认上游映射', () => {

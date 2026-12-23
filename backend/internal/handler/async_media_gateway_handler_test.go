@@ -2062,8 +2062,9 @@ func TestAsyncMediaGatewayHandler_AccountModelResolutionsEnforcementAndRouting(t
 				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
 				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
 				"model_resolutions": map[string]any{
-					"seedance-2.6": []string{"720p"},
-					"seedance-2.5": []string{"720p"},
+					"seedance-2.6":       []string{"720p"},
+					"seedance-2.5":       []string{"720p"},
+					"seedance-2.6-flash": []string{"720p", "1080p"},
 				},
 			},
 		},
@@ -2077,7 +2078,8 @@ func TestAsyncMediaGatewayHandler_AccountModelResolutionsEnforcementAndRouting(t
 				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
 				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
 				"model_resolutions": map[string]any{
-					"seedance-2.5": []string{"720p"},
+					"seedance-2.5":       []string{"720p"},
+					"seedance-2.6-flash": []string{"480p", "720p"},
 				},
 			},
 		},
@@ -2091,7 +2093,8 @@ func TestAsyncMediaGatewayHandler_AccountModelResolutionsEnforcementAndRouting(t
 				"artifact_delivery_mode": service.AsyncArtifactDeliveryPassthrough,
 				"upstream_adapter":       service.AsyncVideoUpstreamAdapterNewtoken,
 				"model_resolutions": map[string]any{
-					"seedance-2.5": []string{"1080p", "4k"},
+					"seedance-2.5":       []string{"1080p", "4k"},
+					"seedance-2.6-flash": []string{"1080p"},
 				},
 			},
 		},
@@ -2149,6 +2152,10 @@ func TestAsyncMediaGatewayHandler_AccountModelResolutionsEnforcementAndRouting(t
 			"seedance-2.5": {
 				BillingMode:                            service.VideoBillingModePerToken,
 				WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(70),
+			},
+			"seedance-2.6-flash": {
+				BillingMode:                            service.VideoBillingModePerToken,
+				WithoutVideoInputPricePerMillionTokens: service.AsyncPricePtr(40),
 			},
 		},
 	}
@@ -2284,6 +2291,39 @@ func TestAsyncMediaGatewayHandler_AccountModelResolutionsEnforcementAndRouting(t
 	recMixedUnified := doPost("/v1/videos", 503, `{"model":"seedance-2.6","prompt":"mixed unified 4k","resolution":"4k","duration":5}`)
 	require.Equal(t, http.StatusOK, recMixedUnified.Code, recMixedUnified.Body.String())
 	require.Contains(t, upstreamCalls[len(upstreamCalls)-1], "https://mixed-def.example.com/v1/videos")
+
+	// 4. seedance-2.6-flash 480p:
+	//    - Group 502 (Acc A enables 480p/720p on seedance-2.6-flash): succeeds on both /v1/videos and /api/v3/contents/generations/tasks
+	for _, tc := range []struct {
+		ep   string
+		body string
+	}{
+		{"/v1/videos", `{"model":"seedance-2.6-flash","prompt":"flash 480p unified","resolution":"480p","duration":5}`},
+		{"/v1/videos", `{"model":"sdj-2.6-flash","prompt":"flash 480p alias","resolution":"480p","duration":5}`},
+		{"/api/v3/contents/generations/tasks", `{"model":"doubao-seedance-2-6-flash-261215","content":[{"type":"text","text":"flash 480p official"}],"resolution":"480p","duration":5}`},
+	} {
+		rec := doPost(tc.ep, 502, tc.body)
+		require.Equal(t, http.StatusOK, rec.Code, tc.ep+": "+rec.Body.String())
+		require.Contains(t, upstreamCalls[len(upstreamCalls)-1], "https://split-a.example.com/")
+	}
+
+	//    - Group 501 (disables 480p on seedance-2.6-flash, only allows 720p/1080p): rejects 480p on both endpoints with 0 balance change and 0 upstream calls
+	balBeforeFlash480Reject := billingRepo.balance[10]
+	frozenBeforeFlash480Reject := billingRepo.frozen[10]
+	callsBeforeFlash480Reject := len(upstreamCalls)
+	for _, tc := range []struct {
+		ep   string
+		body string
+	}{
+		{"/v1/videos", `{"model":"seedance-2.6-flash","prompt":"flash 480p blocked","resolution":"480p","duration":5}`},
+		{"/api/v3/contents/generations/tasks", `{"model":"doubao-seedance-2-6-flash-261215","content":[{"type":"text","text":"flash 480p blocked"}],"resolution":"480p","duration":5}`},
+	} {
+		rec := doPost(tc.ep, 501, tc.body)
+		assertRejectedResolution(t, rec, "720p, 1080p")
+		require.InDelta(t, balBeforeFlash480Reject, billingRepo.balance[10], 1e-8)
+		require.InDelta(t, frozenBeforeFlash480Reject, billingRepo.frozen[10], 1e-8)
+		require.Equal(t, callsBeforeFlash480Reject, len(upstreamCalls))
+	}
 }
 
 func TestAsyncMediaGatewayHandler_PresignDirectUploadToggle(t *testing.T) {

@@ -104,14 +104,15 @@ describe('AsyncGroupPricingSection', () => {
     await wrapper.get('[data-testid="async-group-model-seedance-2.6-preset-seedance-26"]').trigger('click')
     expect(wrapper.get('[data-testid="async-group-model-status-seedance-2.6"]').attributes('data-status')).toBe('configured')
 
-    // 添加 seedance-2.6-flash：仅展示 720p / 1080p（不展示 480p / 4k）
+    // 添加 seedance-2.6-flash：展示 480p / 720p / 1080p（不展示 4k）
     await wrapper.get('[data-testid="async-group-preset-model-select"]').setValue('seedance-2.6-flash')
     await wrapper.get('[data-testid="async-group-add-preset-model"]').trigger('click')
-    expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-480p"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-480p"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-720p"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-1080p"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="async-group-model-seedance-2.6-flash-res-row-4k"]').exists()).toBe(false)
     await wrapper.get('[data-testid="async-group-model-seedance-2.6-flash-preset-seedance-26-flash"]').trigger('click')
+    expect(wrapper.get('[data-testid="async-group-model-status-seedance-2.6-flash"]').attributes('data-status')).toBe('configured')
 
     // 添加 happywan：仅展示 480p / 720p / 1080p，自动预选 output_plus_input
     await wrapper.get('[data-testid="async-group-preset-model-select"]').setValue('happywan')
@@ -469,6 +470,7 @@ describe('AsyncGroupPricingSection', () => {
     expect(vm.validate()).toBe(true)
 
     expect(getVideoModelSupportedResolutions('seedance-2.6')).toEqual(['720p', '1080p', '4k'])
+    expect(getVideoModelSupportedResolutions('seedance-2.6-flash')).toEqual(['480p', '720p', '1080p'])
     expect(getVideoModelSupportedResolutions('seedance-2.0-fast')).toEqual(['480p', '720p'])
     expect(getVideoModelSupportedResolutions('happywan')).toEqual(['480p', '720p', '1080p'])
     expect(getVideoModelSupportedResolutions('muse-video-2.0')).toEqual(['720p'])
@@ -608,6 +610,12 @@ describe('AsyncGroupPricingSection', () => {
       expect(card.find(`[data-testid="async-group-model-${model}-rule-output-plus-input"]`).exists()).toBe(false)
       expect(card.find(`[data-testid="async-group-model-${model}-token-without"]`).exists()).toBe(true)
       expect(card.find(`[data-testid="async-group-model-${model}-token-with"]`).exists()).toBe(true)
+      if (model === 'seedance-2.6-flash') {
+        expect(card.find('[data-testid="async-group-model-seedance-2.6-flash-token-res-row-480p"]').exists()).toBe(true)
+        expect(card.find('[data-testid="async-group-model-seedance-2.6-flash-token-res-row-720p"]').exists()).toBe(true)
+        expect(card.find('[data-testid="async-group-model-seedance-2.6-flash-token-res-row-1080p"]').exists()).toBe(true)
+        expect(card.find('[data-testid="async-group-model-seedance-2.6-flash-token-res-row-4k"]').exists()).toBe(false)
+      }
 
       await card.get(`[data-testid="async-group-model-${model}-preset-official-token"]`).trigger('click')
       expect(card.get(`[data-testid="async-group-model-status-${model}"]`).attributes('data-status')).toBe('configured')

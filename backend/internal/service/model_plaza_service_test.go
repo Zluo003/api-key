@@ -1141,6 +1141,8 @@ func TestModelPlaza_AsyncVideoIncludesMuseVideo20(t *testing.T) {
 	// 1. Unmapped async_video group exposes all 10 built-in video models including muse-video-2.0
 	fullGroup := byGroup["video-full"]
 	require.Len(t, fullGroup.Models, 10)
+	require.Equal(t, "seedance-2.6-flash", fullGroup.Models[0].Name)
+	require.Equal(t, []string{"480p", "720p", "1080p"}, fullGroup.Models[0].Resolutions)
 	museFull := fullGroup.Models[9]
 	require.Equal(t, "muse-video-2.0", museFull.Name)
 	require.Equal(t, PlatformAsyncVideo, museFull.Platform)
@@ -1229,6 +1231,7 @@ func TestModelPlaza_NewtokenAdapterFiltersModelsAndExposesPerTokenPricing(t *tes
 	require.NotContains(t, byModel, "happywan")
 	require.NotContains(t, byModel, "happywan-prime")
 	require.NotContains(t, byModel, "muse-video-2.0")
+	require.Equal(t, []string{"480p", "720p", "1080p"}, byModel["seedance-2.6-flash"].Resolutions)
 
 	s25 := byModel["seedance-2.5"]
 	require.NotNil(t, s25.PricingConfigured)
@@ -1258,15 +1261,17 @@ func TestModelPlaza_AsyncVideoModelResolutionsUnionAndPriceTrimming(t *testing.T
 					Credentials: map[string]any{
 						"api_key": "k41",
 						"model_mapping": map[string]any{
-							"seedance-2.6": "sdj-2.6",
-							"seedance-2.5": "sdj-2.5",
+							"seedance-2.6":       "sdj-2.6",
+							"seedance-2.5":       "sdj-2.5",
+							"seedance-2.6-flash": "sdj-2.6-flash",
 						},
 					},
 					Extra: map[string]any{
 						AsyncAccountConfigExtraKey: map[string]any{
 							"model_resolutions": map[string]any{
-								"seedance-2.6": []string{"720p"},
-								"seedance-2.5": []string{"720p"},
+								"seedance-2.6":       []string{"720p"},
+								"seedance-2.5":       []string{"720p"},
+								"seedance-2.6-flash": []string{"720p", "1080p"},
 							},
 						},
 					},
@@ -1327,7 +1332,8 @@ func TestModelPlaza_AsyncVideoModelResolutionsUnionAndPriceTrimming(t *testing.T
 					Credentials: map[string]any{
 						"api_key": "k45",
 						"model_mapping": map[string]any{
-							"seedance-2.6": "sdj-2.6",
+							"seedance-2.6":       "sdj-2.6",
+							"seedance-2.6-flash": "sdj-2.6-flash",
 						},
 					},
 				},
@@ -1352,6 +1358,13 @@ func TestModelPlaza_AsyncVideoModelResolutionsUnionAndPriceTrimming(t *testing.T
 							"1080p": {WithoutVideoInputPricePerSec: AsyncPricePtr(0.75)},
 						},
 					},
+					"seedance-2.6-flash": {
+						ResolutionPrices: map[string]VideoResolutionPricing{
+							"480p":  {WithoutVideoInputPricePerSec: AsyncPricePtr(0.05)},
+							"720p":  {WithoutVideoInputPricePerSec: AsyncPricePtr(0.10)},
+							"1080p": {WithoutVideoInputPricePerSec: AsyncPricePtr(0.20)},
+						},
+					},
 				},
 			},
 		},
@@ -1364,6 +1377,13 @@ func TestModelPlaza_AsyncVideoModelResolutionsUnionAndPriceTrimming(t *testing.T
 							"720p":  {WithoutVideoInputPricePerSec: AsyncPricePtr(0.30)},
 							"1080p": {WithoutVideoInputPricePerSec: AsyncPricePtr(0.60)},
 							"4k":    {WithoutVideoInputPricePerSec: AsyncPricePtr(1.95)},
+						},
+					},
+					"seedance-2.6-flash": {
+						ResolutionPrices: map[string]VideoResolutionPricing{
+							"480p":  {WithoutVideoInputPricePerSec: AsyncPricePtr(0.05)},
+							"720p":  {WithoutVideoInputPricePerSec: AsyncPricePtr(0.10)},
+							"1080p": {WithoutVideoInputPricePerSec: AsyncPricePtr(0.20)},
 						},
 					},
 				},
@@ -1402,10 +1422,22 @@ func TestModelPlaza_AsyncVideoModelResolutionsUnionAndPriceTrimming(t *testing.T
 	require.NotNil(t, s25.PricingConfigured)
 	require.False(t, *s25.PricingConfigured, "disabled 1080p price stripped -> enabled 720p is unpriced")
 
+	s26f := unionModels["seedance-2.6-flash"]
+	require.Equal(t, []string{"720p", "1080p"}, s26f.Resolutions)
+	require.NotContains(t, s26f.AsyncPricing.Video.ResolutionPrices, "480p")
+	require.Contains(t, s26f.AsyncPricing.Video.ResolutionPrices, "720p")
+	require.Contains(t, s26f.AsyncPricing.Video.ResolutionPrices, "1080p")
+
 	legacyModels := plazaModelsByName(byGroup["plaza-res-legacy"].Models)
 	s26Legacy := legacyModels["seedance-2.6"]
 	require.Equal(t, []string{"720p", "1080p", "4k"}, s26Legacy.Resolutions)
 	require.Contains(t, s26Legacy.AsyncPricing.Video.ResolutionPrices, "720p")
 	require.Contains(t, s26Legacy.AsyncPricing.Video.ResolutionPrices, "1080p")
 	require.Contains(t, s26Legacy.AsyncPricing.Video.ResolutionPrices, "4k")
+
+	s26fLegacy := legacyModels["seedance-2.6-flash"]
+	require.Equal(t, []string{"480p", "720p", "1080p"}, s26fLegacy.Resolutions)
+	require.Contains(t, s26fLegacy.AsyncPricing.Video.ResolutionPrices, "480p")
+	require.Contains(t, s26fLegacy.AsyncPricing.Video.ResolutionPrices, "720p")
+	require.Contains(t, s26fLegacy.AsyncPricing.Video.ResolutionPrices, "1080p")
 }

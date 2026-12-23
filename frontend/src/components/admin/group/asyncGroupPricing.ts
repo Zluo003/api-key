@@ -25,7 +25,7 @@ export const ASYNC_VIDEO_RESOLUTIONS: readonly AsyncVideoResolution[] = [
 
 export const ASYNC_VIDEO_MODEL_RESOLUTIONS: Record<string, readonly AsyncVideoResolution[]> = {
   'seedance-2.6': ['720p', '1080p', '4k'],
-  'seedance-2.6-flash': ['720p', '1080p'],
+  'seedance-2.6-flash': ['480p', '720p', '1080p'],
   'seedance-2.5': ['480p', '720p', '1080p', '4k'],
   'seedance-2.5-flash': ['480p', '720p'],
   'seedance-2.0': ['480p', '720p', '1080p', '4k'],
